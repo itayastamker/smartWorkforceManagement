@@ -2,7 +2,24 @@
 
 A web-based workforce management system for civilian organizations with dynamic organizational hierarchies.
 
-**Project status:** Requirements baseline complete; system design is the next phase. Implementation has not started.
+**Project status:** First runnable local demo. The full V1 specification remains in progress.
+
+## Run the demo
+
+Install Node.js 24 LTS, clone this repository and run these commands from its root. No npm dependencies are required.
+
+```sh
+node --test tests/workflow.test.mjs
+node src/server.mjs
+```
+
+Open http://localhost:3000. The first run seeds the current week with five community-centre shifts. To try the approval path, submit a request as Alex Lee, switch to Casey Reed to forward it with a note, then switch to Robin Blake for the final decision. If a shift conflicts, reassign it before approving. Switch back to Alex to inspect the decision history or cancel.
+
+The demo runs on loopback and stores changes in `workforce-demo.sqlite` in the working directory. Set `DEMO_DB` to select another database and `PORT` to change the port. The account selector simulates four identities for a single local tester. Authentication, broader organizational permissions, localization and production deployment are pending.
+
+### Implementation
+
+The Node HTTP layer renders the schedule and processes forms. SQLite transactions in the store commit each decision with its audit entry. The employee, direct reviewer and final reviewer have different actions. Version checks reject stale decisions. An approved absence blocks conflicting assignments, and an existing assignment blocks conflicting final approval.
 
 ## Problem
 
