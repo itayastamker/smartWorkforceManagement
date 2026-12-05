@@ -128,3 +128,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .event-buffer{display:grid;gap:4px;border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--accent) 5%,transparent);padding:9px 12px;margin:9px 0;font-size:.85rem}
 .event-buffer bdi{font-weight:600;overflow-wrap:anywhere}
 .event-actions{margin:10px 0;flex-wrap:wrap}
+
+.shared-event{--edge:#d69e39;--bg:#45351c;--ink:#ffe6af}
+[data-theme=light] .shared-event{--edge:#b7791f;--bg:#fff1d6;--ink:#774b10}
+.agenda-row.shared-event{border-inline-start:3px solid var(--edge);padding-inline-start:8px;color:var(--ink)}
