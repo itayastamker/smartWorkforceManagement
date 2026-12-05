@@ -25,7 +25,7 @@ state.preferences ||= {};
 state.events ||= [];
 state.civilianArchive ||= [];
 state.weekPlans ||= {};
-for(const e of state.events){e.agenda=(e.agenda||[]).map((a,i)=>({...a,id:a.id||'legacy-'+i,at:a.at||e.from.slice(0,10)+'T'+a.time}));e.agendaHistory ||= [];}
+for(const e of state.events){e.agenda=(e.agenda||[]).map((a,i)=>({...a,id:a.id||'legacy-'+i,at:a.at||e.from.slice(0,10)+'T'+a.time}));e.agendaHistory ||= [];e.changeHistory ||= [];e.beforeMinutes=Number.isInteger(e.beforeMinutes)?e.beforeMinutes:0;e.afterMinutes=Number.isInteger(e.afterMinutes)?e.afterMinutes:0;}
 function applyTheme(){
  const theme=state.preferences[userId]||'dark';
  document.documentElement.dataset.theme=theme;
@@ -43,6 +43,9 @@ const color=task=>task.unit===1?'a':'b';
 const status=s=>({review:t('ממתינה למ״מ','Pending manager'),final:t('ממתינה למ״פ','Pending final approval'),approved:t('מאושרת','Approved'),rejected:t('נדחתה','Rejected'),cancelled:t('בוטלה','Cancelled'),superseded:t('הוחלפה','Superseded')})[s]||s;
 const active=r=>['review','final','approved'].includes(r.status);
 const overlaps=(a,b)=>a.from<b.to&&b.from<a.to;
+const shiftLocalTime=(v,minutes)=>{const d=new Date(v);d.setMinutes(d.getMinutes()+minutes);return key(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
+const eventWindow=e=>({from:shiftLocalTime(e.from,-(e.beforeMinutes||0)),to:shiftLocalTime(e.to,e.afterMinutes||0)});
+const eventHasBuffer=e=>Boolean(e.beforeMinutes||e.afterMinutes);
 const canSee=r=>me().r==='chief'||r.owner===userId||(me().r==='manager'&&person(r.owner)?.u===me().u);
 const notify=(to,message)=>state.notifications.unshift({to,message,at:new Date().toISOString(),read:false});
 const note=(r,text)=>r.history.push({by:userId,text,at:new Date().toISOString()});
@@ -92,7 +95,7 @@ function buildDemoSchedule(w, tasks, people, requests, options={}){
 // Local planning snapshots, not evidence of work actually performed.
 function weekPlan(w, {requests=state.requests,events=state.events,write=false,at=localStamp()}={}){
  const k=key(w), stored=state.weekPlans[k];
- const busy=events.filter(e=>e.status==='confirmed').flatMap(e=>e.people.map(owner=>({owner,from:e.from,to:e.to})));
+ const busy=events.filter(e=>e.status==='confirmed').flatMap(e=>e.people.map(owner=>({owner,...eventWindow(e)})));
  const previous=stored?.slots||[];
  const baseline=stored?previous:buildDemoSchedule(w,state.tasks,state.people,requests);
  const fixed=baseline.filter(x=>x.from<=at).map(x=>({...x,locked:true,estimated:x.estimated??(!stored)}));
@@ -128,8 +131,8 @@ function renderCalendar(){
  const slots=schedule();
  const showTemplates=templates&&!personal;
  const historical=slots.filter(s=>s.locked&&(personal?s.assignee===userId:taskVisible(s.task)));
- const visibleEvents=state.events.filter(e=>e.status==='confirmed'&&e.from<key(plus(week,7))+'T00:00'&&e.to>key(week)+'T00:00'&&(personal?e.people.includes(userId):manager()&&(!filter||filter===e.unit)&&(me().r==='chief'||me().u===e.unit)));
- const eventSummary=visibleEvents.length?'<section class="panel weekly-events"><h2>'+t('פעילויות חד־פעמיות בשבוע','One-off events this week')+'</h2>'+visibleEvents.map(e=>{const historicalConflict=historical.some(s=>e.people.includes(s.assignee)&&overlaps(s,e));return '<div class="task"><div><b>'+escape(e.name)+'</b><p>'+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+'</p>'+(historicalConflict?'<p class="formError">'+t('חפיפה עם רשומה שכבר ננעלה — נדרש בירור ידני.','Overlap with a locked record — manual review required.')+'</p>':'')+'</div><button data-go="events">'+t('פרטים','Details')+'</button></div>'}).join('')+'</section>':'';
+ const visibleEvents=state.events.filter(e=>e.status==='confirmed'&&overlaps(eventWindow(e),{from:key(week)+'T00:00',to:key(plus(week,7))+'T00:00'})&&(personal?e.people.includes(userId):manager()&&(!filter||filter===e.unit)&&(me().r==='chief'||me().u===e.unit)));
+ const eventSummary=visibleEvents.length?'<section class="panel weekly-events"><h2>'+t('פעילויות חד־פעמיות בשבוע','One-off events this week')+'</h2>'+visibleEvents.map(e=>{const historicalConflict=historical.some(s=>e.people.includes(s.assignee)&&overlaps(s,eventWindow(e)));return '<div class="task"><div><b>'+escape(e.name)+'</b><p>'+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+'</p>'+bufferDetails(e)+(historicalConflict?'<p class="formError">'+t('חפיפה עם רשומה שכבר ננעלה — נדרש בירור ידני.','Overlap with a locked record — manual review required.')+'</p>':'')+'</div><button data-go="events">'+t('פרטים','Details')+'</button></div>'}).join('')+'</section>':'';
  const dayEvents=d=>showTemplates?state.tasks.filter(task=>visible(task,d)):slots.filter(s=>s.day===d&&(personal?s.assignee===userId:taskVisible(s.task))).map(s=>({...s.task,all:false,start:hhmm(s.a),end:hhmm(s.b),assignee:s.assignee,slot:true,locked:s.locked,estimated:s.estimated}));
  const absences=d=>state.requests.filter(r=>r.status==='approved'&&(personal?r.owner===userId:me().r==='chief'||person(r.owner)?.u===me().u||(me().r==='manager'&&(!filter||person(r.owner)?.u===filter)))&&(!filter||personal||person(r.owner)?.u===filter)&&r.from<key(plus(week,d+1))+'T00:00'&&r.to>key(plus(week,d))+'T00:00');
  const shown=slots.filter(s=>personal?s.assignee===userId:taskVisible(s.task));
@@ -187,11 +190,52 @@ function renderRequests(){
 }
 // Separate civilian event prototype. Does not modify the recurring roster.
 const eventVisible=e=>me().r==='chief'||me().r==='manager'&&e.unit===me().u||e.status==='confirmed'&&e.people.includes(userId);
-const eventConflicts=(id,e)=>state.requests.some(r=>r.owner===id&&r.status==='approved'&&overlaps(r,e))||state.events.some(x=>x.id!==e.id&&x.status==='confirmed'&&x.people.includes(id)&&overlaps(x,e));
+const eventConflicts=(id,e)=>state.requests.some(r=>r.owner===id&&r.status==='approved'&&overlaps(r,eventWindow(e)))||state.events.some(x=>x.id!==e.id&&x.status==='confirmed'&&x.people.includes(id)&&overlaps(eventWindow(x),eventWindow(e)));
 const agendaKinds=()=>[['welcome',t('התכנסות','Welcome')],['opening',t('פתיחה','Opening')],['workshop',t('סדנה','Workshop')],['break',t('הפסקה','Break')],['summary',t('סיכום','Summary')],['other',t('אחר','Other')]];
 const localStamp=()=>{const d=new Date();return key(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
 const archivedEvent=e=>state.civilianArchive.find(a=>a.eventId===e.id);
 const canEditAgenda=e=>me().r==='chief'&&!archivedEvent(e);
+const eventEditable=e=>!archivedEvent(e)&&(e.status==='draft'||eventWindow(e).from>localStamp());
+const canEditEvent=e=>me().r==='chief'&&eventEditable(e);
+const canEditBuffer=e=>me().r==='manager'&&me().u===e.unit&&eventEditable(e);
+const fmtHours=m=>new Intl.NumberFormat(locale,{maximumFractionDigits:2}).format((m||0)/60);
+function bufferDetails(e){
+ if(!eventHasBuffer(e))return '';
+ const w=eventWindow(e);
+ return '<div class="event-buffer"><small>'+t('חלון זמינות מורחב','Extended availability window')+'</small><bdi>'+escape(dateTime(w.from))+' – '+escape(dateTime(w.to))+'</bdi><small>'+t('לפני','Before')+': '+fmtHours(e.beforeMinutes)+' '+t('ש׳','h')+' · '+t('אחרי','After')+': '+fmtHours(e.afterMinutes)+' '+t('ש׳','h')+'</small></div>';
+}
+function eventRevision(e,action,before){
+ e.changeHistory ||= [];e.changeHistory.push({action,before,after:{name:e.name,from:e.from,to:e.to,count:e.count,beforeMinutes:e.beforeMinutes||0,afterMinutes:e.afterMinutes||0,people:[...e.people]},at:new Date().toISOString(),actor:userId});
+}
+function eventSnapshot(e){return {name:e.name,from:e.from,to:e.to,count:e.count,beforeMinutes:e.beforeMinutes||0,afterMinutes:e.afterMinutes||0,people:[...e.people]}}
+function renderEventActions(e){
+ return '<div class="controls event-actions">'+(canEditEvent(e)?'<button data-edit-event="'+e.id+'">'+t('עריכת פרטי פעילות','Edit event details')+'</button>':'')+(canEditBuffer(e)?'<button data-edit-buffer="'+e.id+'">'+t('הגדרת זמן לפני ואחרי','Set time before and after')+'</button>':'')+'</div>'+
+ (e.changeHistory?.length&&manager()?'<details><summary>'+t('היסטוריית שינויים','Change history')+' ('+e.changeHistory.length+')</summary>'+e.changeHistory.map(h=>'<p class="muted">'+escape(dateTime(h.at))+' · '+escape(who(h.actor))+' · '+(h.action==='buffer'?t('עדכון חלון זמינות','Availability window updated'):t('עדכון פרטי פעילות','Event details updated'))+'</p>').join('')+'</details>':'');
+}
+function editEventBuffer(id){
+ const e=state.events.find(x=>x.id===id);if(!e||!canEditBuffer(e))return;
+ const d=eventDialog('<h2>'+t('זמן לפני ואחרי פעילות','Time before and after event')+'</h2><p class="muted">'+t('שעות הפעילות המקוריות אינן משתנות. חלון הזמינות כולל את הזמן הנוסף.','Original event times stay unchanged. The availability window includes additional time.')+'</p><label>'+t('שעות לפני','Hours before')+'<input name="before" type="number" min="0" max="48" step="0.25" value="'+(e.beforeMinutes||0)/60+'" required></label><label>'+t('שעות אחרי','Hours after')+'<input name="after" type="number" min="0" max="48" step="0.25" value="'+(e.afterMinutes||0)/60+'" required></label><div class="event-buffer" id="bufferPreview" aria-live="polite"></div>');
+ const f=d.querySelector('form'),err=d.querySelector('.formError'),preview=d.querySelector('#bufferPreview');
+ const candidate=()=>({...e,beforeMinutes:Math.round(Number(f.elements.before.value)*60),afterMinutes:Math.round(Number(f.elements.after.value)*60)});
+ function previewWindow(){const c=candidate(),w=eventWindow(c);preview.textContent=dateTime(w.from)+' – '+dateTime(w.to)}
+ f.oninput=previewWindow;previewWindow();
+ f.onsubmit=ev=>{ev.preventDefault();const c=candidate();if(!canEditBuffer(e)||!Number.isInteger(c.beforeMinutes)||!Number.isInteger(c.afterMinutes)||[c.beforeMinutes,c.afterMinutes].some(n=>n<0||n>2880||n%15)){err.textContent=t('יש להזין ערכים תקינים בקפיצות של רבע שעה.','Use valid quarter-hour increments.');return}
+ if(e.status==='confirmed'&&eventWindow(c).from<=localStamp()){err.textContent=t('לא ניתן להרחיב חלון לזמן שכבר התחיל.','Cannot extend the window into a time already started.');return}
+ if(e.people.some(id=>eventConflicts(id,c))){err.textContent=t('חלון הזמן מתנגש בהתחייבות מאושרת. יש לפתור את ההתנגשות לפני השמירה.','The window overlaps a confirmed commitment. Resolve the conflict before saving.');return}
+ const before=eventSnapshot(e);e.beforeMinutes=c.beforeMinutes;e.afterMinutes=c.afterMinutes;eventRevision(e,'buffer',before);
+ e.people.forEach(id=>notify(id,t('חלון הזמינות לפעילות עודכן','Event availability window updated')));notify(0,t('חלון הזמינות לפעילות עודכן','Event availability window updated'));save();d.close();draw()};
+}
+function editEventDetails(id){
+ const e=state.events.find(x=>x.id===id);if(!e||!canEditEvent(e))return;
+ const d=eventDialog('<h2>'+t('עריכת פרטי פעילות','Edit event details')+'</h2><label>'+t('שם הפעילות','Event name')+'<input name="name" maxlength="80" value="'+escape(e.name)+'" required></label><label>'+t('התחלה','Start')+'<input name="from" type="datetime-local" value="'+escape(e.from)+'" required></label><label>'+t('סיום','End')+'<input name="to" type="datetime-local" value="'+escape(e.to)+'" required></label><p class="muted">'+t('הקבוצה ומספר המשתתפים נשמרים בעריכה זו.','This edit preserves the group and participant count.')+'</p>');
+ const f=d.querySelector('form'),err=d.querySelector('.formError');
+ f.onsubmit=ev=>{ev.preventDefault();const v=Object.fromEntries(new FormData(f)),c={...e,name:v.name.trim(),from:v.from,to:v.to};
+ if(!canEditEvent(e)||!c.name||!c.from||!c.to||c.from>=c.to||e.status==='confirmed'&&eventWindow(c).from<=localStamp()){err.textContent=t('בחרו שם וטווח עתידי תקין.','Choose a name and a valid future range.');return}
+ if(e.agenda.some(a=>a.at<c.from||a.at>c.to)){err.textContent=t('פריט בסדר היום מחוץ לטווח החדש. יש לעדכן אותו תחילה.','An agenda item falls outside the new range. Edit it first.');return}
+ if(e.people.some(id=>eventConflicts(id,c))){err.textContent=t('קיימת התנגשות עם התחייבות מאושרת.','A confirmed commitment conflicts with this change.');return}
+ const before=eventSnapshot(e);Object.assign(e,{name:c.name,from:c.from,to:c.to});eventRevision(e,'details',before);
+ notify(e.unit,t('פרטי הפעילות עודכנו','Event details updated'));e.people.forEach(id=>notify(id,t('פרטי הפעילות עודכנו','Event details updated')));save();d.close();draw()};
+}
 function archiveCivilianEvent(id){
  const e=state.events.find(x=>x.id===id);
  if(!e||me().r!=='chief'||e.status!=='confirmed'||e.to>localStamp()||archivedEvent(e))return;
@@ -242,7 +286,7 @@ function renderEvents(){
  const canCreate=me().r==='chief';
  const events=state.events.filter(eventVisible);
  return header(t('פעילויות חד־פעמיות','One-off events'),t('דמו אזרחי · פעילות משותפת נפרדת מהשיבוצים השבועיים','Civilian demo · shared event separate from recurring roster'),canCreate?'<button class="primary" id="newEvent">+ '+t('פעילות חדשה','New event')+'</button>':'')+
- (events.length?events.map(e=>'<section class="panel"><div class="task"><h2>'+escape(e.name)+'</h2><span class="status '+(e.status==='confirmed'?'approved':'review')+'">'+(e.status==='confirmed'?t('אושר','Confirmed'):t('ממתין לבחירת משתתפים','Awaiting participants'))+'</span></div><p>'+unit(e.unit)+' · '+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+' · '+e.count+' '+t('משתתפים','participants')+'</p>'+renderAgenda(e)+(e.people.length?'<p>'+t('משתתפים: ','Participants: ')+e.people.map(id=>escape(who(id))).join(' · ')+'</p>':'') +archiveAction(e)+(me().r==='manager'&&me().u===e.unit&&e.status==='draft'?'<button class="primary" data-pick-event="'+e.id+'">'+t('בחירת משתתפים','Select participants')+'</button>':'')+'</section>').join(''):'<div class="panel empty">'+t('אין פעילויות להצגה','No events yet')+'</div>');
+ (events.length?events.map(e=>'<section class="panel"><div class="task"><h2>'+escape(e.name)+'</h2><span class="status '+(e.status==='confirmed'?'approved':'review')+'">'+(e.status==='confirmed'?t('אושר','Confirmed'):t('ממתין לבחירת משתתפים','Awaiting participants'))+'</span></div><p>'+unit(e.unit)+' · '+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+' · '+e.count+' '+t('משתתפים','participants')+'</p>'+bufferDetails(e)+renderEventActions(e)+renderAgenda(e)+(e.people.length?'<p>'+t('משתתפים: ','Participants: ')+e.people.map(id=>escape(who(id))).join(' · ')+'</p>':'') +archiveAction(e)+(me().r==='manager'&&me().u===e.unit&&e.status==='draft'?'<button class="primary" data-pick-event="'+e.id+'">'+t('בחירת משתתפים','Select participants')+'</button>':'')+'</section>').join(''):'<div class="panel empty">'+t('אין פעילויות להצגה','No events yet')+'</div>');
 }
 function eventDialog(markup){
  const d=document.createElement('dialog');d.innerHTML='<form>'+markup+'<p class="formError" role="alert"></p><footer><button type="button">'+t('ביטול','Cancel')+'</button><button class="primary">'+t('שמירה','Save')+'</button></footer></form>';document.body.append(d);
@@ -254,7 +298,7 @@ function openEvent(){
  const f=d.querySelector('form'),err=d.querySelector('.formError');
  f.onsubmit=ev=>{ev.preventDefault();const v=Object.fromEntries(new FormData(f));const valid=Boolean(v.from&&v.to&&v.from<v.to&&v.name.trim()&&Number.isInteger(+v.count)&&+v.count>=1&&+v.count<=12&&[1,2].includes(+v.unit));
  if(!valid){err.textContent=t('יש להזין שם וטווח תאריכים תקין.','Enter a name and a valid date range.');return}
- state.events.push({id:Date.now(),name:v.name.trim(),unit:+v.unit,from:v.from,to:v.to,count:+v.count,agenda:[],agendaHistory:[],people:[],status:'draft'});notify(+v.unit,t('פעילות אזרחית לדוגמה ממתינה לבחירה','Civilian demo event awaits selection'));save();d.close();draw()};
+ state.events.push({id:Date.now(),name:v.name.trim(),unit:+v.unit,from:v.from,to:v.to,count:+v.count,agenda:[],agendaHistory:[],changeHistory:[],beforeMinutes:0,afterMinutes:0,people:[],status:'draft'});notify(+v.unit,t('פעילות אזרחית לדוגמה ממתינה לבחירה','Civilian demo event awaits selection'));save();d.close();draw()};
 }
 function pickEvent(id){
  const e=state.events.find(x=>x.id===id);if(!e||me().r!=='manager'||me().u!==e.unit||e.status!=='draft')return;
@@ -275,7 +319,7 @@ function draw(){
  const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
  const pending=state.requests.filter(r=>canSee(r)&&((me().r==='chief'&&r.status==='final')||(me().r==='manager'&&r.status==='review')||(me().r==='employee'&&active(r)))).length;
  const unread=state.notifications.filter(n=>n.to===userId&&!n.read).length;
- $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.8.0 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+state.tasks.filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
+ $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.8.1 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+state.tasks.filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
  $('role').onchange=e=>switchTo(e.target.value);
  $('themeToggle').onclick=()=>{state.preferences[userId]=document.documentElement.dataset.theme==='light'?'dark':'light';save();draw()};
  $('menuToggle').onclick=()=>{drawer=!drawer;draw()};
@@ -292,6 +336,8 @@ function draw(){
  if($('toggleAgenda'))$('toggleAgenda').onclick=()=>{agenda=!agenda;draw()};
  if($('new'))$('new').onclick=openEditor;
  if($('newEvent'))$('newEvent').onclick=openEvent;
+ document.querySelectorAll('[data-edit-event]').forEach(b=>b.onclick=()=>editEventDetails(Number(b.dataset.editEvent)));
+ document.querySelectorAll('[data-edit-buffer]').forEach(b=>b.onclick=()=>editEventBuffer(Number(b.dataset.editBuffer)));
  document.querySelectorAll('[data-archive-event]').forEach(b=>b.onclick=()=>archiveCivilianEvent(Number(b.dataset.archiveEvent)));
  document.querySelectorAll('[data-correction]').forEach(b=>b.onclick=()=>correctCivilianArchive(Number(b.dataset.correction)));
  document.querySelectorAll('[data-agenda-add]').forEach(b=>b.onclick=()=>editAgenda(Number(b.dataset.agendaAdd)));
@@ -322,7 +368,7 @@ function act(id,action){
  const owner=r.owner===userId,reviewer=me().r==='manager'&&person(r.owner)?.u===me().u&&!owner&&r.status==='review',final=me().r==='chief'&&!owner&&r.status==='final';
  if(action==='change'&&owner&&r.status==='approved'){openRequest(r);return}
  if(['essential','flexible'].includes(action)&&reviewer){const why=prompt(t('נימוק ההמלצה','Recommendation rationale'));if(!why?.trim())return;r.recommendation=action;r.status='final';note(r,status('final')+' · '+why);notify(0,t('בקשה ממתינה לאישור סופי','Request awaiting final approval'))}
- else if(action==='approved'&&final){if(state.events.some(e=>e.status==='confirmed'&&e.people.includes(r.owner)&&overlaps(e,r))){alert(t('הבקשה חופפת לפעילות דמו מאושרת. יש לטפל בהתנגשות לפני אישור.','Request overlaps a confirmed demo event. Resolve the conflict before approval.'));return}const old=state.requests.find(x=>x.id===r.replaces);if(state.requests.some(x=>x.owner===r.owner&&x.id!==r.id&&x.id!==old?.id&&x.status==='approved'&&overlaps(r,x))){alert(t('קיימת היעדרות מאושרת חופפת','Approved absence overlaps'));return}r.status='approved';note(r,status('approved'));if(old?.status==='approved'){old.status='superseded';note(old,status('superseded'))}}
+ else if(action==='approved'&&final){if(state.events.some(e=>e.status==='confirmed'&&e.people.includes(r.owner)&&overlaps(eventWindow(e),r))){alert(t('הבקשה חופפת לפעילות דמו מאושרת. יש לטפל בהתנגשות לפני אישור.','Request overlaps a confirmed demo event. Resolve the conflict before approval.'));return}const old=state.requests.find(x=>x.id===r.replaces);if(state.requests.some(x=>x.owner===r.owner&&x.id!==r.id&&x.id!==old?.id&&x.status==='approved'&&overlaps(r,x))){alert(t('קיימת היעדרות מאושרת חופפת','Approved absence overlaps'));return}r.status='approved';note(r,status('approved'));if(old?.status==='approved'){old.status='superseded';note(old,status('superseded'))}}
  else if(action==='rejected'&&(reviewer||final)){const why=prompt(t('נימוק דחייה','Rejection reason'));if(!why?.trim())return;r.status='rejected';note(r,status('rejected')+' · '+why)}
  else if(action==='cancelled'&&owner&&active(r)){if(!confirm(t('לבטל את הבקשה?','Cancel the request?')))return;r.status='cancelled';note(r,status('cancelled'));notify(person(r.owner)?.u,t('בקשה בוטלה','Request cancelled'));notify(0,t('בקשה בוטלה','Request cancelled'))}
  else return;
