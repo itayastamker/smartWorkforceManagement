@@ -421,6 +421,44 @@ def integrated(browser):
     reports.locator('[data-page="workload"]').click()
     expect(reports.locator(".workload-row:not(.workload-head)").filter(has_text="חייל 01 · א׳").locator(".extra-hours")).to_have_text("0")
     reports.close()
+    # Calendar overview: month navigation, finite date ranges, drill-down and privacy.
+    overview = browser.new_page()
+    overview.clock.install(time=__import__("datetime").datetime(2026, 12, 7, 8, 0))
+    overview.goto(URL)
+    overview.evaluate("""() => {
+      const k='company.integrated.demo.v3',s=JSON.parse(localStorage.getItem(k));
+      s.tasks=[];s.events=[];s.requests=[];s.weekPlans={};s.weekTemplates=[];
+      s.weekSelections=[{week:'2026-12-13',unit:1,name:'Community period fixture',templateId:'demo',revision:1},{week:'2027-01-10',unit:1,name:'Community period fixture',templateId:'demo',revision:1}];
+      s.events=[{id:990,unit:1,name:'Public workshop fixture',status:'confirmed',people:[101],count:1,from:'2026-12-08T09:00',to:'2026-12-08T11:00',agenda:[]},{id:991,unit:2,name:'Other private fixture',status:'confirmed',people:[201],count:1,from:'2026-12-08T09:00',to:'2026-12-08T11:00',agenda:[]}];
+      localStorage.setItem(k,JSON.stringify(s));
+    }""")
+    overview.reload()
+    overview.locator("#role").select_option("1")
+    overview.locator('[data-page="calendar"]').click()
+    overview.locator('[data-calendar-mode="month"]').click()
+    expect(overview.locator(".long-calendar-day")).to_have_count(31)
+    expect(overview.locator('[data-calendar-day="2026-12-08"]')).to_contain_text("Public workshop fixture")
+    expect(overview.get_by_text("Other private fixture",exact=True)).to_have_count(0)
+    overview.locator("#monthNext").click()
+    expect(overview.locator('[data-calendar-day="2027-01-10"]')).to_contain_text("Community period fixture")
+    overview.locator('[data-calendar-day="2027-01-10"]').click()
+    expect(overview.locator('[data-calendar-mode="week"]')).to_have_attribute("aria-pressed","true")
+    overview.locator('[data-calendar-mode="range"]').click()
+    overview.locator("#calendarAllPeriod").click()
+    expect(overview.locator('#calendarRangeForm [name="from"]')).to_have_value("2026-12-13")
+    expect(overview.locator('#calendarRangeForm [name="to"]')).to_have_value("2027-01-16")
+    expect(overview.locator(".long-calendar-day")).to_have_count(35)
+    expect(overview.locator(".long-month")).to_have_count(2)
+    overview.locator('#calendarRangeForm [name="from"]').fill("2026-12-08")
+    overview.locator('#calendarRangeForm [name="to"]').fill("2026-12-10")
+    overview.locator("#calendarRangeForm button.primary").click()
+    expect(overview.locator(".long-calendar-day")).to_have_count(3)
+    overview.locator("#role").select_option("101")
+    overview.locator('[data-calendar-mode="month"]').click()
+    overview.locator("#monthNow").click()
+    expect(overview.locator('[data-calendar-day="2026-12-08"]')).to_contain_text("Public workshop fixture")
+    expect(overview.get_by_text("Other private fixture",exact=True)).to_have_count(0)
+    overview.close()
     # Independent civilian archival fixture: preserve the original snapshot.
     page.evaluate("""() => {
       const k='company.integrated.demo.v3', s=JSON.parse(localStorage.getItem(k));
