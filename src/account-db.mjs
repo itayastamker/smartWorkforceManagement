@@ -1,0 +1,83 @@
+import { DatabaseSync } from 'node:sqlite'
+
+export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
+  const db = new DatabaseSync(path)
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
+      last_name TEXT NOT NULL, salt TEXT NOT NULL, verifier TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS account_sessions (
+      token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS account_profile_details (
+      account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      identity_number TEXT NOT NULL DEFAULT '', personal_number TEXT NOT NULL DEFAULT '',
+      photo_type TEXT, photo BLOB
+    );
+    CREATE TABLE IF NOT EXISTS workspace_owner (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), account_id TEXT UNIQUE NOT NULL REFERENCES accounts(id)
+    );
+    CREATE TABLE IF NOT EXISTS account_teams (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS account_team_archives (
+      team_id INTEGER PRIMARY KEY REFERENCES account_teams(id), actor_id TEXT NOT NULL REFERENCES accounts(id),
+      archived_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS account_memberships (
+      account_id TEXT PRIMARY KEY REFERENCES accounts(id), team_id INTEGER NOT NULL REFERENCES account_teams(id),
+      role TEXT NOT NULL CHECK(role IN ('employee','manager'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS account_team_manager ON account_memberships(team_id) WHERE role='manager';
+    CREATE TABLE IF NOT EXISTS account_membership_history (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), actor_id TEXT NOT NULL REFERENCES accounts(id),
+      from_team INTEGER REFERENCES account_teams(id), to_team INTEGER NOT NULL REFERENCES account_teams(id),
+      from_role TEXT, to_role TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS account_requests (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), team_id INTEGER NOT NULL REFERENCES account_teams(id),
+      start_date TEXT NOT NULL, end_date TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL
+        CHECK(status IN ('review','final','approved','rejected_initial','rejected')),
+      CHECK(start_date<=end_date)
+    );
+    CREATE INDEX IF NOT EXISTS account_requests_by_owner ON account_requests(account_id,start_date,end_date);
+    CREATE INDEX IF NOT EXISTS account_requests_by_team ON account_requests(team_id,status,start_date);
+    CREATE TABLE IF NOT EXISTS account_request_views (
+      account_id TEXT NOT NULL REFERENCES accounts(id), request_id INTEGER NOT NULL REFERENCES account_requests(id),
+      status TEXT NOT NULL, PRIMARY KEY(account_id,request_id)
+    );
+    CREATE TABLE IF NOT EXISTS account_request_cancellations (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), cancelled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS account_request_history (
+      id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES account_requests(id),
+      actor_id TEXT NOT NULL REFERENCES accounts(id), action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS account_notifications (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+      request_id INTEGER NOT NULL REFERENCES account_requests(id), message TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, read_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS account_notifications_by_account ON account_notifications(account_id,read_at,id);
+    CREATE TABLE IF NOT EXISTS account_tasks (
+      id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES account_teams(id), title TEXT NOT NULL,
+      start_date TEXT NOT NULL, end_date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+      created_by TEXT NOT NULL REFERENCES accounts(id), cancelled_at TEXT,
+      CHECK(start_date<=end_date), CHECK(start_time<end_time)
+    );
+    CREATE INDEX IF NOT EXISTS account_tasks_by_team ON account_tasks(team_id,start_date,end_date);
+    CREATE TABLE IF NOT EXISTS account_task_intervals (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK(start_at<end_at)
+    );
+    CREATE TABLE IF NOT EXISTS account_events (
+      id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES account_teams(id), title TEXT NOT NULL,
+      start_at TEXT NOT NULL, end_at TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES accounts(id),
+      cancelled_at TEXT, CHECK(start_at<end_at)
+    );
+    CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
+  `)
+  return db
+}

@@ -1,0 +1,304 @@
+import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
+export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',reassigned:'הועברה לבדיקה בצוות החדש'}
+const photoMatches=(type,bytes)=>{
+  if(type==='image/png')return bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
+  if(type==='image/jpeg')return bytes.subarray(0,3).toString('hex')==='ffd8ff'
+  if(type==='image/webp')return bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'
+  return false
+}
+
+export function accountWorkspace(db) {
+  const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
+  const membership = db.prepare(`
+    SELECT m.team_id,m.role,t.name AS team_name FROM account_memberships m JOIN account_teams t ON t.id=m.team_id WHERE m.account_id=?
+  `)
+  const requests = db.prepare(`
+    SELECT r.*,c.request_id IS NOT NULL AS cancelled,a.first_name,a.last_name,t.name AS team_name FROM account_requests r
+      JOIN accounts a ON a.id=r.account_id JOIN account_teams t ON t.id=r.team_id
+      LEFT JOIN account_memberships current ON current.account_id=r.account_id
+      LEFT JOIN account_request_cancellations c ON c.request_id=r.id
+    WHERE r.account_id=? OR (?='manager' AND r.team_id=? AND current.team_id=r.team_id) OR (?='owner' AND r.status IN ('final','approved','rejected'))
+    ORDER BY r.id DESC
+  `)
+  const managerFor = db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
+  const log = db.prepare('INSERT INTO account_request_history(request_id,actor_id,action) VALUES (?,?,?)')
+  const publish = db.prepare('INSERT INTO account_notifications(account_id,request_id,message) VALUES (?,?,?)')
+  const activeTeam=db.prepare('SELECT id FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)')
+  const membershipLog=db.prepare('INSERT INTO account_membership_history(account_id,actor_id,from_team,to_team,from_role,to_role) VALUES (?,?,?,?,?,?)')
+  function notify(recipients,actor,request,message) {
+    for(const id of new Set(recipients))if(id&&id!==actor)publish.run(id,request,message)
+  }
+  function atomic(callback) {
+    db.exec('BEGIN IMMEDIATE')
+    try {const result=callback();db.exec('COMMIT');return result}
+    catch(error){db.exec('ROLLBACK');throw error}
+  }
+  return {
+    context(id) {
+      const team = membership.get(id)
+      return {role:owner.get()?.account_id===id?'owner':team?.role||'employee',team}
+    },
+    roster(context) {
+      return db.prepare(`
+        SELECT a.id,a.first_name,a.last_name,m.team_id,m.role,t.name AS team_name,d.photo IS NOT NULL AS has_photo FROM accounts a
+        LEFT JOIN account_memberships m ON m.account_id=a.id LEFT JOIN account_teams t ON t.id=m.team_id
+        LEFT JOIN account_profile_details d ON d.account_id=a.id
+        WHERE a.id NOT IN (SELECT account_id FROM workspace_owner) AND (?='owner' OR m.team_id=?)
+        ORDER BY t.name,CASE m.role WHEN 'manager' THEN 0 ELSE 1 END,a.first_name,a.last_name
+      `).all(context.role,context.team?.team_id??null)
+    },
+    visibleProfile(viewer,target,context) {
+      return db.prepare(`
+        SELECT a.id,a.first_name,a.last_name,m.team_id,t.name AS team_name,
+          CASE WHEN o.account_id IS NOT NULL THEN 'owner' ELSE COALESCE(m.role,'employee') END AS role,
+          manager.id AS manager_id,manager.first_name AS manager_first_name,manager.last_name AS manager_last_name,
+          d.photo IS NOT NULL AS has_photo
+        FROM accounts a LEFT JOIN account_memberships m ON m.account_id=a.id
+        LEFT JOIN workspace_owner o ON o.account_id=a.id LEFT JOIN account_teams t ON t.id=m.team_id
+        LEFT JOIN account_memberships lead ON lead.team_id=m.team_id AND lead.role='manager'
+        LEFT JOIN accounts manager ON manager.id=lead.account_id
+        LEFT JOIN account_profile_details d ON d.account_id=a.id
+        WHERE a.id=? AND (a.id=? OR ?='owner' OR m.team_id=?)
+      `).get(target,viewer,context.role,context.team?.team_id??null)
+    },
+    teams:()=>db.prepare('SELECT id,name FROM account_teams WHERE id NOT IN (SELECT team_id FROM account_team_archives) ORDER BY name').all(),
+    archivedTeams:()=>db.prepare(`SELECT t.id,t.name,a.archived_at FROM account_team_archives a
+      JOIN account_teams t ON t.id=a.team_id ORDER BY a.archived_at DESC,t.name`).all(),
+    membershipHistory(id) {
+      return db.prepare(`SELECT h.from_role,h.to_role,h.created_at,previous.name AS from_name,destination.name AS to_name,
+        actor.first_name,actor.last_name FROM account_membership_history h
+        LEFT JOIN account_teams previous ON previous.id=h.from_team JOIN account_teams destination ON destination.id=h.to_team
+        JOIN accounts actor ON actor.id=h.actor_id WHERE h.account_id=? ORDER BY h.id DESC`).all(id)
+    },
+    profileDetails(id) {
+      return db.prepare('SELECT identity_number,personal_number,photo IS NOT NULL AS has_photo FROM account_profile_details WHERE account_id=?').get(id)
+    },
+    registrationDetails(viewer,target) {
+      if(viewer!==target&&owner.get()?.account_id!==viewer)return undefined
+      return db.prepare(`SELECT a.email,d.identity_number,d.personal_number FROM accounts a
+        LEFT JOIN account_profile_details d ON d.account_id=a.id WHERE a.id=?`).get(target)
+    },
+    profilePhoto(id) {
+      return db.prepare('SELECT photo_type,photo FROM account_profile_details WHERE account_id=? AND photo IS NOT NULL').get(id)
+    },
+    async saveProfile(id,data) {
+      const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim()
+      if(!first||!last||first.length>60||last.length>60)return 'יש להזין שם פרטי ושם משפחה באורך תקין.'
+      const identity=data.get('identityNumber')?.trim()??null,personal=data.get('personalNumber')?.trim()??null
+      if((identity?.length||0)>30||(personal?.length||0)>30)return 'מספר זיהוי יכול לכלול עד 30 תווים.'
+      const file=data.get('photo')
+      let photo=null,type=null
+      if(file?.size){
+        if(file.size>256*1024||!['image/png','image/jpeg','image/webp'].includes(file.type))return 'יש לבחור תמונת PNG, JPEG או WebP עד 256 ק״ב.'
+        photo=Buffer.from(await file.arrayBuffer());type=file.type
+        if(!photoMatches(type,photo))return 'תוכן הקובץ אינו תואם לסוג התמונה.'
+      }
+      atomic(()=>{
+        db.prepare('UPDATE accounts SET first_name=?,last_name=? WHERE id=?').run(first,last,id)
+        db.prepare(`INSERT INTO account_profile_details(account_id,identity_number,personal_number)
+          VALUES (?,COALESCE(?,''),COALESCE(?,'')) ON CONFLICT(account_id) DO UPDATE SET
+          identity_number=COALESCE(?,account_profile_details.identity_number),personal_number=COALESCE(?,account_profile_details.personal_number)`)
+          .run(id,identity,personal,identity,personal)
+        if(photo||data.has('removePhoto'))db.prepare('UPDATE account_profile_details SET photo_type=?,photo=? WHERE account_id=?').run(type,photo,id)
+      })
+    },
+    createTeam(data) {
+      const name=data.get('name')?.trim()
+      if(!name||name.length>80)return 'יש להזין שם צוות עד 80 תווים.'
+      if(!db.prepare('INSERT INTO account_teams (name) VALUES (?) ON CONFLICT(name) DO NOTHING').run(name).changes)return 'כבר קיים צוות בשם זה.'
+    },
+    renameTeam(data) {
+      const id=Number(data.get('teamId')),name=data.get('name')?.trim()
+      if(!Number.isSafeInteger(id)||!name||name.length>80)return 'יש להזין שם צוות עד 80 תווים.'
+      const result=db.prepare(`UPDATE account_teams SET name=? WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)
+        AND NOT EXISTS (SELECT 1 FROM account_teams WHERE name=? AND id<>?)`).run(name,id,name,id)
+      if(!result.changes)return 'הצוות לא נמצא או שהשם כבר בשימוש.'
+    },
+    archiveTeam(actor,data) {
+      const team=Number(data.get('teamId'))
+      if(owner.get()?.account_id!==actor||!Number.isSafeInteger(team))return 'אין הרשאה למחוק את הצוות.'
+      const result=db.prepare(`INSERT INTO account_team_archives(team_id,actor_id) SELECT id,? FROM account_teams t
+        WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_memberships WHERE team_id=t.id)
+        ON CONFLICT(team_id) DO NOTHING`).run(actor,team)
+      if(!result.changes)return 'הצוות אינו זמין למחיקה. אם עדיין יש בו אנשים, יש להעביר אותם תחילה.'
+    },
+    restoreTeam(actor,data) {
+      const team=Number(data.get('teamId'))
+      if(owner.get()?.account_id!==actor||!Number.isSafeInteger(team))return 'אין הרשאה לשחזר את הצוות.'
+      if(!db.prepare('DELETE FROM account_team_archives WHERE team_id=?').run(team).changes)return 'הצוות לא נמצא בארכיון.'
+    },
+    changeMembership(actor,data,transfer=false) {
+      const id=data.get('accountId'),team=Number(data.get('team')),role=data.get('role')
+      const administrator=owner.get()?.account_id
+      if(administrator!==actor||id===administrator)return 'אין הרשאה לשנות את השיוך של החשבון הזה.'
+      if(!Number.isSafeInteger(team)||!['employee','manager'].includes(role))return 'יש לבחור צוות ותפקיד תקינים.'
+      return atomic(()=>{
+        if(!activeTeam.get(team)||!db.prepare('SELECT 1 FROM accounts WHERE id=?').get(id))return 'הצוות או החשבון לא נמצאו.'
+        const current=membership.get(id),lead=managerFor.get(team)
+        if(transfer&&(!current||String(current.team_id)!==data.get('previousTeam')||current.role!==data.get('previousRole')))return 'השיוך השתנה. פתחו את הפרופיל מחדש לפני השמירה.'
+        if(!transfer&&current)return 'החשבון כבר משויך. אפשר לשנות את השיוך מתוך הפרופיל.'
+        if(current?.team_id===team&&current.role===role)return
+        if(role==='manager'&&lead&&lead.account_id!==id)return 'כבר קיים מנהל בצוות היעד. כדי למנות מנהל אחר, עדכנו קודם את התפקיד של המנהל הקיים.'
+        db.prepare(`INSERT INTO account_memberships VALUES (?,?,?) ON CONFLICT(account_id)
+          DO UPDATE SET team_id=excluded.team_id,role=excluded.role`).run(id,team,role)
+        membershipLog.run(id,actor,current?.team_id??null,team,current?.role??null,role)
+        if(current&&(current.team_id!==team||current.role==='employee'&&role==='manager')){
+          const stage=role==='manager'?'final':'review'
+          const moved=db.prepare(`UPDATE account_requests SET team_id=?,status=? WHERE account_id=? AND status IN ('review','final')
+            AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) RETURNING id`).all(team,stage,id)
+          for(const request of moved){
+            log.run(request.id,actor,stage==='final'?'final':'reassigned')
+            if(stage==='final')notify([id],actor,request.id,'בקשת היעדרות פתוחה הועברה להחלטה של המנהל הראשי לאחר שינוי התפקיד.')
+            else notify([id,managerFor.get(team)?.account_id],actor,request.id,'בקשת היעדרות פתוחה הועברה לבדיקה ראשונית בצוות החדש.')
+          }
+        }
+      })
+    },
+    requests(id,context) {
+      return requests.all(id,context.role,context.team?.team_id??null,context.role)
+    },
+    unreadRequests(id,context) {
+      const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
+      return requests.all(id,context.role,context.team?.team_id??null,context.role).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
+    },
+    readRequests(id,context) {
+      const remember=db.prepare(`INSERT INTO account_request_views VALUES (?,?,?)
+        ON CONFLICT(account_id,request_id) DO UPDATE SET status=excluded.status WHERE status<>excluded.status`)
+      atomic(()=>{
+        for(const r of requests.all(id,context.role,context.team?.team_id??null,context.role))remember.run(id,r.id,r.cancelled?'cancelled':r.status)
+      })
+    },
+    approvedAbsences(id,context,start,end) {
+      return db.prepare(`
+        SELECT r.start_date,r.end_date,t.id AS team_id,a.first_name,a.last_name,t.name AS team_name
+        FROM account_requests r JOIN accounts a ON a.id=r.account_id
+        LEFT JOIN account_memberships current ON current.account_id=r.account_id
+        JOIN account_teams t ON t.id=COALESCE(current.team_id,r.team_id)
+        WHERE r.status='approved' AND r.start_date<=? AND r.end_date>=?
+          AND NOT EXISTS(SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id)
+          AND (r.account_id=? OR (?='manager' AND current.team_id=?) OR ?='owner')
+        ORDER BY r.start_date,a.first_name,a.last_name
+      `).all(end,start,id,context.role,context.team?.team_id??null,context.role)
+    },
+    tasks(context,start='0001-01-01',end='9999-12-31') {
+      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
+        LEFT JOIN account_task_intervals i ON i.task_id=q.id
+        WHERE q.cancelled_at IS NULL AND q.team_id NOT IN (SELECT team_id FROM account_team_archives)
+          AND q.start_date<=? AND q.end_date>=? AND (i.end_at IS NULL OR i.end_at>?) AND (?='owner' OR q.team_id=?)
+        ORDER BY q.start_date,COALESCE(substr(i.start_at,12),q.start_time),q.id`).all(end,start,start+'T00:00',context.role,context.team?.team_id??null)
+    },
+    createTask(id,context,data) {
+      if(!['owner','manager'].includes(context.role))return 'אין הרשאה להוסיף משימה.'
+      const title=data.get('title')?.trim(),start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end'))
+      const fromTime=parseTimeInput(data.get('fromTime')),toTime=parseTimeInput(data.get('toTime')),team=Number(data.get('team'))
+      const mode=data.get('mode')||'daily'
+      if(!title||title.length>100||!start||!end||start>end||!fromTime||!toTime||!['daily','continuous'].includes(mode)||!Number.isSafeInteger(team))
+        return 'יש להזין שם, צוות וטווח תאריכים ושעות תקין.'
+      if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
+      const startAt=start+'T'+fromTime,endAt=end+'T'+toTime
+      if(mode==='daily'&&fromTime>=toTime)return 'במשימה שחוזרת בכל יום, שעת הסיום צריכה להיות אחרי שעת ההתחלה. למשימה שחוצה חצות, בחרו ״טווח רציף״.'
+      if(mode==='continuous'&&startAt>=endAt)return 'תאריך ושעת הסיום צריכים להיות אחרי תאריך ושעת ההתחלה.'
+      return atomic(()=>{
+        // Existing task rows keep the daily envelope; continuous tasks have exact endpoints in their own table.
+        const task=db.prepare(`INSERT INTO account_tasks(team_id,title,start_date,end_date,start_time,end_time,created_by)
+          SELECT id,?,?,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)
+          RETURNING id`).get(title,start,end,mode==='daily'?fromTime:'00:00',mode==='daily'?toTime:'24:00',id,team)
+        if(!task)return 'הצוות שנבחר לא קיים.'
+        if(mode==='continuous')db.prepare('INSERT INTO account_task_intervals VALUES (?,?,?)').run(task.id,startAt,endAt)
+      })
+    },
+    cancelTask(context,data) {
+      const id=Number(data.get('taskId'))
+      if(!Number.isSafeInteger(id)||!['owner','manager'].includes(context.role))return 'אין הרשאה להסיר את המשימה.'
+      const result=db.prepare(`UPDATE account_tasks SET cancelled_at=CURRENT_TIMESTAMP
+        WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
+      if(!result.changes)return 'המשימה כבר אינה פעילה או שאינה שייכת לצוות שלך.'
+    },
+    events(context,start='0001-01-01',end='9999-12-31') {
+      return db.prepare(`SELECT e.*,t.name AS team_name FROM account_events e JOIN account_teams t ON t.id=e.team_id
+        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
+          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
+        ORDER BY e.start_at,e.id`).all(end,start+'T00:00',context.role,context.team?.team_id??null)
+    },
+    createEvent(id,context,data) {
+      if(!['owner','manager'].includes(context.role))return 'אין הרשאה להוסיף פעילות.'
+      const title=data.get('title')?.trim(),team=Number(data.get('team'))
+      const start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end')),from=parseTimeInput(data.get('fromTime')),to=parseTimeInput(data.get('toTime'))
+      if(!title||title.length>100||!start||!end||!from||!to||!Number.isSafeInteger(team))return 'יש להזין שם, צוות ותאריכים ושעות תקינים.'
+      const startAt=start+'T'+from,endAt=end+'T'+to
+      if(startAt>=endAt)return 'שעת הסיום צריכה להיות אחרי שעת ההתחלה.'
+      if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
+      const inserted=db.prepare(`INSERT INTO account_events(team_id,title,start_at,end_at,created_by)
+        SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)`).run(title,startAt,endAt,id,team)
+      if(!inserted.changes)return 'הצוות שנבחר לא קיים.'
+    },
+    cancelEvent(context,data) {
+      const id=Number(data.get('eventId'))
+      if(!Number.isSafeInteger(id)||!['owner','manager'].includes(context.role))return 'אין הרשאה להסיר את הפעילות.'
+      const result=db.prepare(`UPDATE account_events SET cancelled_at=CURRENT_TIMESTAMP
+        WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
+      if(!result.changes)return 'הפעילות כבר אינה מוצגת או שאינה שייכת לצוות שלך.'
+    },
+    unread(id) {
+      return db.prepare('SELECT COUNT(*) AS count FROM account_notifications WHERE account_id=? AND read_at IS NULL').get(id).count
+    },
+    notifications(id) {
+      return db.prepare('SELECT message,created_at,read_at FROM account_notifications WHERE account_id=? ORDER BY id DESC LIMIT 100').all(id)
+    },
+    readNotifications(id) {
+      db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
+    },
+    history(id) {
+      return db.prepare(`SELECT h.action,h.at,a.first_name,a.last_name FROM account_request_history h
+        JOIN accounts a ON a.id=h.actor_id WHERE h.request_id=? ORDER BY h.id`).all(id)
+    },
+    submitRequest(id,context,data) {
+      if(context.role!=='employee'||!context.team)return 'אפשר להגיש בקשה מחשבון עובד שמשויך לצוות.'
+      const start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end')),reason=data.get('reason')?.trim()
+      if(!start||!end||start>end||!reason||reason.length>300)return 'יש להזין טווח תאריכים וסיבה עד 300 תווים.'
+      return atomic(()=>{
+        const added=db.prepare(`
+        INSERT INTO account_requests(account_id,team_id,start_date,end_date,reason,status)
+        SELECT m.account_id,m.team_id,?,?,?,'review' FROM account_memberships m
+        WHERE m.account_id=? AND m.role='employee'
+          AND EXISTS (SELECT 1 FROM account_memberships manager WHERE manager.team_id=m.team_id AND manager.role='manager')
+          AND NOT EXISTS (SELECT 1 FROM account_requests r WHERE r.account_id=m.account_id AND r.status IN ('review','final','approved') AND r.start_date<=? AND r.end_date>=?
+            AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id))
+        RETURNING id,team_id
+      `).get(start,end,reason,id,end,start)
+        if(!added)return 'חסר מנהל צוות או שכבר קיימת בקשה חופפת.'
+        log.run(added.id,id,'submitted')
+        notify([managerFor.get(added.team_id)?.account_id],id,added.id,'בקשת היעדרות חדשה ממתינה לטיפול ראשוני.')
+      })
+    },
+    decide(id,context,data) {
+      const request=Number(data.get('requestId')),action=data.get('decision')
+      const next=context.role==='manager'&&action==='forward'?'final':context.role==='owner'&&action==='approve'?'approved':action==='reject'?(context.role==='manager'?'rejected_initial':'rejected'):null
+      if(!next||!Number.isSafeInteger(request))return 'יש לבחור פעולה מותרת.'
+      return atomic(()=>{
+        const updated=db.prepare(`
+        UPDATE account_requests SET status=? WHERE id=? AND account_id<>?
+        AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) AND (
+          (status='review' AND EXISTS (SELECT 1 FROM account_memberships m WHERE m.account_id=? AND m.team_id=account_requests.team_id AND m.role='manager')) OR
+          (status='final' AND EXISTS (SELECT 1 FROM workspace_owner WHERE account_id=?))
+        ) RETURNING account_id,team_id
+      `).get(next,request,id,context.role==='manager'?id:null,context.role==='owner'?id:null)
+        if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
+        log.run(request,id,next)
+        notify([updated.account_id,managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.`)
+        if(next==='final')notify([owner.get()?.account_id],id,request,'בקשת היעדרות ממתינה לאישור סופי.')
+      })
+    },
+    cancelRequest(id,data) {
+      const request=Number(data.get('requestId'))
+      if(!Number.isSafeInteger(request))return 'בקשה לא תקינה.'
+      return atomic(()=>{
+        const row=db.prepare(`SELECT team_id,status FROM account_requests WHERE id=? AND account_id=? AND status IN ('review','final','approved')`).get(request,id)
+        if(!row||!db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?) ON CONFLICT DO NOTHING').run(request).changes)
+          return 'הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
+        log.run(request,id,'cancelled')
+        notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id],id,request,'בקשת היעדרות בוטלה על ידי העובד.')
+      })
+    }
+  }
+}

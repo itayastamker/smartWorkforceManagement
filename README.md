@@ -9,6 +9,14 @@ A web-based workforce management system for civilian organizations with dynamic 
 
 ## Run the demo
 
+### Authenticated local workspace
+
+Run `node src/account-server.mjs` and open `http://127.0.0.1:3014/`. Register using synthetic account details. The default database is `workforce-accounts.sqlite`. Set `ACCOUNT_DB` to use a separate database.
+
+To initialize the sole workspace administrator, run `node src/bootstrap-owner.mjs W-<account ID>` with the same `ACCOUNT_DB` as the server. The account must already exist and have no team assignment. The administrator can create teams, assign staff and managers, and make final decisions on leave requests forwarded by team managers.
+
+Use `node --test tests/workflow.test.mjs tests/account-workspace.test.mjs` to run both test suites. The authenticated workspace includes an approved-absence calendar, request history, cancellation, and account-scoped notifications. The independent browser demonstration still provides the broader planning interface. It is not connected to the authenticated workspace.
+
 Install Node.js 24 LTS, clone this repository and run these commands from its root. No npm dependencies are required.
 
 ```sh
@@ -39,6 +47,8 @@ Manual workforce planning becomes difficult when availability changes, requests 
 Hard constraints must always be respected. Privacy, authorization, and data integrity are design priorities from V1.
 
 ## Documentation
+
+- [נקודת המשך בעברית](docs/CONTINUATION_HE.md)
 
 - [Software Requirements Specification — v1.0 (English)](docs/requirements/SRS_EN.md)
 - [Architecture](docs/architecture/)

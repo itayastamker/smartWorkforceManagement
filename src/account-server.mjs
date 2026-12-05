@@ -1,0 +1,360 @@
+import http from 'node:http'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { openAccountDatabase } from './account-db.mjs'
+import { accountWorkspace, requestLabels } from './account-workspace.mjs'
+import { escapeHtml as esc, renderWorkspaceLayout, roleLabels as roles } from './workspace-layout.mjs'
+import { calendarPeriod, renderWorkspaceCalendar, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { workspacePicker } from './workspace-inputs.mjs'
+
+const port = Number(process.env.ACCOUNT_PORT || 3014)
+const db = openAccountDatabase()
+const workspace = accountWorkspace(db)
+const derive = promisify(scrypt)
+const css = await readFile(new URL('../demo/planner.css', import.meta.url))
+const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
+const pickerScript=await readFile(new URL('./workspace-pickers.mjs',import.meta.url))
+const dateTimeModule=await readFile(new URL('./date-time-input.mjs',import.meta.url))
+const lifetime = 8 * 60 * 60
+const tokenHash = token => createHash('sha256').update(token).digest('hex')
+
+const dummySalt = randomBytes(16).toString('hex')
+const now = () => Math.floor(Date.now() / 1000)
+const accountFor = db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
+const sessionFor = db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
+const cookie = (token, age) => `workforce_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`
+
+function render(view, error = '', account = null, params = null) {
+  const signup = view === 'register'
+  const context = account && workspace.context(account.id)
+  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים'}[view] || 'החשבון שלי') : signup ? 'יצירת חשבון' : 'התחברות'
+  const form = account ? renderWorkspace(view,account,context,params) :
+    `<form method="post" action="/${view}">
+      ${signup ? '<label>שם פרטי<input name="firstName" autocomplete="given-name" maxlength="60" required></label><label>שם משפחה<input name="lastName" autocomplete="family-name" maxlength="60" required></label><label>אימייל לדוגמה<input name="email" type="email" autocomplete="email" maxlength="254" required dir="ltr"></label>' : '<label>אימייל או מזהה אישי<input name="identifier" autocomplete="username" maxlength="254" required dir="ltr"></label>'}
+      <label>סיסמה<input type="password" name="password" autocomplete="${signup?'new-password':'current-password'}" ${signup?'minlength="12" aria-describedby="password-help"':''} maxlength="128" required dir="ltr"></label>
+      ${signup?'<p id="password-help" class="muted">לפחות 12 תווים. השתמשו בסיסמה ייעודית לבדיקה.</p>':''}
+      <button class="primary">${signup?'יצירת חשבון':'התחברות'}</button>
+    </form><p><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
+  const content=`${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
+  const body=account?renderWorkspaceLayout({view,title,content,account,context,unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
+    `<header><strong>מערכת ניהול כוח אדם</strong></header><main class="auth-main"><section class="panel account-form"><p class="muted">סביבה מקומית · נתוני דוגמה בלבד</p><h1>${title}</h1>${content}</section></main>`
+  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="stylesheet" href="/planner.css?v=workspace"><link rel="stylesheet" href="/account.css?v=workspace">${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
+}
+
+function renderTaskRows(tasks,editable,confirmId) {
+  return tasks.map(task=>{
+    const timing=task.start_at?`טווח רציף · <bdi>${esc(task.start_at.replace('T',' '))} – ${esc(task.end_at.replace('T',' '))}</bdi>`:
+      `בכל יום · <bdi>${esc(task.start_date)} – ${esc(task.end_date)}</bdi> · <bdi>${esc(task.start_time)} – ${esc(task.end_time)}</bdi>`
+    const confirmation=editable&&confirmId===String(task.id)?`<section class="task-delete-confirm" aria-labelledby="delete-title-${task.id}">
+      <strong id="delete-title-${task.id}">למחוק את ״${esc(task.title)}״?</strong><p>המשימה תוסר מלוח הצוות ומרשימת המשימות הפעילות.</p>
+      <form method="post" action="/tasks/cancel"><input type="hidden" name="taskId" value="${task.id}"><button class="danger">אישור מחיקה</button><a href="/tasks#task-${task.id}">ביטול</a></form></section>`:''
+    const remove=editable&&!confirmation?`<form method="get" action="/tasks#task-${task.id}"><button class="danger" name="confirm" value="${task.id}">מחיקת משימה</button></form>`:''
+    return `<article id="task-${task.id}" class="account-row task-record"><strong>${esc(task.title)}</strong><p>${esc(task.team_name)} · ${timing}</p>${remove}${confirmation}</article>`
+  }).join('')||'<p>אין משימות בתצוגה.</p>'
+}
+
+const displayName=p=>`${esc(p.first_name)} ${esc(p.last_name)}`
+const profileUrl=id=>`/profile?id=${encodeURIComponent(id)}`
+function avatar(p,size='') {
+  const initials=Array.from(p.first_name)[0]+(Array.from(p.last_name)[0]||'')
+  return `<span class="avatar ${size}" aria-hidden="true">${p.has_photo?`<img src="/profile/photo?id=${encodeURIComponent(p.id)}" alt="">`:esc(initials)}</span>`
+}
+
+function membershipForm(p,teams){
+  const transfer=p.team_id!=null
+  const options=teams.map(team=>`<option value="${team.id}"${team.id===p.team_id?' selected':''}>${esc(team.name)}</option>`).join('')
+  if(!options)return '<p>צריך ליצור צוות לפני השיוך.</p>'
+  return `<form method="post" action="${transfer?'/people/transfer':'/people/assign'}"><input type="hidden" name="accountId" value="${esc(p.id)}">
+    ${transfer?`<input type="hidden" name="previousTeam" value="${p.team_id}"><input type="hidden" name="previousRole" value="${p.role}">`:''}
+    <label>צוות יעד<select name="team">${options}</select></label><label>תפקיד<select name="role"><option value="employee">עובד</option><option value="manager"${p.role==='manager'?' selected':''}>מנהל צוות</option></select></label>
+    <button class="primary">${transfer?'שמירת שינוי שיוך':'שיוך לצוות'}</button></form>`
+}
+
+function teamActions(team,count,confirmId){
+  const deleteButton=count?'<button type="button" class="danger" disabled>מחיקת צוות</button><p class="muted">כדי למחוק את הצוות, העבירו תחילה את חברי הצוות.</p>':
+    `<form method="get" action="/people#team-${team.id}"><button class="danger" name="confirmTeam" value="${team.id}">מחיקת צוות</button></form>`
+  const confirmation=`<section class="task-delete-confirm" aria-labelledby="team-delete-${team.id}"><strong id="team-delete-${team.id}">למחוק את ״${esc(team.name)}״?</strong>
+    <p>הצוות, המשימות והפעילויות שלו יוסרו מהתצוגות הפעילות. אפשר לשחזר את הצוות מהארכיון.</p><form method="post" action="/people/teams/archive"><input type="hidden" name="teamId" value="${team.id}"><button class="danger">אישור מחיקת צוות</button><a href="/people#team-${team.id}">ביטול</a></form></section>`
+  return `<details class="team-settings"${confirmId===String(team.id)?' open':''}><summary>ניהול צוות</summary><form method="post" action="/people/teams/rename"><input type="hidden" name="teamId" value="${team.id}"><label>שם צוות<input name="name" value="${esc(team.name)}" maxlength="80" required></label><button>שמירת שם הצוות</button></form>
+    ${!count&&confirmId===String(team.id)?confirmation:deleteButton}</details>`
+}
+
+function renderDirectory(account,context,params){
+  const isOwner=context.role==='owner'
+  const teams=isOwner?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
+  const people=workspace.roster(context)
+  const query=(params?.get('q')||'').trim().slice(0,100),lower=query.toLocaleLowerCase('he-IL'),confirmId=params?.get('confirmTeam')
+  const openTeam=params?.get('openTeam'),retryPerson=params?.get('transferPerson')
+  const matches=p=>!lower||`${p.first_name} ${p.last_name}`.toLocaleLowerCase('he-IL').includes(lower)
+  const card=(p,style='')=>{
+    const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${roles[p.role||'employee']}</small></span>`
+    if(!isOwner||p.team_id==null)return `<a class="org-person org-profile-link ${style}" href="${profileUrl(p.id)}">${content}<span class="org-profile-arrow" aria-hidden="true">←</span></a>`
+    const destinations=teams.filter(team=>team.id!==p.team_id)
+    const open=retryPerson===p.id?' open':''
+    return `<details class="org-person-actions ${style}"${open}><summary class="org-person">${content}<span class="org-profile-arrow" aria-hidden="true">⋯</span></summary>
+      <div class="org-person-options"><a href="${profileUrl(p.id)}">פרופיל</a>
+      <details${open}><summary>העברה למסגרת אחרת</summary>${destinations.length?`<form method="post" action="/people/transfer-inline">
+        <input type="hidden" name="accountId" value="${esc(p.id)}">
+        <input type="hidden" name="previousTeam" value="${p.team_id}">
+        <input type="hidden" name="previousRole" value="${esc(p.role)}">
+        <label>צוות יעד<select name="team" required><option value="">בחירת צוות</option>${destinations.map(team=>`<option value="${team.id}">${esc(team.name)}</option>`).join('')}</select></label>
+        <button class="primary">אישור העברה</button>
+      </form>`:'<p>יש ליצור צוות נוסף כדי להעביר אליו אנשים.</p>'}</details></div></details>`
+  }
+  const cards=teams.map(team=>{
+    const members=people.filter(p=>p.team_id===team.id),leader=members.find(p=>p.role==='manager'),teamMatch=team.name.toLocaleLowerCase('he-IL').includes(lower)
+    const shown=teamMatch?members:members.filter(matches)
+    if(!teamMatch&&!shown.length)return ''
+    return `<li id="team-${team.id}" class="panel org-team task-record"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?displayName(leader):'טרם מונה מנהל'}</small></span><small>${members.length} חברי צוות</small></summary><div class="org-team-content">
+      ${leader&&shown.includes(leader)?card(leader,'org-lead'):''}<ul class="org-members">${shown.filter(p=>p!==leader).map(p=>`<li>${card(p)}</li>`).join('')}</ul>${isOwner?teamActions(team,members.length,confirmId):''}</div></details></li>`
+  }).join('')
+  const tree=cards?`<ul class="people-tree org-teams">${cards}</ul>`:`<p class="panel empty">${query?'לא נמצאו אנשים או צוותים שתואמים לחיפוש.':isOwner?'אין צוותים. אפשר ליצור צוות בניהול השיוכים.':'החשבון שלך עדיין לא משויך לצוות.'}</p>`
+  const search=teams.length?`<form class="people-search" method="get" action="/people"><label>חיפוש לפי שם או צוות<input name="q" maxlength="100" value="${esc(query)}"></label><button>חיפוש</button>${query?'<a href="/people">ניקוי</a>':''}</form>`:''
+  if(!isOwner)return search+tree
+  const pending=people.filter(p=>p.team_id==null&&matches(p)).map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
+  const archives=workspace.archivedTeams().map(team=>`<article class="account-row"><strong>${esc(team.name)}</strong><form method="post" action="/people/teams/restore"><input type="hidden" name="teamId" value="${team.id}"><button>שחזור צוות</button></form></article>`).join('')
+  return `${search}<div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>${tree}
+    <details class="panel"${query?' open':''}><summary>ניהול צוותים ושיוכים</summary><form method="post" action="/people/teams"><label>שם צוות חדש<input name="name" maxlength="80" required></label><button>יצירת צוות</button></form>
+    <h2>חשבונות ללא שיוך</h2>${pending||'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}`
+}
+
+function renderPersonProfile(p,viewer,context) {
+  const registration=workspace.registrationDetails(viewer.id,p.id)
+  const value=input=>input?`<bdi>${esc(input)}</bdi>`:'<span class="muted">לא הוזן</span>'
+  const privateDetails=registration?`<section class="panel profile-details"><h2>פרטי רישום</h2><dl><dt>אימייל</dt><dd>${value(registration.email)}</dd>
+    <dt>תעודת זהות לדוגמה</dt><dd>${value(registration.identity_number)}</dd><dt>מספר אישי לדוגמה</dt><dd>${value(registration.personal_number)}</dd></dl></section>`:''
+  const history=context.role==='owner'&&p.role!=='owner'?workspace.membershipHistory(p.id):[]
+  const management=context.role==='owner'&&p.role!=='owner'?`<section class="panel"><h2>שיוך ותפקיד</h2>${membershipForm(p,workspace.teams())}${history.length?`<details><summary>היסטוריית שיוך</summary><ul>${history.map(change=>`<li>${esc(change.from_name||'ללא שיוך')} → ${esc(change.to_name)} · ${roles[change.to_role]} · ${esc(change.first_name)} ${esc(change.last_name)} · ${esc(change.created_at)} UTC</li>`).join('')}</ul></details>`:''}</section>`:''
+  return `<p><a href="/people">חזרה לעץ כוח האדם</a></p><section class="panel profile-details">${avatar(p,'profile-photo-large')}<h2>${displayName(p)}</h2><dl>
+    <dt>תפקיד</dt><dd>${roles[p.role]}</dd><dt>צוות</dt><dd>${esc(p.team_name||'ללא שיוך לצוות')}</dd>
+    ${p.manager_id&&p.manager_id!==p.id?`<dt>מנהל ישיר</dt><dd><a href="${profileUrl(p.manager_id)}">${esc(p.manager_first_name)} ${esc(p.manager_last_name)}</a></dd>`:''}
+    </dl>${p.id===viewer.id?'<p><a href="/account">עריכת החשבון שלי</a></p>':''}</section>${management}${privateDetails}`
+}
+
+function activeRequests(account,context){
+  const current=calendarPeriod().current.toISOString().slice(0,10)
+  return workspace.requests(account.id,context).filter(r=>!r.cancelled&&(
+    ['review','final'].includes(r.status)||r.status==='approved'&&r.end_date>=current
+  ))
+}
+
+function renderOverview(account,context){
+  const people=workspace.roster(context),requests=activeRequests(account,context)
+  const absenceOwners=new Set(requests.filter(r=>r.status==='approved').map(r=>r.account_id))
+  const absent=people.filter(p=>absenceOwners.has(p.id)).length
+  const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':context.role==='owner'&&r.status==='final').length
+  const counters=[['neutral','כלל האנשים',people.length],['green','אנשים בזמינות',people.length-absent],['blue','אנשים נעדרים באישור',absent],['amber','בקשות לטיפול',awaiting]]
+  const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
+  const shortcuts=[['/calendar','לוח זמנים','משימות צוות והיעדרויות'],['/people','כוח אדם','עץ צוות ופרופילים'],['/requests','בקשות ואישורים','הגשה ומעקב'],['/events','פעילויות חד־פעמיות','פעילויות הצוות']]
+  return `${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
+    <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
+}
+
+function renderWorkload(context,params){
+  const {start,end}=calendarPeriod(params)
+  const first=start.toISOString().slice(0,10),last=end.toISOString().slice(0,10)
+  const hours=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
+  const rows=workspace.tasks(context,first,last).map(task=>{
+    return `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td>${hours.format(taskMinutesInPeriod(task,first,last)/60)}</td></tr>`
+  }).join('')
+  return `<section class="panel"><p class="muted">שעות משימות מתוכננות לצוות בטווח המוצג. הנתונים אינם שעות של אדם מסוים.</p><p><bdi>${first} – ${last}</bdi></p>${rows?`<div class="workspace-week-scroll"><table class="workspace-hours"><thead><tr><th scope="col">משימה</th><th scope="col">צוות</th><th scope="col">שעות מתוכננות</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p>אין משימות בטווח.</p>'}</section>`
+}
+
+function dateTimeFields(params){
+  const field=(name,label,kind,next)=>workspacePicker({name,label,kind,next,value:params?.get(name)||''})
+  return `<fieldset class="task-date-pair"><legend>התחלה</legend>${field('start','תאריך התחלה','date','fromTime')}${field('fromTime','שעת התחלה','time','end')}</fieldset>
+    <fieldset class="task-date-pair"><legend>סיום</legend>${field('end','תאריך סיום','date','toTime')}${field('toTime','שעת סיום','time','')}</fieldset>`
+}
+
+function renderEvents(context,params){
+  const editable=['owner','manager'].includes(context.role)
+  const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
+  const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===params?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
+  const form=editable&&teams.length?`<details class="panel"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}<button class="primary">הוספת פעילות</button></form></details>`:''
+  const rows=workspace.events(context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong><p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
+    ${editable?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button>אישור הסרת הפעילות</button></form></details>`:''}</article>`).join('')
+  return form+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
+}
+
+function renderWorkspace(view,account,context,params) {
+  if(view==='overview')return renderOverview(account,context)
+  if(view==='calendar')return renderWorkspaceCalendar(workspace,account,context,params)
+  if(view==='workload')return renderWorkload(context,params)
+  if(view==='events')return renderEvents(context,params)
+  if(view==='people')return renderDirectory(account,context,params)
+  if(view==='profile'){
+    const profile=workspace.visibleProfile(account.id,params?.get('id')||'',context)
+    return profile?renderPersonProfile(profile,account,context):'<p>הפרופיל אינו זמין.</p>'
+  }
+  if(view==='tasks'){
+    const editable=['owner','manager'].includes(context.role)
+    const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
+    const field=name=>esc(params?.get(name)||'')
+    const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===params?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
+    const form=editable&&teams.length?`<section class="panel"><form method="post" action="/tasks"><label>שם משימה<input name="title" maxlength="100" value="${field('title')}" required></label><label>צוות<select name="team">${options}</select></label>
+      <label>סוג תזמון<select name="mode"><option value="continuous">טווח רציף</option><option value="daily"${params?.get('mode')==='daily'?' selected':''}>אותן שעות בכל יום</option></select></label>
+      ${dateTimeFields(params)}
+      <p class="muted">טווח רציף מאפשר להמשיך אחרי חצות. בחזרה יומית נוצר חלון באותן שעות בכל תאריך שנבחר.</p><button class="primary">הוספת משימה</button></form></section>`:''
+    return form+renderTaskRows(workspace.tasks(context),editable,params?.get('confirm'))
+  }
+  if(view==='notifications'){
+    const notices=workspace.notifications(account.id)
+    return '<form method="post" action="/notifications/read"><button>סימון הכל כנקרא</button></form>'+
+      (notices.map(n=>`<article class="account-row"><p>${esc(n.message)}${n.read_at?'':' <strong>חדשה</strong>'}</p><small>${esc(n.created_at)} UTC</small></article>`).join('')||'<p>אין התראות בחשבון.</p>')
+  }
+  if(view==='requests'){
+    const submit=context.role==='employee'&&context.team?`<details class="panel" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">${workspacePicker({name:'start',label:'מתאריך',kind:'date',value:params?.get('start'),next:'end'})}${workspacePicker({name:'end',label:'עד תאריך (כולל)',kind:'date',value:params?.get('end'),next:'reason'})}<label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
+      context.role==='employee'?'<p class="panel">מנהל ראשי צריך לשייך את החשבון לצוות לפני הגשת בקשה.</p>':''
+    const filters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
+    const requested=params?.get('filter'),selected=filters.some(([key])=>key===requested)?requested:'all'
+    const visible=workspace.requests(account.id,context).filter(r=>{
+      if(selected==='all')return true
+      if(r.cancelled)return selected==='cancelled'
+      if(selected==='pending')return ['review','final'].includes(r.status)
+      if(selected==='rejected')return ['rejected','rejected_initial'].includes(r.status)
+      return selected===r.status
+    })
+    const rows=visible.map(r=>{
+      const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
+      const controls=first||final?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls"><button class="primary" name="decision" value="${first?'forward':'approve'}">${first?'העברה לאישור סופי':'אישור סופי'}</button><button name="decision" value="reject">דחייה</button></div></form>`:''
+      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>ביטול בקשה</button></form>`:''
+      const history=workspace.history(r.id).map(h=>`<li>${h.action==='submitted'?'הוגשה':requestLabels[h.action]} · ${esc(h.first_name)} ${esc(h.last_name)} · ${esc(h.at)} UTC</li>`).join('')
+      const status=r.cancelled?'cancelled':r.status
+      return `<article class="panel request"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p>${esc(r.team_name)} · <bdi>${esc(r.start_date)} – ${esc(r.end_date)}</bdi></p><p>${esc(r.reason)}</p>${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
+    }).join('')
+    return `${submit}<nav class="filters workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
+  }
+  const details=workspace.profileDetails(account.id)
+  return `${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<p>מחובר/ת בתור <strong>${esc(account.first_name)} ${esc(account.last_name)}</strong></p><dl><dt>תפקיד</dt><dd>${roles[context.role]}</dd>
+    <dt>צוות</dt><dd>${context.team?esc(context.team.team_name):'ללא שיוך לצוות'}</dd><dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd><dt>אימייל</dt><dd><bdi>${esc(account.email)}</bdi></dd></dl>
+    <form method="post" action="/account/profile" enctype="multipart/form-data"><label>שם פרטי<input name="firstName" maxlength="60" value="${esc(account.first_name)}" required></label><label>שם משפחה<input name="lastName" maxlength="60" value="${esc(account.last_name)}" required></label>
+    <label>תעודת זהות לדוגמה<input name="identityNumber" maxlength="30" value="${esc(details?.identity_number||'')}"></label><label>מספר אישי לדוגמה<input name="personalNumber" maxlength="30" value="${esc(details?.personal_number||'')}"></label>
+    <label>תמונת פרופיל<input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>${details?.has_photo?'<label class="profile-photo-remove"><input type="checkbox" name="removePhoto"> הסרת תמונה</label>':''}
+    <p class="muted">יש להשתמש בפרטי זיהוי ותמונות לדוגמה בסביבה המקומית.</p><button class="primary">שמירת פרופיל</button></form>
+    <form method="post" action="/logout"><button>התנתקות</button></form>`
+}
+
+function respond(res, status, view, error, account, params) {
+  res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'}).end(render(view,error,account,params))
+}
+function redirect(res, location) {
+  res.writeHead(303, {Location:location}).end()
+}
+function createSession(res, id) {
+  const token = randomBytes(32).toString('base64url')
+  db.prepare('DELETE FROM account_sessions WHERE expires_at<=?').run(now())
+  db.prepare('INSERT INTO account_sessions VALUES (?,?,?)').run(tokenHash(token),id,now()+lifetime)
+  res.setHeader('Set-Cookie',cookie(token,lifetime))
+  redirect(res,'/overview')
+}
+
+let attempts = 0, windowStart = now()
+const workspacePosts={
+  '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
+  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data)},
+  '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.renameTeam(data)},
+  '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.archiveTeam(account.id,data)},
+  '/people/teams/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.restoreTeam(account.id,data)},
+  '/people/assign':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.changeMembership(account.id,data)},
+  '/people/transfer':{view:'profile',ownerOnly:true,update:(account,context,data)=>workspace.changeMembership(account.id,data,true)},
+  '/people/transfer-inline':{view:'people',ownerOnly:true,update:(account,context,data)=>{
+    data.set('role',data.get('previousRole')||'')
+    return workspace.changeMembership(account.id,data,true)
+  }},
+  '/requests':{view:'requests',update:(account,context,data)=>workspace.submitRequest(account.id,context,data)},
+  '/requests/review':{view:'requests',update:(account,context,data)=>workspace.decide(account.id,context,data)},
+  '/requests/cancel':{view:'requests',update:(account,context,data)=>workspace.cancelRequest(account.id,data)},
+  '/tasks':{view:'tasks',update:(account,context,data)=>workspace.createTask(account.id,context,data)},
+  '/tasks/cancel':{view:'tasks',update:(account,context,data)=>workspace.cancelTask(context,data)},
+  '/events':{view:'events',update:(account,context,data)=>workspace.createEvent(account.id,context,data)},
+  '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
+  '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}
+}
+const server = http.createServer(async (req,res) => {
+  if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host))return res.writeHead(403).end()
+  res.setHeader('Cache-Control','no-store')
+  res.setHeader('X-Content-Type-Options','nosniff')
+  res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+  const url = new URL(req.url,'http://localhost'),path=url.pathname
+  const token = /(?:^|;\s*)workforce_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
+  const sessionHash = token && tokenHash(token)
+  const account = sessionHash && sessionFor.get(sessionHash,now())
+  if(req.method==='GET'){
+    if(path==='/planner.css')return res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'}).end(css)
+    if(path==='/account.css')return res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'}).end(workspaceCss)
+    if(path==='/workspace-pickers.mjs'||path==='/date-time-input.mjs')return res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'}).end(path==='/workspace-pickers.mjs'?pickerScript:dateTimeModule)
+    if(path==='/profile/photo'){
+      const id=url.searchParams.get('id')||''
+      const photo=account&&workspace.visibleProfile(account.id,id,workspace.context(account.id))&&workspace.profilePhoto(id)
+      return photo?res.writeHead(200,{'Content-Type':photo.photo_type}).end(photo.photo):res.writeHead(404).end()
+    }
+    if(path==='/')return redirect(res,account?'/overview':'/login')
+    if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload'].includes(path)){
+      if(!account)return redirect(res,'/login')
+      if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
+      if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
+      return respond(res,200,path.slice(1),'',account,url.searchParams)
+    }
+    if(path==='/login'||path==='/register')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
+  }
+  const operation=Object.hasOwn(workspacePosts,path)?workspacePosts[path]:null
+  if(req.method!=='POST'||(!operation&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
+  if(req.headers.origin!==`http://${req.headers.host}`)return res.writeHead(403).end()
+  if(path==='/logout'){
+    if(sessionHash)db.prepare('DELETE FROM account_sessions WHERE token_hash=?').run(sessionHash)
+    res.setHeader('Set-Cookie',cookie('',0));return redirect(res,'/login')
+  }
+  const view=operation?.view||path.slice(1)
+  const context=account&&workspace.context(account.id)
+  if(operation){
+    if(!account)return redirect(res,'/login')
+    if(operation.ownerOnly&&context.role!=='owner')return respond(res,403,'account','אין לך הרשאה לבצע את הפעולה.',account)
+  }else{
+    if(account)return redirect(res,'/overview')
+    if(now()-windowStart>=60){windowStart=now();attempts=0}
+    if(++attempts>20)return respond(res,429,view,'בוצעו יותר מדי ניסיונות. נסו שוב בעוד דקה.')
+  }
+  const contentType=req.headers['content-type']||''
+  const multipart=path==='/account/profile'&&contentType.startsWith('multipart/form-data;')
+  if(!multipart&&!contentType.startsWith('application/x-www-form-urlencoded'))return res.writeHead(415).end()
+  try{
+    const chunks=[]
+    let size=0
+    for await(const chunk of req){size+=chunk.length;if(size>(multipart?280*1024:8192))return res.writeHead(413).end();chunks.push(chunk)}
+    const body=Buffer.concat(chunks)
+    const data=multipart?await new Response(body,{headers:{'content-type':contentType}}).formData():new URLSearchParams(body.toString('utf8'))
+    if(operation){
+      const error=await operation.update(account,context,data)
+      let query=null
+      if(path==='/people/transfer')query=new URLSearchParams({id:data.get('accountId')||''})
+      if(path==='/people/transfer-inline'){
+        if(error)query=new URLSearchParams({transferPerson:data.get('accountId')||''})
+        else return redirect(res,`/people?openTeam=${encodeURIComponent(data.get('team'))}#team-${encodeURIComponent(data.get('team'))}`)
+      }
+      return error?respond(res,400,view,error,account,query||(['/tasks','/events','/requests'].includes(path)?data:undefined)):
+        redirect(res,'/'+view+(query?'?'+query:''))
+    }
+    const password=data.get('password')||''
+    if(path==='/register'){
+      const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim(),email=data.get('email')?.trim().toLowerCase()
+      if(!first||!last||first.length>60||last.length>60||!email||email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<12||password.length>128)
+        return respond(res,400,view,'יש למלא שם, אימייל תקין וסיסמה של 12 תווים לפחות.')
+      const id='W-'+randomBytes(8).toString('hex').toUpperCase()
+      const salt=randomBytes(16).toString('hex'),verifier=(await derive(password,salt,64)).toString('hex')
+      const inserted=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?) ON CONFLICT(email) DO NOTHING').run(id,email,first,last,salt,verifier)
+      if(!inserted.changes)return respond(res,409,view,'לא ניתן ליצור חשבון עם האימייל הזה.')
+      return createSession(res,id)
+    }
+    const identifier=data.get('identifier')?.trim()||''
+    const candidate=identifier.length<=254&&accountFor.get(identifier.toLowerCase(),identifier.toUpperCase())
+    const validLength=password.length>0&&password.length<=128
+    const actual=await derive(validLength?password:'',candidate?.salt||dummySalt,64)
+    const expected=candidate?Buffer.from(candidate.verifier,'hex'):Buffer.alloc(64)
+    if(!timingSafeEqual(actual,expected)||!candidate||!validLength)return respond(res,401,view,'פרטי ההתחברות שגויים.')
+    return createSession(res,candidate.id)
+  }catch{
+    if(!res.headersSent)respond(res,500,view,'אירעה תקלה. נסו שוב.',account)
+  }
+})
+server.listen(port,'127.0.0.1',()=>console.log(`Workforce accounts: http://127.0.0.1:${port}/`))
