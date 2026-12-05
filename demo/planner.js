@@ -25,6 +25,8 @@ state.preferences ||= {};
 state.events ||= [];
 state.civilianArchive ||= [];
 state.weekPlans ||= {};
+state.weekTemplates ||= [];
+state.weekSelections ||= [];
 for(const e of state.events){e.agenda=(e.agenda||[]).map((a,i)=>({...a,id:a.id||'legacy-'+i,at:a.at||e.from.slice(0,10)+'T'+a.time}));e.agendaHistory ||= [];e.changeHistory ||= [];e.createdBy ??= 0;e.invitations ||= [];e.beforeMinutes=Number.isInteger(e.beforeMinutes)?e.beforeMinutes:0;e.afterMinutes=Number.isInteger(e.afterMinutes)?e.afterMinutes:0;}
 function applyTheme(){
  const theme=state.preferences[userId]||'dark';
@@ -108,13 +110,14 @@ function buildDemoSchedule(w, tasks, people, requests, options={}){
  return slots;
 }
 // Local planning snapshots, not evidence of work actually performed.
+const tasksForWeek=w=>{const k=key(w);return state.tasks.filter(task=>task.week?task.week===k:!state.weekSelections.some(a=>a.week===k&&a.unit===task.unit))};
 function weekPlan(w, {requests=state.requests,events=state.events,write=false,at=localStamp()}={}){
  const k=key(w), stored=state.weekPlans[k];
  const busy=events.filter(e=>e.status==='confirmed').flatMap(e=>e.people.map(owner=>({owner,...eventWindow(e)})));
  const previous=stored?.slots||[];
- const baseline=stored?previous:buildDemoSchedule(w,state.tasks,state.people,requests);
+ const baseline=stored?previous:buildDemoSchedule(w,tasksForWeek(w),state.people,requests);
  const fixed=baseline.filter(x=>x.from<=at).map(x=>({...x,locked:true,estimated:x.estimated??(!stored)}));
- const slots=buildDemoSchedule(w,state.tasks,state.people,requests,{fixed,previous,cutoff:at,busy});
+ const slots=buildDemoSchedule(w,tasksForWeek(w),state.people,requests,{fixed,previous,cutoff:at,busy});
  if(write){const next={recordedAt:stored?.recordedAt||new Date().toISOString(),slots};if(JSON.stringify(stored)!==JSON.stringify(next)){state.weekPlans[k]=next;save()}}
  return slots;
 }
@@ -153,7 +156,7 @@ function renderCalendar(){
   if(!overlaps(e,{from,to}))return [];
   return [{id:'event-'+e.id,unit:e.unit,name:e.name,all:false,start:e.from<=from?'00:00':e.from.slice(11,16),end:e.to>=to?'24:00':e.to.slice(11,16),shared:true,people:e.people}];
  });
- const dayEvents=d=>showTemplates?state.tasks.filter(task=>visible(task,d)):slots.filter(s=>s.day===d&&(personal?s.assignee===userId:taskVisible(s.task))).map(s=>({...s.task,all:false,start:hhmm(s.a),end:hhmm(s.b),assignee:s.assignee,slot:true,locked:s.locked,estimated:s.estimated})).concat(sharedEvents(d));
+ const dayEvents=d=>showTemplates?tasksForWeek(week).filter(task=>visible(task,d)):slots.filter(s=>s.day===d&&(personal?s.assignee===userId:taskVisible(s.task))).map(s=>({...s.task,all:false,start:hhmm(s.a),end:hhmm(s.b),assignee:s.assignee,slot:true,locked:s.locked,estimated:s.estimated})).concat(sharedEvents(d));
  const absences=d=>state.requests.filter(r=>canSeeApprovedCalendar(r)&&r.from<key(plus(week,d+1))+'T00:00'&&r.to>key(plus(week,d))+'T00:00');
  const shown=slots.filter(s=>personal?s.assignee===userId:taskVisible(s.task));
  const agendaView=()=>'<div class="agenda-days">'+days.map(d=>{const items=shown.filter(s=>s.day===d);const shared=sharedEvents(d);return '<section class="panel"><h2>'+dayName(d)+' · '+plus(week,d).getDate()+'</h2>'+items.map(s=>'<div class="agenda-row"><bdi dir="ltr">'+hhmm(s.a)+'–'+hhmm(s.b)+'</bdi><span class="agenda-task '+color(s.task)+'">'+escape(title(s.task))+'</span><b>'+escape(s.assignee===null?t('ללא שיבוץ','Unassigned'):who(s.assignee))+'</b></div>').join('')+shared.map(e=>'<div class="agenda-row shared-event"><bdi dir="ltr">'+e.start+'–'+e.end+'</bdi><b>'+escape(e.name)+'</b><span>'+t('פעילות משותפת','Shared event')+'</span></div>').join('')+absences(d).map(r=>'<div class="agenda-row absence"><span>'+t('היעדרות מאושרת','Approved absence')+'</span><b>'+escape(who(r.owner))+'</b></div>').join('')+(!items.length&&!shared.length&&!absences(d).length?'<p>'+t('אין אירועים','No events')+'</p>':'')+'</section>'}).join('')+'</div>';
@@ -176,7 +179,7 @@ function renderHome(){
  '<div class="filters">'+[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join('')+'</div>'+
  '<div class="dashboard-metrics">'+metrics.map(([label,value,c])=>'<article class="stat '+c+'"><small>'+label+'</small><strong>'+value+'</strong></article>').join('')+'</div>'+
  '<section class="panel"><h2>'+t('פילוח היעדרויות בדמו','Demo absence breakdown')+'</h2><p class="muted">'+t('מחושב מבקשות מאושרות בלבד, לא נתוני נוכחות או מיקום בפועל.','Calculated only from approved requests, not actual attendance or location.')+'</p>'+[[t('ללא היעדרות מאושרת','No approved absence'),people.length-absent,'green'],[t('בהיעדרות מאושרת','Approved absence'),absent,'blue']].map(([label,num,c])=>'<div class="barrow"><div><span>'+label+'</span><bdi>'+num+' / '+people.length+'</bdi></div><div class="track"><i class="'+c+'" style="width:'+(people.length?num/people.length*100:0)+'%"></i></div></div>').join('')+'</section>'+
- '<div class="home-columns"><section class="panel"><div class="task"><h2>'+t('מחלקות','Platoons')+'</h2><button data-go="people">'+t('כוח אדם','Personnel')+'</button></div>'+[1,2].filter(u=>!filter||filter===u).map(u=>'<button class="unit-card" data-open-unit="'+u+'"><span><b>'+unit(u)+'</b><small>'+escape(who(u))+'</small></span><strong>12</strong></button>').join('')+'</section><section class="panel"><div class="task"><h2>'+t('משימות דמו','Demo tasks')+'</h2><button data-go="tasks">'+t('כל המשימות','All tasks')+'</button></div>'+state.tasks.filter(taskVisible).map(task=>'<div class="task-line"><i class="dot '+color(task)+'"></i><b>'+escape(title(task))+'</b><small dir="ltr">'+(task.all?'24/7':task.start+'–'+task.end)+'</small></div>').join('')+'</section></div>'+
+ '<div class="home-columns"><section class="panel"><div class="task"><h2>'+t('מחלקות','Platoons')+'</h2><button data-go="people">'+t('כוח אדם','Personnel')+'</button></div>'+[1,2].filter(u=>!filter||filter===u).map(u=>'<button class="unit-card" data-open-unit="'+u+'"><span><b>'+unit(u)+'</b><small>'+escape(who(u))+'</small></span><strong>12</strong></button>').join('')+'</section><section class="panel"><div class="task"><h2>'+t('משימות דמו','Demo tasks')+'</h2><button data-go="tasks">'+t('כל המשימות','All tasks')+'</button></div>'+tasksForWeek(week).filter(taskVisible).map(task=>'<div class="task-line"><i class="dot '+color(task)+'"></i><b>'+escape(title(task))+'</b><small dir="ltr">'+(task.all?'24/7':task.start+'–'+task.end)+'</small></div>').join('')+'</section></div>'+
  '<section class="panel task"><div><h2>'+t('בקשות ואישורים','Requests and approvals')+'</h2><p>'+pending+' '+t('בקשות ממתינות לטיפול שלך','requests waiting for your review')+'</p></div><button class="primary" data-go="requests">'+t('פתיחת בקשות','Open requests')+'</button></section>';
 }
 function renderPeople(){
@@ -186,8 +189,65 @@ function renderPeople(){
 }
 function renderTasks(){
  if(!manager())return '';
- return header(t('משימות שבועיות','Weekly tasks'),t('תבניות משימה פיקטיביות בלבד','Fictional task templates only'),'<button class="primary" id="new">+ '+t('משימה','Task')+'</button>')+
- state.tasks.filter(task=>taskVisible(task)).map(task=>'<section class="panel task"><div><h2>'+escape(title(task))+'</h2><p>'+unit(task.unit)+' · <bdi dir="ltr">'+(task.all?'24/7':task.start+'–'+task.end)+'</bdi> · '+task.days.length+' '+t('ימים','days')+'</p></div>'+((me().r==='chief'||me().u===task.unit)?'<button data-delete-task="'+task.id+'">'+t('הסרה','Remove')+'</button>':'')+'</section>').join('');
+ const assigned=state.weekSelections.filter(a=>a.week===key(week)&&(me().r==='chief'||a.unit===me().u));
+ return header(t('משימות שבועיות','Weekly tasks'),new Intl.DateTimeFormat(locale,{day:'numeric',month:'long',year:'numeric'}).formatRange(week,plus(week,6)),'<button id="prev">'+t('הקודם','Previous')+'</button><button id="today">'+t('השבוע','This week')+'</button><button id="next">'+t('הבא','Next')+'</button><button data-go="weekLibrary">'+t('תבניות שבוע','Weekly templates')+'</button><button class="primary" id="new">+ '+t('משימה','Task')+'</button>')+
+ assigned.map(a=>'<section class="panel"><small>'+unit(a.unit)+' · '+t('תבנית השבוע','Weekly template')+'</small><h2>'+escape(a.name)+'</h2></section>').join('')+
+ tasksForWeek(week).filter(taskVisible).map(task=>'<section class="panel task"><div><h2>'+escape(title(task))+'</h2><p>'+unit(task.unit)+' · <bdi dir="ltr">'+(task.all?'24/7':task.start+'–'+task.end)+'</bdi> · '+task.days.length+' '+t('ימים','days')+'</p></div>'+((me().r==='chief'||me().u===task.unit)&&!task.templateId?'<button data-delete-task="'+task.id+'">'+t('הסרה','Remove')+'</button>':'')+'</section>').join('');
+}
+const templateScope=u=>manager()&&(me().r==='chief'||me().u===u);
+const templateVisible=p=>templateScope(p.unit);
+const weekDate=v=>new Date(v+'T12:00');
+const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&!Number.isNaN(weekDate(v).getTime())&&key(weekDate(v))===v;
+function templateWeeks(from,to){
+ if(!validDate(from)||!validDate(to)||from<=key(current)||from>to||weekDate(from).getDay()!==0||weekDate(to).getDay()!==6)return [];
+ const result=[];for(let d=weekDate(from);key(d)<=to&&result.length<17;d=plus(d,7))result.push(key(d));
+ return result.length<=16?result:[];
+}
+const templateId=()=>crypto.randomUUID();
+function renderWeekLibrary(){
+ if(!manager())return '';
+ const items=state.weekTemplates.filter(templateVisible);
+ return header(t('תבניות שבועיות','Weekly templates'),t('ספריית תבניות לדמו · הגדרות משימה בלבד, ללא שמות משתתפים','Demo template library · task definitions only, no participant names'),'<button class="primary" id="newWeekTemplate">+ '+t('תבנית חדשה','New template')+'</button>')+
+ '<p class="muted">'+t('בחרו תבנית וטווח שבועות עתידיים. כל שבוע מקבל עותק עצמאי; עריכת התבנית לא תשנה עותקים קיימים.','Choose a template and a future week range. Each week gets its own copy; edits do not change existing copies.')+'</p>'+
+ (items.length?items.map(p=>'<section class="panel week-template"><div class="task"><div><h2>'+escape(p.name)+'</h2><small>'+unit(p.unit)+' · '+p.tasks.length+' '+t('משימות','tasks')+'</small></div><div class="controls"><button data-edit-week-template="'+escape(p.id)+'">'+t('עריכה','Edit')+'</button><button class="primary" data-apply-week-template="'+escape(p.id)+'">'+t('שימוש בתבנית','Use template')+'</button></div></div><details><summary>'+t('תצוגת משימות','Task preview')+'</summary>'+p.tasks.map(x=>'<div class="template-preview-row"><b>'+escape(x.name)+'</b><bdi dir="ltr">'+(x.all?'24h':escape(x.start+'–'+x.end))+'</bdi><small>'+x.days.map(d=>plus(current,d).toLocaleDateString(locale,{weekday:'short'})).join(' · ')+'</small></div>').join('')+'</details></section>').join(''):'<section class="panel empty">'+t('עדיין אין תבניות שבועיות.','No weekly templates yet.')+'</section>')+
+ '<section class="panel"><h2>'+t('שבועות שנקבעו','Configured weeks')+'</h2>'+state.weekSelections.filter(a=>templateScope(a.unit)).sort((a,b)=>a.week.localeCompare(b.week)).map(a=>'<div class="template-preview-row"><b>'+escape(a.name)+'</b><bdi>'+escape(a.week)+' – '+key(plus(weekDate(a.week),6))+'</bdi><small>'+unit(a.unit)+'</small><button data-open-template-week="'+escape(a.week)+'">'+t('פתיחה','Open')+'</button></div>').join('')+'</section>';
+}
+function templateRow(task={}){
+ const row=document.createElement('fieldset');row.className='template-task-editor';
+ row.innerHTML='<div class="task"><legend>'+t('הגדרת משימה','Task definition')+'</legend><button type="button" class="remove-template-row">'+t('הסרה','Remove')+'</button></div><label>'+t('שם משימה','Task name')+'<input class="template-name" required maxlength="80" value="'+escape(task.name||'')+'"></label><div class="template-days">'+Array.from({length:7},(_,i)=>'<label><input type="checkbox" value="'+i+'" '+((task.days||[0,1,2,3,4,5,6]).includes(i)?'checked':'')+'>'+plus(current,i).toLocaleDateString(locale,{weekday:'short'})+'</label>').join('')+'</div><label><input type="checkbox" class="template-all" '+(task.all?'checked':'')+'> '+t('כל היממה','All day')+'</label><div class="template-time"><label>'+t('התחלה','Start')+'<input type="time" class="template-start" value="'+escape(task.start==='24:00'?'00:00':task.start||'09:00')+'"></label><label>'+t('סיום','End')+'<input type="time" class="template-end" value="'+escape(task.end==='24:00'?'17:00':task.end||'17:00')+'"></label></div>';
+ row.querySelector('.remove-template-row').onclick=()=>row.remove();
+ const all=row.querySelector('.template-all'),times=row.querySelector('.template-time');
+ const toggle=()=>{times.hidden=all.checked;times.querySelectorAll('input').forEach(i=>i.disabled=all.checked)};all.onchange=toggle;toggle();
+ return row;
+}
+function editWeekTemplate(id){
+ if(!manager())return;
+ const existing=id&&state.weekTemplates.find(p=>p.id===id);if(id&&(!existing||!templateVisible(existing)))return;
+ const d=eventDialog('<h2>'+t('תבנית שבועית','Weekly template')+'</h2><label>'+t('שם התבנית','Template name')+'<input name="templateName" maxlength="80" required value="'+escape(existing?.name||'')+'"></label><label>'+t('קבוצה','Group')+'<select name="templateUnit" '+(existing?'disabled':'')+'>'+[1,2].filter(templateScope).map(u=>'<option value="'+u+'" '+(existing?.unit===u?'selected':'')+'>'+unit(u)+'</option>').join('')+'</select></label><div id="templateRows"></div><button type="button" id="addTemplateRow">+ '+t('הוספת משימה','Add task')+'</button>');
+ const f=d.querySelector('form'),rows=d.querySelector('#templateRows'),err=d.querySelector('.formError');
+ (existing?.tasks||[{}]).forEach(x=>rows.append(templateRow(x)));
+ d.querySelector('#addTemplateRow').onclick=()=>{if(rows.children.length<30)rows.append(templateRow())};
+ f.onsubmit=ev=>{ev.preventDefault();const n=f.elements.templateName.value.trim(),u=existing?.unit||Number(f.elements.templateUnit.value);
+ const tasks=[...rows.children].map(row=>{const all=row.querySelector('.template-all').checked;return {name:row.querySelector('.template-name').value.trim(),days:[...row.querySelectorAll('.template-days input:checked')].map(x=>Number(x.value)),all,start:all?'00:00':row.querySelector('.template-start').value,end:all?'24:00':row.querySelector('.template-end').value}});
+ const distinct=new Set(tasks.map(x=>JSON.stringify({...x,name:x.name.toLowerCase()})));
+ if(!n||!templateScope(u)||!tasks.length||tasks.length>30||distinct.size!==tasks.length||tasks.some(x=>!x.name||!x.days.length||!x.all&&(!x.start||!x.end||x.start>=x.end))){err.textContent=t('יש להזין שם, לפחות משימה אחת תקינה וללא כפילויות.','Enter a name and at least one valid, nonduplicate task.');return}
+ if(state.weekTemplates.some(p=>p.id!==id&&p.unit===u&&p.name.toLowerCase()===n.toLowerCase())){err.textContent=t('כבר קיימת תבנית בשם זה בקבוצה.','A template with this name already exists in the group.');return}
+ const record={id:existing?.id||templateId(),name:n,unit:u,tasks,revision:(existing?.revision||0)+1};
+ state.weekTemplates=existing?state.weekTemplates.map(p=>p.id===id?record:p):[...state.weekTemplates,record];save();d.close();draw()};
+}
+function applyWeekTemplate(id){
+ const p=state.weekTemplates.find(x=>x.id===id);if(!p||!templateVisible(p))return;
+ const start=key(week>current?week:plus(current,7)),end=key(plus(weekDate(start),6));
+ const d=eventDialog('<h2>'+t('שימוש בתבנית','Use template')+' · '+escape(p.name)+'</h2><p class="muted">'+t('התחלה ביום ראשון, סיום בשבת. עד 16 שבועות עתידיים. תבנית מחליפה הגדרות ברירת מחדל לקבוצה בשבועות שנבחרו; משימות ידניות נשמרות.','Start Sunday, end Saturday. Up to 16 future weeks. The template replaces default definitions for the group in selected weeks; manual tasks are preserved.')+'</p><label>'+t('מתאריך','From date')+'<input name="weekFrom" type="date" min="'+key(plus(current,7))+'" value="'+start+'" required></label><label>'+t('עד תאריך','To date')+'<input name="weekTo" type="date" min="'+key(plus(current,13))+'" value="'+end+'" required></label><div id="templateApplyPreview" aria-live="polite" class="event-buffer"></div>');
+ const f=d.querySelector('form'),err=d.querySelector('.formError'),preview=d.querySelector('#templateApplyPreview');
+ function selected(){return templateWeeks(f.elements.weekFrom.value,f.elements.weekTo.value)}
+ function conflict(weeks){return weeks.some(k=>state.weekSelections.some(a=>a.unit===p.unit&&a.week===k))}
+ function update(){const weeks=selected();preview.textContent=!weeks.length?t('יש לבחור שבועות עתידיים מלאים.','Choose complete future weeks.'):conflict(weeks)?t('כבר קיימת תבנית באחד השבועות שנבחרו.','A template is already assigned in the selected range.'):weeks.length+' '+t('שבועות','weeks')+' · '+(weeks.length*p.tasks.length)+' '+t('הגדרות משימה','task definitions')}
+ f.elements.weekFrom.onchange=()=>{if(validDate(f.elements.weekFrom.value))f.elements.weekTo.value=key(plus(weekDate(f.elements.weekFrom.value),6));update()};f.elements.weekTo.onchange=update;update();
+ f.onsubmit=ev=>{ev.preventDefault();const weeks=selected();if(!templateVisible(p)||!weeks.length||conflict(weeks)){err.textContent=t('טווח לא תקין או שבוע שכבר הוגדר. לא בוצע שינוי.','Invalid range or an already configured week. Nothing changed.');return}
+ let next=Math.max(Date.now(),...state.tasks.map(x=>Number(x.id)||0))+1;
+ for(const k of weeks){state.weekSelections.push({week:k,unit:p.unit,name:p.name,templateId:p.id,revision:p.revision});for(const x of p.tasks)state.tasks.push({...x,days:[...x.days],id:next++,unit:p.unit,week:k,templateId:p.id})}
+ save();week=weekDate(weeks[0]);page='tasks';d.close();draw()};
 }
 function previewRequest(r,w=week){
  const before=weekPlan(w);
@@ -364,7 +424,7 @@ function pickEvent(id){
  e.people=ids;e.status='confirmed';ids.forEach(id=>notify(id,t('נוספה פעילות אזרחית לדוגמה','Civilian demo event added')));notify(0,t('משתתפי פעילות הדמו אושרו','Demo event participants confirmed'));save();d.close();draw()};
 }
 function renderInbox(){const items=state.notifications.filter(n=>n.to===userId);return header(t('התראות','Notifications'),t('עדכונים על הבקשות שלך','Updates about your requests'),'<button id="read">'+t('סמן הכל כנקרא','Mark all read')+'</button>')+(items.length?items.map(n=>'<section class="panel '+(!n.read?'unread':'')+'">'+escape(n.message)+'<small class="muted">'+escape(dateTime(n.at))+'</small></section>').join(''):'<section class="panel empty">'+t('אין התראות','No notifications')+'</section>')}
-const tabs=()=>[...(manager()?[['home',t('תמונת מצב','Overview'),'◫']]:[]),['calendar',t('לוח שבועי','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['workload',t('חלוקת עומסים','Workload'),'▥'],['tasks',t('משימות','Tasks'),'☷']]:[]),['events',t('פעילויות חד־פעמיות','One-off events'),'◇'],...(me().r==='chief'?[['archive',t('יומן היסטורי אזרחי','Civilian history'),'◷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
+const tabs=()=>[...(manager()?[['home',t('תמונת מצב','Overview'),'◫']]:[]),['calendar',t('לוח שבועי','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['workload',t('חלוקת עומסים','Workload'),'▥'],['tasks',t('משימות','Tasks'),'☷'],['weekLibrary',t('תבניות שבוע','Weekly templates'),'▤']]:[]),['events',t('פעילויות חד־פעמיות','One-off events'),'◇'],...(me().r==='chief'?[['archive',t('יומן היסטורי אזרחי','Civilian history'),'◷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
 function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page=manager()?'home':'calendar';personal=me().r==='employee';templates=false;requestFilter='all';search='';drawer=false;draw()}
 function draw(){
  refreshKnownPlans();
@@ -372,7 +432,7 @@ function draw(){
  const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
  const pending=state.requests.filter(r=>canReviewRequest(r)||canApproveRequest(r)||(r.owner===userId&&active(r))).length;
  const unread=state.notifications.filter(n=>n.to===userId&&!n.read).length;
- $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.8.5 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+state.tasks.filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
+ $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.9.0 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+tasksForWeek(week).filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,weekLibrary:renderWeekLibrary,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
  $('role').onchange=e=>switchTo(e.target.value);
  $('themeToggle').onclick=()=>{state.preferences[userId]=document.documentElement.dataset.theme==='light'?'dark':'light';save();draw()};
  $('menuToggle').onclick=()=>{drawer=!drawer;draw()};
@@ -388,6 +448,10 @@ function draw(){
  if($('toggleTemplates'))$('toggleTemplates').onclick=()=>{templates=!templates;draw()};
  if($('toggleAgenda'))$('toggleAgenda').onclick=()=>{agenda=!agenda;draw()};
  if($('new'))$('new').onclick=openEditor;
+ if($('newWeekTemplate'))$('newWeekTemplate').onclick=()=>editWeekTemplate();
+ document.querySelectorAll('[data-edit-week-template]').forEach(b=>b.onclick=()=>editWeekTemplate(b.dataset.editWeekTemplate));
+ document.querySelectorAll('[data-apply-week-template]').forEach(b=>b.onclick=()=>applyWeekTemplate(b.dataset.applyWeekTemplate));
+ document.querySelectorAll('[data-open-template-week]').forEach(b=>b.onclick=()=>{if(!manager())return;week=weekDate(b.dataset.openTemplateWeek);page='tasks';draw()});
  if($('newEvent'))$('newEvent').onclick=openEvent;
  document.querySelectorAll('[data-rsvp]').forEach(b=>b.onclick=()=>answerInvitation(Number(b.dataset.rsvp),b.dataset.answer));
  document.querySelectorAll('[data-cancel-event]').forEach(b=>b.onclick=()=>cancelEvent(Number(b.dataset.cancelEvent)));
