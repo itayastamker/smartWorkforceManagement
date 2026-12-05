@@ -15,7 +15,7 @@ const current = plus(now,-now.getDay())
 
 let week=current, userId=0, filter=0, page='home', personal=false;
 const storageKey='company.integrated.demo.v3';
-let requestFilter='all', search='', drawer=false;
+let requestFilter='all', search='', drawer=false, templates=false;
 const seedPeople=[{id:0,u:0,r:'chief',name:'מפקד הפלוגה',en:'Company commander'},... [1,2].flatMap(u=>[{id:u,u,r:'manager',name:'מפקד מחלקה '+(u===1?'א׳':'ב׳'),en:'Platoon commander '+u},...Array.from({length:12},(_,i)=>({id:u*100+i+1,u,r:'employee',name:'חייל '+String(i+1).padStart(2,'0')+' · '+(u===1?'א׳':'ב׳'),en:'Soldier '+String(i+1).padStart(2,'0')+' · '+u}))])];
 let state;
 try{state=JSON.parse(localStorage.getItem(storageKey))}catch{}
@@ -40,18 +40,55 @@ const visiblePeople=()=>state.people.filter(p=>p.r==='employee'&&(me().r==='chie
 const taskVisible=task=>(me().r==='employee'?task.unit===me().u:!filter||task.unit===filter);
 const dateTime=v=>new Date(v).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'});
 function header(titleText,sub,actions=''){return '<div class="top"><div><h1>'+titleText+'</h1><p>'+sub+'</p></div><div class="controls">'+actions+'</div></div>'}
+// Synthetic scheduling demonstration only. Not a live staffing or operational system.
+const DEMO_RULES=Object.freeze({maxShift:240,minRest:480,maxDaily:480,maxWeekly:1920});
+const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+function buildDemoSchedule(w, tasks, people, requests){
+ const slots=[];
+ for(const task of tasks){
+  if(task.week&&task.week!==key(w))continue;
+  const start=task.all?0:clock(task.start),end=task.all?1440:clock(task.end);
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)continue;
+  const count=Math.ceil((end-start)/DEMO_RULES.maxShift);
+  for(const day of task.days){
+   for(let i=0;i<count;i++){
+    const a=start+Math.floor((end-start)*i/count),b=start+Math.floor((end-start)*(i+1)/count);
+    const from=key(plus(w,day))+'T'+hhmm(a),to=b===1440?key(plus(w,day+1))+'T00:00':key(plus(w,day))+'T'+hhmm(b);
+    const night=Math.max(0,Math.min(b,360)-a)+Math.max(0,b-Math.max(a,1320));
+    slots.push({task,day,a,b,from,to,begin:day*1440+a,end:day*1440+b,minutes:b-a,night,assignee:null});
+   }
+  }
+ }
+ slots.sort((a,b)=>a.begin-b.begin||a.end-b.end||a.task.id-b.task.id);
+ const records=new Map(people.filter(p=>p.r==='employee').map(p=>[p.id,{p,total:0,night:0,count:0,last:-Infinity,daily:Array(7).fill(0)}]));
+ for(const slot of slots){
+  const candidates=[...records.values()].filter(c=>c.p.u===slot.task.unit&&slot.begin-c.last>=DEMO_RULES.minRest&&c.daily[slot.day]+slot.minutes<=DEMO_RULES.maxDaily&&c.total+slot.minutes<=DEMO_RULES.maxWeekly&&!requests.some(r=>r.owner===c.p.id&&r.status==='approved'&&overlaps(r,slot)));
+  candidates.sort((a,b)=>(a.total+a.night*.5)-(b.total+b.night*.5)||a.count-b.count||a.night-b.night||a.last-b.last||a.p.id-b.p.id);
+  const c=candidates[0];if(!c)continue;
+  slot.assignee=c.p.id;c.total+=slot.minutes;c.night+=slot.night;c.count++;c.last=slot.end;c.daily[slot.day]+=slot.minutes;
+ }
+ return slots;
+}
+const schedule=()=>buildDemoSchedule(week,state.tasks,state.people,state.requests);
+function renderScheduleSummary(slots){
+ if(!manager())return '';
+ const visible=slots.filter(s=>taskVisible(s.task)),filled=visible.filter(s=>s.assignee!==null).length;
+ return '<div class="panel"><div class="task"><h2>'+t('שיבוץ שבועי אוטומטי · סימולציה','Automatic weekly allocation · simulation')+'</h2><b>'+filled+' / '+visible.length+' '+t('משמרות משובצות','slots assigned')+'</b></div><p>'+t('ברירת מחדל להדגמה: עד 4 שעות למשמרת, 8 שעות מנוחה, עד 8 שעות ביום ו־32 שעות בשבוע. איזון שעות ושעות לילה בתוך השבוע בלבד.','Demo defaults: up to 4h per shift, 8h rest, up to 8h per day and 32h per week. Balances hours and night hours within the week only.')+'</p>'+(filled<visible.length?'<p role="alert" class="formError">'+(visible.length-filled)+' '+t('משמרות ללא שיבוץ — אין להציג את הלוח כמלא.','unassigned slots — schedule is incomplete.')+'</p>':'')+'<details><summary>'+t('חלוקת עומס לפי חיילי דמו','Workload by fictional employee')+'</summary><div class="people">'+visiblePeople().map(p=>{const own=visible.filter(s=>s.assignee===p.id);return '<div class="person"><b>'+escape(name(p))+'</b><span>'+own.length+' '+t('משמרות','slots')+' · '+(own.reduce((n,s)=>n+s.minutes,0)/60).toFixed(1)+' '+t('שעות','hours')+'</span></div>'}).join('')+'</div></details></div>';
+}
 function renderCalendar(){
  const days=Array.from({length:7},(_,i)=>i);
  const range=new Intl.DateTimeFormat(locale,{day:'numeric',month:'long',year:'numeric'}).formatRange(week,plus(week,6));
  const visible=(task,d)=>taskVisible(task)&&(!task.week||task.week===key(week))&&task.days.includes(d);
- const dayEvents=d=>personal?[]:state.tasks.filter(task=>visible(task,d));
+ const slots=schedule();
+ const showTemplates=templates&&!personal;
+ const dayEvents=d=>showTemplates?state.tasks.filter(task=>visible(task,d)):slots.filter(s=>s.day===d&&(personal?s.assignee===userId:taskVisible(s.task))).map(s=>({...s.task,all:false,start:hhmm(s.a),end:hhmm(s.b),assignee:s.assignee,slot:true}));
  const absences=d=>state.requests.filter(r=>r.status==='approved'&&(personal?r.owner===userId:me().r==='chief'||person(r.owner)?.u===me().u||(me().r==='manager'&&(!filter||person(r.owner)?.u===filter)))&&(!filter||personal||person(r.owner)?.u===filter)&&r.from<key(plus(week,d+1))+'T00:00'&&r.to>key(plus(week,d))+'T00:00');
  return header(t('לוח שבועי','Weekly calendar'),range,'<button id="prev">'+t('הקודם','Previous')+'</button><button id="today">'+t('השבוע','This week')+'</button><button id="next">'+t('הבא','Next')+'</button>')+
- '<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+'</div>'+
- (personal?'<p class="muted">'+t('טרם הוקצו משמרות אישיות בדמו. היעדרויות מאושרות יופיעו כאן.','No personal shifts are assigned in this demo. Approved absences appear here.')+'</p>':'')+
+ '<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+(!personal?'<button id="toggleTemplates" aria-pressed="'+showTemplates+'">'+(showTemplates?t('הצג שיבוצים','Show assignments'):t('הצג תבניות','Show templates'))+'</button>':'')+'</div>'+
+ (personal?'<p class="muted">'+t('השיבוצים האישיים וההיעדרויות שלך בסימולציה בלבד.','Your personal assignments and approved absences in the simulation.')+'</p>':!showTemplates?renderScheduleSummary(slots):'')+
  '<div class="scroll"><div class="grid"><div class="head"></div>'+days.map(i=>'<div class="head '+(key(plus(week,i))===key(now)?'today':'')+'"><span>'+dayName(i)+'</span><b>'+plus(week,i).getDate()+'</b></div>').join('')+
  '<div class="all"><small>'+t('כל היום','All day')+'</small></div>'+days.map(d=>'<div class="all">'+dayEvents(d).filter(task=>task.all).map(task=>'<span class="chip '+color(task)+'">'+escape(title(task))+' · '+unit(task.unit)+'</span>').join('')+absences(d).map(r=>'<span class="chip absence">'+escape(who(r.owner))+' · '+t('לא זמין','Unavailable')+'</span>').join('')+'</div>').join('')+
- '<div class="axis">'+Array.from({length:24},(_,h)=>'<span dir="ltr" style="top:'+h*32+'px">'+String(h).padStart(2,'0')+':00</span>').join('')+'</div>'+days.map(d=>{const events=dayEvents(d).filter(task=>!task.all);return '<div class="col">'+events.map((task,i)=>'<div class="event '+color(task)+'" style="top:'+clock(task.start)/1440*100+'%;height:'+(clock(task.end)-clock(task.start))/1440*100+'%;inset-inline-start:calc('+i/events.length*100+'% + 2px);width:calc('+100/events.length+'% - 4px)"><b>'+escape(title(task))+'</b><bdi dir="ltr">'+task.start+'–'+task.end+'</bdi>'+unit(task.unit)+'</div>').join('')+'</div>'}).join('')+'</div></div>';
+ '<div class="axis">'+Array.from({length:24},(_,h)=>'<span dir="ltr" style="top:'+h*32+'px">'+String(h).padStart(2,'0')+':00</span>').join('')+'</div>'+days.map(d=>{const events=dayEvents(d).filter(task=>!task.all);const lanes=events.map((task,i)=>{const prior=events.slice(0,i);let lane=0;while(prior.some((p,j)=>p._lane===lane&&clock(p.end)>clock(task.start)&&clock(p.start)<clock(task.end)))lane++;task._lane=lane;return lane});const width=100/Math.max(1,...lanes.map(x=>x+1));return '<div class="col">'+events.map((task,i)=>'<div class="event '+color(task)+'" style="top:'+clock(task.start)/1440*100+'%;height:'+(clock(task.end)-clock(task.start))/1440*100+'%;inset-inline-start:calc('+lanes[i]*width+'% + 2px);width:calc('+width+'% - 4px)"><b>'+escape(title(task))+'</b><bdi dir="ltr">'+task.start+'–'+task.end+'</bdi>'+ (task.slot?'<span class="assignee">'+(task.assignee===null?t('ללא שיבוץ','Unassigned'):escape(who(task.assignee)))+'</span>':unit(task.unit))+'</div>').join('')+'</div>'}).join('')+'</div></div>';
 }
 function renderHome(){
  if(!manager())return renderCalendar();
@@ -85,7 +122,7 @@ function renderRequests(){
 }
 function renderInbox(){const items=state.notifications.filter(n=>n.to===userId);return header(t('התראות','Notifications'),t('עדכונים על הבקשות שלך','Updates about your requests'),'<button id="read">'+t('סמן הכל כנקרא','Mark all read')+'</button>')+(items.length?items.map(n=>'<section class="panel '+(!n.read?'unread':'')+'">'+escape(n.message)+'<small class="muted">'+escape(dateTime(n.at))+'</small></section>').join(''):'<section class="panel empty">'+t('אין התראות','No notifications')+'</section>')}
 const tabs=()=>[...(manager()?[['home',t('תמונת מצב','Overview'),'◫']]:[]),['calendar',t('לוח שבועי','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['tasks',t('משימות','Tasks'),'☷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
-function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page=manager()?'home':'calendar';personal=me().r==='employee';requestFilter='all';search='';drawer=false;draw()}
+function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page=manager()?'home':'calendar';personal=me().r==='employee';templates=false;requestFilter='all';search='';drawer=false;draw()}
 function draw(){
  const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
  const pending=state.requests.filter(r=>canSee(r)&&((me().r==='chief'&&r.status==='final')||(me().r==='manager'&&r.status==='review')||(me().r==='employee'&&active(r)))).length;
@@ -102,6 +139,7 @@ function draw(){
  document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{personal=b.dataset.view==='personal';draw()});
  document.querySelectorAll('[data-person]').forEach(b=>b.onclick=()=>switchTo(b.dataset.person));
  if($('prev')){$('prev').onclick=()=>{week=plus(week,-7);draw()};$('next').onclick=()=>{week=plus(week,7);draw()};$('today').onclick=()=>{week=current;draw()}}
+ if($('toggleTemplates'))$('toggleTemplates').onclick=()=>{templates=!templates;draw()};
  if($('new'))$('new').onclick=openEditor;
  if($('request'))$('request').onclick=()=>openRequest();
  if($('read'))$('read').onclick=()=>{state.notifications.filter(n=>n.to===userId).forEach(n=>n.read=true);save();draw()};
