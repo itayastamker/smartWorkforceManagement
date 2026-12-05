@@ -124,3 +124,7 @@ dialog{max-height:85dvh;overflow:auto}
 .pick-progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
 button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:430px){.event-picks{grid-template-columns:1fr}}
+
+.event-buffer{display:grid;gap:4px;border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--accent) 5%,transparent);padding:9px 12px;margin:9px 0;font-size:.85rem}
+.event-buffer bdi{font-weight:600;overflow-wrap:anywhere}
+.event-actions{margin:10px 0;flex-wrap:wrap}
