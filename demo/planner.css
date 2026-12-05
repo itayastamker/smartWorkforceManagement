@@ -132,3 +132,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .shared-event{--edge:#d69e39;--bg:#45351c;--ink:#ffe6af}
 [data-theme=light] .shared-event{--edge:#b7791f;--bg:#fff1d6;--ink:#774b10}
 .agenda-row.shared-event{border-inline-start:3px solid var(--edge);padding-inline-start:8px;color:var(--ink)}
+
+/* Explicit validation warning for an unavailable event */
+.event-warning{border:1px solid #f87171;border-inline-start:4px solid #f87171;background:rgba(248,113,113,.10);border-radius:9px;padding:12px;margin:10px 0;color:#fca5a5}
+.event-warning strong{display:block;font-size:.95rem}
+.event-warning p{color:inherit;margin:4px 0 0}
+[data-theme=light] .event-warning{color:#991b1b;background:#fef2f2;border-color:#dc2626}
