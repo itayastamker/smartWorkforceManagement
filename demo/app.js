@@ -1,3 +1,4 @@
+import {language,t} from './locale.js'
 import {render} from './view.js'
 import {transitions} from './transitions.js'
 
@@ -26,6 +27,9 @@ const store = {
   history:id=>data.requests.find(r=>r.id===id).events
 }
 function draw(){
+  document.documentElement.lang=language
+  document.documentElement.dir=language==='he'?'rtl':'ltr'
+  document.title=t('Weekly schedule')
   const query=new URLSearchParams(location.search)
   const week=query.get('week')
   const html=render(store,data.actor,week && /^\d{4}-\d\d-\d\d$/.test(week) && Number.isFinite(Date.parse(week)) ? week : today(),query.get('view')==='mine')
@@ -72,7 +76,7 @@ document.addEventListener('submit',event=>{
   } catch(error){
     let alert=form.querySelector('[role=alert]')
     if(!alert){alert=document.createElement('p');alert.setAttribute('role','alert');form.append(alert)}
-    alert.textContent=error.message
+    alert.textContent=t(error.message)
   }
 })
 draw()

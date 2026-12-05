@@ -13,8 +13,8 @@ def switch(page, name):
     expect(page.get_by_label("Demo account").locator("option:checked")).to_have_text(name)
 
 
-def test_workflow(page):
-    page.goto("http://127.0.0.1:3000")
+def test_workflow(page, url="http://127.0.0.1:3000"):
+    page.goto(url)
     expect(page.get_by_role("heading", name="Weekly schedule")).to_be_visible()
     expect(page.get_by_text("Visitor desk", exact=True).first).to_be_visible()
     page.get_by_label("From", exact=True).fill("2090-04-05T09:00")

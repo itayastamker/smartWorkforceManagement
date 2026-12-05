@@ -12,12 +12,16 @@ if __name__ == "__main__":
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page()
-                test_workflow(page)
+                page.goto('http://127.0.0.1:3000')
+                expect(page.locator('html')).to_have_attribute('dir', 'rtl')
+                expect(page.get_by_role('heading', name='לוח משמרות שבועי')).to_be_visible()
+                page.get_by_role('link', name='English').click()
+                test_workflow(page, page.url)
                 page.reload()
                 expect(page.get_by_text("Alex Lee · Approved", exact=True)).to_be_visible()
                 second = browser.new_page()
                 second.goto("http://127.0.0.1:3000")
-                expect(second.get_by_text("No requests to display.")).to_be_visible()
+                expect(second.get_by_text("אין בקשות להצגה.")).to_be_visible()
                 browser.close()
         finally:
             server.shutdown()
