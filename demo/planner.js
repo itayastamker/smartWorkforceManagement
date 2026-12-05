@@ -24,6 +24,7 @@ const save=()=>{try{localStorage.setItem(storageKey,JSON.stringify(state))}catch
 state.preferences ||= {};
 state.events ||= [];
 state.civilianArchive ||= [];
+state.weekPlans ||= {};
 for(const e of state.events){e.agenda=(e.agenda||[]).map((a,i)=>({...a,id:a.id||'legacy-'+i,at:a.at||e.from.slice(0,10)+'T'+a.time}));e.agendaHistory ||= [];}
 function applyTheme(){
  const theme=state.preferences[userId]||'dark';
@@ -52,7 +53,7 @@ function header(titleText,sub,actions=''){return '<div class="top"><div><h1>'+ti
 // Synthetic scheduling demonstration only. Not a live staffing or operational system.
 const DEMO_RULES=Object.freeze({maxShift:240,minRest:480,maxDaily:480,maxWeekly:1920});
 const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
-function buildDemoSchedule(w, tasks, people, requests){
+function buildDemoSchedule(w, tasks, people, requests, options={}){
  const slots=[];
  for(const task of tasks){
   if(task.week&&task.week!==key(w))continue;
@@ -68,17 +69,42 @@ function buildDemoSchedule(w, tasks, people, requests){
    }
   }
  }
+ const slotKey=x=>String(x.task.id)+'|'+x.from+'|'+x.to;
+ const fixed=options.fixed||[], fixedKeys=new Set(fixed.map(slotKey));
+ const previous=new Map((options.previous||[]).map(x=>[slotKey(x),x.assignee]));
+ const planned=slots.filter(x=>!fixedKeys.has(slotKey(x))&&(!options.cutoff||x.from>options.cutoff));
+ slots.length=0;slots.push(...fixed.map(x=>({...x,locked:true})),...planned);
  slots.sort((a,b)=>a.begin-b.begin||a.end-b.end||a.task.id-b.task.id);
  const records=new Map(people.filter(p=>p.r==='employee').map(p=>[p.id,{p,total:0,night:0,count:0,last:-Infinity,daily:Array(7).fill(0)}]));
  for(const slot of slots){
-  const candidates=[...records.values()].filter(c=>c.p.u===slot.task.unit&&slot.begin-c.last>=DEMO_RULES.minRest&&c.daily[slot.day]+slot.minutes<=DEMO_RULES.maxDaily&&c.total+slot.minutes<=DEMO_RULES.maxWeekly&&!requests.some(r=>r.owner===c.p.id&&r.status==='approved'&&overlaps(r,slot)));
+  if(slot.locked){
+   const c=records.get(slot.assignee);
+   if(c){c.total+=slot.minutes;c.night+=slot.night;c.count++;c.last=Math.max(c.last,slot.end);c.daily[slot.day]+=slot.minutes}
+   continue;
+  }
+  const candidates=[...records.values()].filter(c=>c.p.u===slot.task.unit&&slot.begin-c.last>=DEMO_RULES.minRest&&c.daily[slot.day]+slot.minutes<=DEMO_RULES.maxDaily&&c.total+slot.minutes<=DEMO_RULES.maxWeekly&&!requests.some(r=>r.owner===c.p.id&&r.status==='approved'&&overlaps(r,slot))&&!(options.busy||[]).some(r=>r.owner===c.p.id&&overlaps(r,slot)));
   candidates.sort((a,b)=>(a.total+a.night*.5)-(b.total+b.night*.5)||a.count-b.count||a.night-b.night||a.last-b.last||a.p.id-b.p.id);
-  const c=candidates[0];if(!c)continue;
+  const c=candidates.find(c=>c.p.id===previous.get(slotKey(slot)))||candidates[0];if(!c)continue;
   slot.assignee=c.p.id;c.total+=slot.minutes;c.night+=slot.night;c.count++;c.last=slot.end;c.daily[slot.day]+=slot.minutes;
  }
  return slots;
 }
-const schedule=()=>buildDemoSchedule(week,state.tasks,state.people,state.requests);
+// Local planning snapshots, not evidence of work actually performed.
+function weekPlan(w, {requests=state.requests,events=state.events,write=false,at=localStamp()}={}){
+ const k=key(w), stored=state.weekPlans[k];
+ const busy=events.filter(e=>e.status==='confirmed').flatMap(e=>e.people.map(owner=>({owner,from:e.from,to:e.to})));
+ const previous=stored?.slots||[];
+ const baseline=stored?previous:buildDemoSchedule(w,state.tasks,state.people,requests);
+ const fixed=baseline.filter(x=>x.from<=at).map(x=>({...x,locked:true,estimated:x.estimated??(!stored)}));
+ const slots=buildDemoSchedule(w,state.tasks,state.people,requests,{fixed,previous,cutoff:at,busy});
+ if(write){const next={recordedAt:stored?.recordedAt||new Date().toISOString(),slots};if(JSON.stringify(stored)!==JSON.stringify(next)){state.weekPlans[k]=next;save()}}
+ return slots;
+}
+const schedule=()=>weekPlan(week,{write:true});
+function refreshKnownPlans(){
+ const dates=new Set([key(current),...Object.keys(state.weekPlans)]);
+ for(const k of dates)weekPlan(new Date(k+'T12:00'),{write:true});
+}
 function renderWorkload(){
  if(!manager())return '';
  const slots=schedule().filter(s=>taskVisible(s.task));
@@ -101,12 +127,14 @@ function renderCalendar(){
  const visible=(task,d)=>taskVisible(task)&&(!task.week||task.week===key(week))&&task.days.includes(d);
  const slots=schedule();
  const showTemplates=templates&&!personal;
- const dayEvents=d=>showTemplates?state.tasks.filter(task=>visible(task,d)):slots.filter(s=>s.day===d&&(personal?s.assignee===userId:taskVisible(s.task))).map(s=>({...s.task,all:false,start:hhmm(s.a),end:hhmm(s.b),assignee:s.assignee,slot:true}));
+ const historical=slots.filter(s=>s.locked&&(personal?s.assignee===userId:taskVisible(s.task)));
+ const dayEvents=d=>showTemplates?state.tasks.filter(task=>visible(task,d)):slots.filter(s=>s.day===d&&(personal?s.assignee===userId:taskVisible(s.task))).map(s=>({...s.task,all:false,start:hhmm(s.a),end:hhmm(s.b),assignee:s.assignee,slot:true,locked:s.locked,estimated:s.estimated}));
  const absences=d=>state.requests.filter(r=>r.status==='approved'&&(personal?r.owner===userId:me().r==='chief'||person(r.owner)?.u===me().u||(me().r==='manager'&&(!filter||person(r.owner)?.u===filter)))&&(!filter||personal||person(r.owner)?.u===filter)&&r.from<key(plus(week,d+1))+'T00:00'&&r.to>key(plus(week,d))+'T00:00');
  const shown=slots.filter(s=>personal?s.assignee===userId:taskVisible(s.task));
  const agendaView=()=>'<div class="agenda-days">'+days.map(d=>{const items=shown.filter(s=>s.day===d);return '<section class="panel"><h2>'+dayName(d)+' · '+plus(week,d).getDate()+'</h2>'+items.map(s=>'<div class="agenda-row"><bdi dir="ltr">'+hhmm(s.a)+'–'+hhmm(s.b)+'</bdi><span class="agenda-task '+color(s.task)+'">'+escape(title(s.task))+'</span><b>'+escape(s.assignee===null?t('ללא שיבוץ','Unassigned'):who(s.assignee))+'</b></div>').join('')+absences(d).map(r=>'<div class="agenda-row absence"><span>'+t('היעדרות מאושרת','Approved absence')+'</span><b>'+escape(who(r.owner))+'</b></div>').join('')+(!items.length&&!absences(d).length?'<p>'+t('אין אירועים','No events')+'</p>':'')+'</section>'}).join('')+'</div>';
  return header(t('לוח שבועי','Weekly calendar'),range,'<button id="prev">'+t('הקודם','Previous')+'</button><button id="today">'+t('השבוע','This week')+'</button><button id="next">'+t('הבא','Next')+'</button>')+
  '<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+(!personal?'<button id="toggleTemplates" aria-pressed="'+showTemplates+'">'+(showTemplates?t('הצג שיבוצים','Show assignments'):t('הצג תבניות','Show templates'))+'</button>':'')+(!showTemplates?'<button id="toggleAgenda" aria-pressed="'+agenda+'">'+(agenda?t('לוח שנה','Calendar grid'):t('רשימה יומית','Daily list'))+'</button>':'')+'</div>'+
+ (historical.length?'<p class="muted history-hint">'+t('שיבוצים שהחלו נעולים בתכנית המקומית. רשומות ששוחזרו בביקור ראשון הן הערכה בלבד, לא דיווח ביצוע.','Started slots are locked in the local plan. First-visit historical estimates are not attendance records.')+'</p>':'')+
  (personal?'<p class="muted">'+t('השיבוצים האישיים וההיעדרויות שלך בסימולציה בלבד.','Your personal assignments and approved absences in the simulation.')+'</p>'+state.events.filter(e=>e.status==='confirmed'&&e.people.includes(userId)&&e.from<key(plus(week,7))+'T00:00'&&e.to>key(week)+'T00:00').map(e=>'<div class="panel event-personal"><b>'+escape(e.name)+'</b><p>'+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+'</p><button data-go="events">'+t('סדר יום משותף','Shared agenda')+'</button></div>').join(''):!showTemplates?renderScheduleSummary(slots):'')+
  (agenda&&!showTemplates?agendaView():'<div class="scroll"><div class="grid '+(!days.some(d=>dayEvents(d).some(task=>task.all)||absences(d).length)?'no-all':'')+'"><div class="head"></div>'+days.map(i=>'<div class="head '+(key(plus(week,i))===key(now)?'today':'')+'"><span>'+dayName(i)+'</span><b>'+plus(week,i).getDate()+'</b></div>').join('')+
  '<div class="all"><small>'+t('כל היום','All day')+'</small></div>'+days.map(d=>'<div class="all">'+dayEvents(d).filter(task=>task.all).map(task=>'<span class="chip '+color(task)+'">'+escape(title(task))+' · '+unit(task.unit)+'</span>').join('')+absences(d).map(r=>'<span class="chip absence">'+escape(who(r.owner))+' · '+t('לא זמין','Unavailable')+'</span>').join('')+'</div>').join('')+
@@ -137,9 +165,9 @@ function renderTasks(){
  state.tasks.filter(task=>taskVisible(task)).map(task=>'<section class="panel task"><div><h2>'+escape(title(task))+'</h2><p>'+unit(task.unit)+' · <bdi dir="ltr">'+(task.all?'24/7':task.start+'–'+task.end)+'</bdi> · '+task.days.length+' '+t('ימים','days')+'</p></div>'+((me().r==='chief'||me().u===task.unit)?'<button data-delete-task="'+task.id+'">'+t('הסרה','Remove')+'</button>':'')+'</section>').join('');
 }
 function previewRequest(r,w=week){
- const before=buildDemoSchedule(w,state.tasks,state.people,state.requests);
+ const before=weekPlan(w);
  const simulated=state.requests.map(x=>x.id===r.id?{...x,status:'approved'}:x.id===r.replaces&&x.status==='approved'?{...x,status:'superseded'}:x);
- const after=buildDemoSchedule(w,state.tasks,state.people,simulated);
+ const after=weekPlan(w,{requests:simulated});
  const scope=x=>x.task.unit===person(r.owner)?.u;
  const a=before.filter(scope),b=after.filter(scope);
  return {changed:a.filter((x,i)=>x.assignee!==b[i]?.assignee).length,before:a.filter(x=>x.assignee===null).length,after:b.filter(x=>x.assignee===null).length};
@@ -240,6 +268,7 @@ function renderInbox(){const items=state.notifications.filter(n=>n.to===userId);
 const tabs=()=>[...(manager()?[['home',t('תמונת מצב','Overview'),'◫']]:[]),['calendar',t('לוח שבועי','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['workload',t('חלוקת עומסים','Workload'),'▥'],['tasks',t('משימות','Tasks'),'☷']]:[]),['events',t('פעילויות חד־פעמיות','One-off events'),'◇'],...(me().r==='chief'?[['archive',t('יומן היסטורי אזרחי','Civilian history'),'◷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
 function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page=manager()?'home':'calendar';personal=me().r==='employee';templates=false;requestFilter='all';search='';drawer=false;draw()}
 function draw(){
+ refreshKnownPlans();
  applyTheme();
  const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
  const pending=state.requests.filter(r=>canSee(r)&&((me().r==='chief'&&r.status==='final')||(me().r==='manager'&&r.status==='review')||(me().r==='employee'&&active(r)))).length;
