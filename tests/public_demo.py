@@ -387,6 +387,40 @@ def integrated(browser):
     assert record["changeHistory"][-1]["action"] == "cancel"
     assert {i["id"]:i["status"] for i in record["invitations"]} == {0:"accepted",2:"declined"}
     meeting.close()
+    # Independent civilian reporting fixture: event totals, attention tiles and task actions.
+    reports = browser.new_page()
+    reports.clock.install(time=__import__("datetime").datetime(2026, 12, 7, 8, 0))
+    reports.goto(URL)
+    reports.evaluate("""() => {
+      const k='company.integrated.demo.v3',s=JSON.parse(localStorage.getItem(k));
+      s.tasks=[];s.requests=[];s.weekPlans={};s.weekSelections=[];
+      s.events=[
+        {id:901,createdBy:1,unit:1,name:'Community reporting event',status:'confirmed',people:[101],count:1,from:'2026-12-08T10:00',to:'2026-12-08T13:00',agenda:[]},
+        {id:902,createdBy:0,unit:1,name:'Community pending event',status:'draft',people:[],count:1,from:'2026-12-09T10:00',to:'2026-12-09T11:00',agenda:[]},
+        {id:903,createdBy:2,unit:2,name:'Other group event',status:'confirmed',people:[201],count:1,from:'2026-12-08T10:00',to:'2026-12-08T12:00',agenda:[]}
+      ];localStorage.setItem(k,JSON.stringify(s));
+    }""")
+    reports.reload()
+    reports.locator("#role").select_option("1")
+    expect(reports.locator(".attention-panel")).to_be_visible()
+    expect(reports.locator(".attention-tile").nth(1).locator("strong")).to_have_text("1")
+    reports.locator('[data-page="tasks"]').click()
+    expect(reports.locator(".weekly-event-task")).to_have_count(2)
+    expect(reports.get_by_text("Other group event",exact=True)).to_have_count(0)
+    own=reports.locator(".weekly-event-task").filter(has_text="Community reporting event")
+    expect(own.locator('[data-edit-event]')).to_be_visible()
+    expect(own.locator('[data-cancel-event]')).to_be_visible()
+    reports.locator('[data-page="workload"]').click()
+    person_row=reports.locator(".workload-row:not(.workload-head)").filter(has_text="חייל 01 · א׳")
+    expect(person_row.locator(".extra-hours")).to_have_text("3")
+    expect(person_row.locator(".workload-track .extra")).to_have_attribute("style","width:100%")
+    reports.locator('[data-page="tasks"]').click()
+    reports.once("dialog",lambda dialog:dialog.accept())
+    reports.locator('.weekly-event-task').filter(has_text="Community reporting event").locator('[data-cancel-event]').click()
+    expect(reports.locator(".weekly-event-task")).to_have_count(1)
+    reports.locator('[data-page="workload"]').click()
+    expect(reports.locator(".workload-row:not(.workload-head)").filter(has_text="חייל 01 · א׳").locator(".extra-hours")).to_have_text("0")
+    reports.close()
     # Independent civilian archival fixture: preserve the original snapshot.
     page.evaluate("""() => {
       const k='company.integrated.demo.v3', s=JSON.parse(localStorage.getItem(k));
