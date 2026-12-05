@@ -14,6 +14,7 @@ const now = new Date()
 const current = plus(now,-now.getDay())
 
 let week=current, userId=0, filter=0, page='home', personal=false;
+let calendarMode='week', calendarMonth=new Date(now.getFullYear(),now.getMonth(),1,12), rangeFrom=key(current),rangeTo=key(plus(current,89)),rangeError='';
 const storageKey='company.integrated.demo.v3';
 let requestFilter='all', search='', drawer=false, templates=false, agenda=false;
 const seedPeople=[{id:0,u:0,r:'chief',name:'מפקד הפלוגה',en:'Company commander'},... [1,2].flatMap(u=>[{id:u,u,r:'manager',name:'מפקד מחלקה '+(u===1?'א׳':'ב׳'),en:'Platoon commander '+u},...Array.from({length:12},(_,i)=>({id:u*100+i+1,u,r:'employee',name:'חייל '+String(i+1).padStart(2,'0')+' · '+(u===1?'א׳':'ב׳'),en:'Soldier '+String(i+1).padStart(2,'0')+' · '+u}))])];
@@ -147,7 +148,60 @@ function renderScheduleSummary(slots){
  const visible=slots.filter(s=>taskVisible(s.task)),filled=visible.filter(s=>s.assignee!==null).length;
  return '<div class="panel schedule-summary"><div class="task"><h2>'+t('שיבוץ שבועי אוטומטי · סימולציה','Automatic weekly allocation · simulation')+'</h2><b>'+filled+' / '+visible.length+' '+t('משמרות משובצות','slots assigned')+'</b></div><details><summary>'+t('כללי הסימולציה','Simulation rules')+'</summary><p>'+t('ברירת מחדל להדגמה: עד 4 שעות למשמרת, 8 שעות מנוחה, עד 8 שעות ביום ו־32 שעות בשבוע. איזון שעות ושעות לילה בתוך השבוע בלבד.','Demo defaults: up to 4h per shift, 8h rest, up to 8h per day and 32h per week. Balances hours and night hours within the week only.')+'</p></details>'+(filled<visible.length?'<p role="alert" class="formError">'+(visible.length-filled)+' '+t('משמרות ללא שיבוץ — אין להציג את הלוח כמלא.','unassigned slots — schedule is incomplete.')+'</p>':'')+'<details><summary>'+t('חלוקת עומס לפי חיילי דמו','Workload by fictional employee')+'</summary><div class="people">'+visiblePeople().map(p=>{const own=visible.filter(s=>s.assignee===p.id);return '<div class="person"><b>'+escape(name(p))+'</b><span>'+own.length+' '+t('משמרות','slots')+' · '+(own.reduce((n,s)=>n+s.minutes,0)/60).toFixed(1)+' '+t('שעות','hours')+'</span></div>'}).join('')+'</div></details></div>';
 }
+function calendarModeControls(){
+ return '<div class="filters calendar-modes" aria-label="'+t('טווח תצוגה','Calendar view range')+'">'+[['week',t('שבועי','Week')],['month',t('חודשי','Month')],['range',t('טווח נבחר','Custom range')]].map(([v,l])=>'<button data-calendar-mode="'+v+'" aria-pressed="'+(calendarMode===v)+'">'+l+'</button>').join('')+'</div>';
+}
+function calendarScopeControls(){
+ return '<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+'</div>';
+}
+const calendarWeekOf=d=>plus(d,-d.getDay());
+const calendarMonthOf=d=>new Date(d.getFullYear(),d.getMonth(),1,12);
+const calendarMonthEnd=d=>new Date(d.getFullYear(),d.getMonth()+1,0,12);
+function calendarRangeDates(a,b){
+ if(!validDate(a)||!validDate(b)||a>b)return [];
+ const out=[];for(let d=weekDate(a);key(d)<=b&&out.length<367;d=plus(d,1))out.push(d);
+ return out.length<=366?out:[];
+}
+function calendarPeriod(){
+ // Finite, explicitly configured dates only. Default recurring definitions are not an end date.
+ const dates=state.weekSelections.filter(x=>personal?x.unit===me().u:taskVisible(x)).flatMap(x=>[x.week,key(plus(weekDate(x.week),6))]);
+ const extra=state.tasks.filter(x=>x.week&&(personal?x.unit===me().u:taskVisible(x))).flatMap(x=>[x.week,key(plus(weekDate(x.week),6))]);
+ const all=[...dates,...extra].filter(validDate).sort();
+ return all.length?[all[0],all[all.length-1]]:[key(current),key(plus(current,6))];
+}
+function longCalendarDay(d){
+ const w=calendarWeekOf(d),k=key(w),day=d.getDay(),date=key(d),bounds={from:date+'T00:00',to:key(plus(d,1))+'T00:00'};
+ const saved=state.weekPlans[k]?.slots;
+ const tasks=personal?(saved||[]).filter(x=>x.day===day&&x.assignee===userId).map(x=>title(x.task)):[...new Set(tasksForWeek(w).filter(x=>taskVisible(x)&&x.days.includes(day)).map(title))];
+ const events=state.events.filter(e=>e.status==='confirmed'&&overlaps(e,bounds)&&(personal?eventAttendee(e):manager()?(me().r==='chief'||e.unit===me().u||eventInvitation(e)?.status==='accepted')&&(!filter||filter===e.unit):e.people.includes(userId)));
+ const absent=state.requests.filter(r=>canSeeApprovedCalendar(r)&&overlaps(r,bounds));
+ const named=state.weekSelections.filter(x=>x.week===k&&(personal?x.unit===me().u:taskVisible(x)));
+ return {tasks,events,absent,named,saved:Boolean(saved)};
+}
+function renderLongMonth(month,from,to){
+ const first=calendarMonthOf(month),last=calendarMonthEnd(month),offset=first.getDay(),dayCount=last.getDate();
+ const weekdays=Array.from({length:7},(_,i)=>plus(current,i).toLocaleDateString(locale,{weekday:'short'}));
+ const selected=Array.from({length:dayCount},(_,i)=>plus(first,i));
+ return '<section class="panel long-month"><h2>'+first.toLocaleDateString(locale,{month:'long',year:'numeric'})+'</h2><div class="long-calendar-grid">'+weekdays.map(x=>'<div class="long-calendar-heading">'+escape(x)+'</div>').join('')+
+ Array.from({length:offset},()=>'<div class="long-calendar-empty"></div>').join('')+
+ selected.map(d=>{const k=key(d);if(k<from||k>to)return '<div class="long-calendar-empty"></div>';const info=longCalendarDay(d);const labels=[...info.events.map(e=>({label:e.name,cls:'oneoff'})),...info.absent.map(r=>({label:who(r.owner)+' · '+t('היעדרות','Absence'),cls:'leave'})),...info.tasks.map(x=>({label:x,cls:'routine'}))];
+ const count=labels.length;
+ return '<button class="long-calendar-day '+(k===key(new Date())?'long-today':'')+'" data-calendar-day="'+k+'" title="'+escape(d.toLocaleDateString(locale,{dateStyle:'full'}))+'"><div class="long-day-head"><strong>'+d.getDate()+'</strong>'+(count?'<small>'+count+'</small>':'')+'</div>'+(d.getDay()===0&&info.named.length?'<span class="long-chip template">'+escape(info.named.map(x=>x.name).join(' · '))+'</span>':'')+labels.slice(0,3).map(x=>'<span class="long-chip '+x.cls+'">'+escape(x.label)+'</span>').join('')+(count>3?'<small class="long-more">+'+(count-3)+'</small>':'')+(personal&&!info.saved&&!count?'<small class="long-unplanned">'+t('טרם נקבע','Not planned')+'</small>':'')+'</button>'}).join('')+
+ Array.from({length:(7-(offset+dayCount)%7)%7},()=>'<div class="long-calendar-empty"></div>').join('')+'</div></section>';
+}
+function renderLongCalendar(){
+ const monthly=calendarMode==='month',from=monthly?key(calendarMonth):rangeFrom,to=monthly?key(calendarMonthEnd(calendarMonth)):rangeTo;
+ const days=calendarRangeDates(from,to),months=[];
+ if(days.length)for(let m=calendarMonthOf(days[0]);key(m)<=to;m=new Date(m.getFullYear(),m.getMonth()+1,1,12))months.push(m);
+ const controls=monthly?'<button id="monthPrev">'+t('הקודם','Previous')+'</button><button id="monthNow">'+t('החודש','This month')+'</button><button id="monthNext">'+t('הבא','Next')+'</button>':'';
+ const form=monthly?'':'<form class="panel calendar-range-form" id="calendarRangeForm"><label>'+t('מתאריך','From')+'<input type="date" name="from" required value="'+escape(rangeFrom)+'"></label><label>'+t('עד תאריך','To')+'<input type="date" name="to" required value="'+escape(rangeTo)+'"></label><div class="controls"><button class="primary">'+t('הצגת טווח','Show range')+'</button><button type="button" id="calendarAllPeriod">'+t('כל התקופה שהוגדרה','Entire configured period')+'</button></div>'+(rangeError?'<p role="alert" class="formError">'+escape(rangeError)+'</p>':'')+'</form>';
+ return header(monthly?t('לוח חודשי','Monthly calendar'):t('לוח לפי טווח','Date range calendar'),days.length?new Intl.DateTimeFormat(locale,{day:'numeric',month:'long',year:'numeric'}).formatRange(days[0],days[days.length-1]):t('בחרו טווח תאריכים','Select a date range'),controls)+calendarModeControls()+calendarScopeControls()+form+
+ '<p class="muted">'+(personal?t('מוצגים שיבוצים אישיים שכבר נשמרו, פעילויות והיעדרויות. ימים שטרם נקבעו אינם תחזית שיבוץ.','Shows saved personal assignments, events and absences. Unplanned days are not assignment predictions.'):t('מוצגות הגדרות המשימות, פעילויות מאושרות והיעדרויות. לחיצה על יום פותחת את השבוע המפורט.','Shows task definitions, confirmed events and absences. Select a day to open the detailed week.'))+'</p>'+
+ '<div class="long-legend"><span class="long-chip routine">'+t('שגרה','Routine')+'</span><span class="long-chip oneoff">'+t('פעילות חד־פעמית','One-off event')+'</span><span class="long-chip leave">'+t('היעדרות','Absence')+'</span></div>'+
+ months.map(m=>renderLongMonth(m,from,to)).join('');
+}
 function renderCalendar(){
+ if(calendarMode!=='week')return renderLongCalendar();
  const days=Array.from({length:7},(_,i)=>i);
  const range=new Intl.DateTimeFormat(locale,{day:'numeric',month:'long',year:'numeric'}).formatRange(week,plus(week,6));
  const visible=(task,d)=>taskVisible(task)&&(!task.week||task.week===key(week))&&task.days.includes(d);
@@ -166,7 +220,7 @@ function renderCalendar(){
  const shown=slots.filter(s=>personal?s.assignee===userId:taskVisible(s.task));
  const agendaView=()=>'<div class="agenda-days">'+days.map(d=>{const items=shown.filter(s=>s.day===d);const shared=sharedEvents(d);return '<section class="panel"><h2>'+dayName(d)+' · '+plus(week,d).getDate()+'</h2>'+items.map(s=>'<div class="agenda-row"><bdi dir="ltr">'+hhmm(s.a)+'–'+hhmm(s.b)+'</bdi><span class="agenda-task '+color(s.task)+'">'+escape(title(s.task))+'</span><b>'+escape(s.assignee===null?t('ללא שיבוץ','Unassigned'):who(s.assignee))+'</b></div>').join('')+shared.map(e=>'<div class="agenda-row shared-event"><bdi dir="ltr">'+e.start+'–'+e.end+'</bdi><b>'+escape(e.name)+'</b><span>'+t('פעילות משותפת','Shared event')+'</span></div>').join('')+absences(d).map(r=>'<div class="agenda-row absence"><span>'+t('היעדרות מאושרת','Approved absence')+'</span><b>'+escape(who(r.owner))+'</b></div>').join('')+(!items.length&&!shared.length&&!absences(d).length?'<p>'+t('אין אירועים','No events')+'</p>':'')+'</section>'}).join('')+'</div>';
  return header(t('לוח שבועי','Weekly calendar'),range,'<button id="prev">'+t('הקודם','Previous')+'</button><button id="today">'+t('השבוע','This week')+'</button><button id="next">'+t('הבא','Next')+'</button>')+
- '<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+(!personal?'<button id="toggleTemplates" aria-pressed="'+showTemplates+'">'+(showTemplates?t('הצג שיבוצים','Show assignments'):t('הצג תבניות','Show templates'))+'</button>':'')+(!showTemplates?'<button id="toggleAgenda" aria-pressed="'+agenda+'">'+(agenda?t('לוח שנה','Calendar grid'):t('רשימה יומית','Daily list'))+'</button>':'')+'</div>'+
+ calendarModeControls()+'<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+(!personal?'<button id="toggleTemplates" aria-pressed="'+showTemplates+'">'+(showTemplates?t('הצג שיבוצים','Show assignments'):t('הצג תבניות','Show templates'))+'</button>':'')+(!showTemplates?'<button id="toggleAgenda" aria-pressed="'+agenda+'">'+(agenda?t('לוח שנה','Calendar grid'):t('רשימה יומית','Daily list'))+'</button>':'')+'</div>'+
  (historical.length?'<p class="muted history-hint">'+t('שיבוצים שהחלו נעולים בתכנית המקומית. רשומות ששוחזרו בביקור ראשון הן הערכה בלבד, לא דיווח ביצוע.','Started slots are locked in the local plan. First-visit historical estimates are not attendance records.')+'</p>':'')+
  (personal?'<p class="muted">'+t('השיבוצים האישיים וההיעדרויות שלך בסימולציה בלבד.','Your personal assignments and approved absences in the simulation.')+'</p>':!showTemplates?renderScheduleSummary(slots):'')+eventSummary+
  (agenda&&!showTemplates?agendaView():'<div class="scroll"><div class="grid '+(!days.some(d=>dayEvents(d).some(task=>task.all)||absences(d).length)?'no-all':'')+'"><div class="head"></div>'+days.map(i=>'<div class="head '+(key(plus(week,i))===key(now)?'today':'')+'"><span>'+dayName(i)+'</span><b>'+plus(week,i).getDate()+'</b></div>').join('')+
@@ -448,15 +502,15 @@ function pickEvent(id){
  e.people=ids;e.status='confirmed';ids.forEach(id=>notify(id,t('נוספה פעילות אזרחית לדוגמה','Civilian demo event added')));notify(0,t('משתתפי פעילות הדמו אושרו','Demo event participants confirmed'));save();d.close();draw()};
 }
 function renderInbox(){const items=state.notifications.filter(n=>n.to===userId);return header(t('התראות','Notifications'),t('עדכונים על הבקשות שלך','Updates about your requests'),'<button id="read">'+t('סמן הכל כנקרא','Mark all read')+'</button>')+(items.length?items.map(n=>'<section class="panel '+(!n.read?'unread':'')+'">'+escape(n.message)+'<small class="muted">'+escape(dateTime(n.at))+'</small></section>').join(''):'<section class="panel empty">'+t('אין התראות','No notifications')+'</section>')}
-const tabs=()=>[...(manager()?[['home',t('תמונת מצב','Overview'),'◫']]:[]),['calendar',t('לוח שבועי','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['workload',t('חלוקת עומסים','Workload'),'▥'],['tasks',t('משימות','Tasks'),'☷'],['weekLibrary',t('תבניות שבוע','Weekly templates'),'▤']]:[]),['events',t('פעילויות חד־פעמיות','One-off events'),'◇'],...(me().r==='chief'?[['archive',t('יומן היסטורי אזרחי','Civilian history'),'◷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
-function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page=manager()?'home':'calendar';personal=me().r==='employee';templates=false;requestFilter='all';search='';drawer=false;draw()}
+const tabs=()=>[...(manager()?[['home',t('תמונת מצב','Overview'),'◫']]:[]),['calendar',t('לוח זמנים','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['workload',t('חלוקת עומסים','Workload'),'▥'],['tasks',t('משימות','Tasks'),'☷'],['weekLibrary',t('תבניות שבוע','Weekly templates'),'▤']]:[]),['events',t('פעילויות חד־פעמיות','One-off events'),'◇'],...(me().r==='chief'?[['archive',t('יומן היסטורי אזרחי','Civilian history'),'◷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
+function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page=manager()?'home':'calendar';personal=me().r==='employee';templates=false;calendarMode='week';requestFilter='all';search='';drawer=false;draw()}
 function draw(){
- refreshKnownPlans();
+ if(page!=='calendar'||calendarMode==='week')refreshKnownPlans();
  applyTheme();
  const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
  const pending=state.requests.filter(r=>canReviewRequest(r)||canApproveRequest(r)||(r.owner===userId&&active(r))).length;
  const unread=state.notifications.filter(n=>n.to===userId&&!n.read).length;
- $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.9.1 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+tasksForWeek(week).filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,weekLibrary:renderWeekLibrary,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
+ $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.9.2 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+tasksForWeek(week).filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,weekLibrary:renderWeekLibrary,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
  $('role').onchange=e=>switchTo(e.target.value);
  $('themeToggle').onclick=()=>{state.preferences[userId]=document.documentElement.dataset.theme==='light'?'dark':'light';save();draw()};
  $('menuToggle').onclick=()=>{drawer=!drawer;draw()};
@@ -469,6 +523,11 @@ function draw(){
  document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{personal=b.dataset.view==='personal';draw()});
  document.querySelectorAll('[data-person]').forEach(b=>b.onclick=()=>switchTo(b.dataset.person));
  if($('prev')){$('prev').onclick=()=>{week=plus(week,-7);draw()};$('next').onclick=()=>{week=plus(week,7);draw()};$('today').onclick=()=>{week=current;draw()}}
+ document.querySelectorAll('[data-calendar-mode]').forEach(b=>b.onclick=()=>{const v=b.dataset.calendarMode;if(v==='month'&&calendarMode!=='month')calendarMonth=calendarMonthOf(week);calendarMode=v;rangeError='';draw()});
+ document.querySelectorAll('[data-calendar-day]').forEach(b=>b.onclick=()=>{week=calendarWeekOf(weekDate(b.dataset.calendarDay));calendarMode='week';draw()});
+ if($('monthPrev')){$('monthPrev').onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1,1,12);draw()};$('monthNext').onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+1,1,12);draw()};$('monthNow').onclick=()=>{calendarMonth=calendarMonthOf(new Date());draw()}}
+ if($('calendarRangeForm'))$('calendarRangeForm').onsubmit=e=>{e.preventDefault();const f=e.currentTarget,a=f.elements.from.value,b=f.elements.to.value;if(!calendarRangeDates(a,b).length){rangeError=t('יש לבחור טווח תקין של עד 366 ימים.','Choose a valid range of up to 366 days.');draw();return}rangeFrom=a;rangeTo=b;rangeError='';draw()};
+ if($('calendarAllPeriod'))$('calendarAllPeriod').onclick=()=>{const [a,b]=calendarPeriod();if(!calendarRangeDates(a,b).length){rangeError=t('התקופה ארוכה מ־366 ימים. בחרו חלק ממנה.','The configured period exceeds 366 days. Select a portion.');draw();return}rangeFrom=a;rangeTo=b;rangeError='';draw()};
  if($('toggleTemplates'))$('toggleTemplates').onclick=()=>{templates=!templates;draw()};
  if($('toggleAgenda'))$('toggleAgenda').onclick=()=>{agenda=!agenda;draw()};
  if($('new'))$('new').onclick=openEditor;
