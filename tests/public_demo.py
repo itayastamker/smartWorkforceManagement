@@ -134,6 +134,37 @@ def integrated(browser):
     page.locator("#role").select_option("104")
     page.locator('[data-page="events"]').click()
     expect(page.get_by_role("heading", name="סדנה קהילתית")).to_have_count(0)
+    # A separate fictional civilian weekly plan checks event conflicts and frozen history.
+    scenario = browser.new_page()
+    scenario.clock.install(time=__import__("datetime").datetime(2026, 12, 7, 8, 0))
+    scenario.goto(URL)
+    scenario.evaluate("""() => {
+      const k='company.integrated.demo.v3', s=JSON.parse(localStorage.getItem(k));
+      s.tasks=[{id:400,unit:1,name:'Community workshop fixture',days:[0,1,2,3,4],start:'09:00',end:'17:00'}];
+      s.events=[]; s.requests=[]; s.weekPlans={}; localStorage.setItem(k,JSON.stringify(s));
+    }""")
+    scenario.reload()
+    result = scenario.evaluate("""() => {
+      const k='company.integrated.demo.v3',s=JSON.parse(localStorage.getItem(k));
+      const plan=s.weekPlans['2026-12-06'].slots;
+      const target=plan.find(x=>!x.locked);
+      s.events.push({id:123456,unit:1,name:'Community event fixture',status:'confirmed',people:[target.assignee],count:1,from:target.from,to:target.to,agenda:[]});
+      localStorage.setItem(k,JSON.stringify(s));
+      return {plan,target};
+    }""")
+    scenario.reload()
+    after = scenario.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).weekPlans['2026-12-06'].slots""")
+    assert len(after) == len(result["plan"])
+    for before, updated in zip(result["plan"], after):
+        if before.get("locked"):
+            assert before == updated
+        assert updated["assignee"] is not None
+        target = result["target"]
+        if not updated.get("locked") and updated["from"] < target["to"] and target["from"] < updated["to"]:
+            assert updated["assignee"] != target["assignee"]
+    scenario.locator('[data-page="calendar"]').click()
+    expect(scenario.get_by_text("Community event fixture", exact=True)).to_be_visible()
+    scenario.close()
     # Independent civilian archival fixture: preserve the original snapshot.
     page.evaluate("""() => {
       const k='company.integrated.demo.v3', s=JSON.parse(localStorage.getItem(k));
