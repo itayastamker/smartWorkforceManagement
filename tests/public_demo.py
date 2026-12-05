@@ -281,6 +281,59 @@ def integrated(browser):
     expect(dialog.locator('[value="%s"]' % target["assignee"])).to_be_disabled()
     expect(dialog.locator("button.primary")).to_be_disabled()
     scenario.close()
+    # Civilian meeting invitations and cancellation; no recurring roster fixture.
+    meeting = browser.new_page()
+    meeting.clock.install(time=__import__("datetime").datetime(2026, 12, 7, 8, 0))
+    meeting.goto(URL)
+    meeting.evaluate("""() => {
+      const k='company.integrated.demo.v3',s=JSON.parse(localStorage.getItem(k));
+      s.tasks=[];s.events=[];s.requests=[];s.weekPlans={};
+      localStorage.setItem(k,JSON.stringify(s));
+    }""")
+    meeting.reload()
+    meeting.locator("#role").select_option("1")
+    meeting.locator('[data-page="events"]').click()
+    meeting.locator("#newEvent").click()
+    dialog = meeting.locator("dialog[open]")
+    expect(dialog.locator('[name="unit"] option')).to_have_count(1)
+    dialog.locator('[name="name"]').fill("Community meeting RSVP fixture")
+    dialog.locator('[name="from"]').fill("2026-12-08T10:00")
+    dialog.locator('[name="to"]').fill("2026-12-08T11:00")
+    dialog.locator('[name="count"]').fill("1")
+    dialog.locator('[name="invite"][value="0"]').check()
+    dialog.locator('[name="invite"][value="2"]').check()
+    dialog.locator("button.primary").click()
+    meeting.locator("[data-pick-event]").click()
+    dialog = meeting.locator("dialog[open]")
+    dialog.locator('[value="101"]').check()
+    dialog.locator("button.primary").click()
+    meeting.locator("#role").select_option("2")
+    meeting.locator('[data-page="events"]').click()
+    expect(meeting.locator('[data-cancel-event]')).to_have_count(0)
+    meeting.locator('[data-rsvp][data-answer="declined"]').click()
+    meeting.locator("#role").select_option("0")
+    meeting.locator('[data-page="events"]').click()
+    meeting.locator('[data-rsvp][data-answer="accepted"]').click()
+    meeting.locator('[data-page="calendar"]').click()
+    meeting.locator('[data-view="personal"]').click()
+    expect(meeting.locator(".event.shared-event").get_by_text("Community meeting RSVP fixture",exact=True)).to_be_visible()
+    meeting.locator("#role").select_option("101")
+    expect(meeting.locator(".event.shared-event").get_by_text("Community meeting RSVP fixture",exact=True)).to_be_visible()
+    meeting.locator('[data-page="events"]').click()
+    expect(meeting.locator('[data-rsvp]')).to_have_count(0)
+    meeting.locator("#role").select_option("1")
+    meeting.locator('[data-page="events"]').click()
+    meeting.once("dialog", lambda dialog: dialog.accept())
+    meeting.locator('[data-cancel-event]').click()
+    expect(meeting.get_by_role("heading",name="Community meeting RSVP fixture")).to_have_count(0)
+    meeting.locator('[data-page="calendar"]').click()
+    expect(meeting.locator(".event.shared-event")).to_have_count(0)
+    meeting.reload()
+    record = meeting.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).events[0]""")
+    assert record["status"] == "cancelled"
+    assert record["changeHistory"][-1]["action"] == "cancel"
+    assert {i["id"]:i["status"] for i in record["invitations"]} == {0:"accepted",2:"declined"}
+    meeting.close()
     # Independent civilian archival fixture: preserve the original snapshot.
     page.evaluate("""() => {
       const k='company.integrated.demo.v3', s=JSON.parse(localStorage.getItem(k));
