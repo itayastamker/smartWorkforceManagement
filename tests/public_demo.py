@@ -134,6 +134,33 @@ def integrated(browser):
     page.locator("#role").select_option("104")
     page.locator('[data-page="events"]').click()
     expect(page.get_by_role("heading", name="סדנה קהילתית")).to_have_count(0)
+    # Independent civilian archival fixture: preserve the original snapshot.
+    page.evaluate("""() => {
+      const k='company.integrated.demo.v3', s=JSON.parse(localStorage.getItem(k));
+      s.events.push({id:987654321,name:'Community exhibition archive fixture',unit:1,
+        from:'2020-01-01T09:00',to:'2020-01-01T10:00',count:1,people:[102],
+        status:'confirmed',agenda:[{id:'fixture',kind:'other',label:'Exhibition',at:'2020-01-01T09:00',time:'09:00'}]});
+      localStorage.setItem(k,JSON.stringify(s));
+    }""")
+    page.reload()
+    page.locator("#role").select_option("0")
+    page.locator('[data-page="events"]').click()
+    fixture = page.locator("section.panel").filter(has=page.get_by_role("heading",name="Community exhibition archive fixture"))
+    page.once("dialog", lambda dialog: dialog.accept())
+    fixture.locator("[data-archive-event]").click()
+    expect(fixture.locator("[data-agenda-add]")).to_have_count(0)
+    expect(fixture.locator("[data-agenda-edit]")).to_have_count(0)
+    page.locator('[data-page="archive"]').click()
+    expect(page.get_by_text("Exhibition", exact=True)).to_be_visible()
+    page.locator("[data-correction]").click()
+    dialog = page.locator("dialog[open]")
+    dialog.locator('[name="correction"]').fill("Civilian archive correction")
+    dialog.locator("button.primary").click()
+    expect(page.get_by_text("Civilian archive correction", exact=True)).to_be_visible()
+    expect(page.get_by_text("Exhibition", exact=True)).to_be_visible()
+    page.reload()
+    page.locator('[data-page="archive"]').click()
+    expect(page.get_by_text("Civilian archive correction", exact=True)).to_be_visible()
     assert not errors, errors
     page.close()
     mobile = browser.new_page(viewport={"width":390,"height":844})
