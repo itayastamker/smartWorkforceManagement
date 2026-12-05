@@ -25,7 +25,7 @@ state.preferences ||= {};
 state.events ||= [];
 state.civilianArchive ||= [];
 state.weekPlans ||= {};
-for(const e of state.events){e.agenda=(e.agenda||[]).map((a,i)=>({...a,id:a.id||'legacy-'+i,at:a.at||e.from.slice(0,10)+'T'+a.time}));e.agendaHistory ||= [];e.changeHistory ||= [];e.beforeMinutes=Number.isInteger(e.beforeMinutes)?e.beforeMinutes:0;e.afterMinutes=Number.isInteger(e.afterMinutes)?e.afterMinutes:0;}
+for(const e of state.events){e.agenda=(e.agenda||[]).map((a,i)=>({...a,id:a.id||'legacy-'+i,at:a.at||e.from.slice(0,10)+'T'+a.time}));e.agendaHistory ||= [];e.changeHistory ||= [];e.createdBy ??= 0;e.invitations ||= [];e.beforeMinutes=Number.isInteger(e.beforeMinutes)?e.beforeMinutes:0;e.afterMinutes=Number.isInteger(e.afterMinutes)?e.afterMinutes:0;}
 function applyTheme(){
  const theme=state.preferences[userId]||'dark';
  document.documentElement.dataset.theme=theme;
@@ -146,7 +146,7 @@ function renderCalendar(){
  const slots=schedule();
  const showTemplates=templates&&!personal;
  const historical=slots.filter(s=>s.locked&&(personal?s.assignee===userId:taskVisible(s.task)));
- const visibleEvents=state.events.filter(e=>e.status==='confirmed'&&overlaps(eventWindow(e),{from:key(week)+'T00:00',to:key(plus(week,7))+'T00:00'})&&(personal?e.people.includes(userId):manager()&&(!filter||filter===e.unit)&&(me().r==='chief'||me().u===e.unit)));
+ const visibleEvents=state.events.filter(e=>e.status==='confirmed'&&overlaps(eventWindow(e),{from:key(week)+'T00:00',to:key(plus(week,7))+'T00:00'})&&(personal?eventAttendee(e):manager()&&(!filter||filter===e.unit)&&(me().r==='chief'||me().u===e.unit||eventInvitation(e)?.status==='accepted')));
  const eventSummary=visibleEvents.length?'<section class="panel weekly-events"><h2>'+t('פעילויות חד־פעמיות בשבוע','One-off events this week')+'</h2>'+visibleEvents.map(e=>{const historicalConflict=historical.some(s=>e.people.includes(s.assignee)&&overlaps(s,eventWindow(e)));return '<div class="task"><div><b>'+escape(e.name)+'</b><p>'+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+'</p>'+bufferDetails(e)+(historicalConflict?'<p class="formError">'+t('חפיפה עם רשומה שכבר ננעלה — נדרש בירור ידני.','Overlap with a locked record — manual review required.')+'</p>':'')+'</div><button data-go="events">'+t('פרטים','Details')+'</button></div>'}).join('')+'</section>':'';
  const sharedEvents=d=>visibleEvents.flatMap(e=>{
   const from=key(plus(week,d))+'T00:00',to=key(plus(week,d+1))+'T00:00';
@@ -209,14 +209,17 @@ function renderRequests(){
  (details?'<details><summary>'+t('היסטוריית החלטות','Decision history')+'</summary>'+r.history.map(h=>'<p class="muted">'+escape(who(h.by))+' · '+escape(h.text)+' · '+escape(dateTime(h.at))+'</p>').join('')+'</details>':'')+requestImpact(r)+'<div class="controls">'+(reviewer?'<button data-action="essential" data-r="'+r.id+'">'+t('העבר · מחייבת','Forward · essential')+'</button><button data-action="flexible" data-r="'+r.id+'">'+t('העבר · גמישה','Forward · flexible')+'</button>':'')+(final?'<button class="primary" data-action="approved" data-r="'+r.id+'">'+t('אישור סופי','Final approval')+'</button>':'')+((reviewer||final)?'<button data-action="rejected" data-r="'+r.id+'">'+t('דחייה','Reject')+'</button>':'')+(owner&&active(r)?'<button data-action="cancelled" data-r="'+r.id+'">'+t('ביטול בקשה','Cancel request')+'</button>':'')+(owner&&r.status==='approved'?'<button data-action="change" data-r="'+r.id+'">'+t('בקשת שינוי','Request change')+'</button>':'')+'</div></section>'}).join(''):'<section class="panel empty">'+t('אין בקשות עדיין. אפשר להגיש בקשה באמצעות הכפתור למעלה.','No requests yet. Submit a request using the button above.')+'</section>');
 }
 // Separate civilian event prototype. Does not modify the recurring roster.
-const eventVisible=e=>me().r==='chief'||me().r==='manager'&&e.unit===me().u||e.status==='confirmed'&&e.people.includes(userId);
+const eventInvitation=e=>e.invitations?.find(i=>i.id===userId);
+const eventVisible=e=>me().r==='chief'||me().r==='manager'&&e.unit===me().u||Boolean(eventInvitation(e))||['confirmed','cancelled'].includes(e.status)&&e.people.includes(userId);
+const eventAttendee=e=>e.people.includes(userId)||e.createdBy===userId||eventInvitation(e)?.status==='accepted';
+const canCancelEvent=e=>e.status!=='cancelled'&&!archivedEvent(e)&&(me().r==='chief'||me().r==='manager'&&e.createdBy===userId)&&eventWindow(e).from>localStamp();
 const eventConflicts=(id,e)=>state.requests.some(r=>r.owner===id&&r.status==='approved'&&overlaps(r,eventWindow(e)))||state.events.some(x=>x.id!==e.id&&x.status==='confirmed'&&x.people.includes(id)&&overlaps(eventWindow(x),eventWindow(e)));
 const agendaKinds=()=>[['welcome',t('התכנסות','Welcome')],['opening',t('פתיחה','Opening')],['workshop',t('סדנה','Workshop')],['break',t('הפסקה','Break')],['summary',t('סיכום','Summary')],['other',t('אחר','Other')]];
 const localStamp=()=>{const d=new Date();return key(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
 const archivedEvent=e=>state.civilianArchive.find(a=>a.eventId===e.id);
-const canEditAgenda=e=>me().r==='chief'&&!archivedEvent(e);
-const eventEditable=e=>!archivedEvent(e)&&(e.status==='draft'||eventWindow(e).from>localStamp());
-const canEditEvent=e=>me().r==='chief'&&eventEditable(e);
+const canEditAgenda=e=>(me().r==='chief'||me().r==='manager'&&e.createdBy===userId)&&!archivedEvent(e)&&e.status!=='cancelled';
+const eventEditable=e=>e.status!=='cancelled'&&!archivedEvent(e)&&(e.status==='draft'||eventWindow(e).from>localStamp());
+const canEditEvent=e=>(me().r==='chief'||me().r==='manager'&&e.createdBy===userId)&&eventEditable(e);
 const canEditBuffer=e=>me().r==='manager'&&me().u===e.unit&&eventEditable(e);
 const fmtHours=m=>new Intl.NumberFormat(locale,{maximumFractionDigits:2}).format((m||0)/60);
 function bufferDetails(e){
@@ -228,9 +231,28 @@ function eventRevision(e,action,before){
  e.changeHistory ||= [];e.changeHistory.push({action,before,after:{name:e.name,from:e.from,to:e.to,count:e.count,beforeMinutes:e.beforeMinutes||0,afterMinutes:e.afterMinutes||0,people:[...e.people]},at:new Date().toISOString(),actor:userId});
 }
 function eventSnapshot(e){return {name:e.name,from:e.from,to:e.to,count:e.count,beforeMinutes:e.beforeMinutes||0,afterMinutes:e.afterMinutes||0,people:[...e.people]}}
+function renderInvitations(e){
+ const i=eventInvitation(e),labels={pending:t('ממתין לתשובה','Pending'),accepted:t('אישר השתתפות','Accepted'),declined:t('דחה השתתפות','Declined')};
+ return (manager()&&e.invitations?.length?'<details><summary>'+t('מוזמנים','Invited')+' ('+e.invitations.length+')</summary>'+e.invitations.map(x=>'<p>'+escape(who(x.id))+' · '+labels[x.status]+'</p>').join('')+'</details>':'')+
+ (i&&e.status!=='cancelled'&&eventWindow(e).from>localStamp()?'<div class="event-buffer"><b>'+t('ההזמנה שלך','Your invitation')+': '+labels[i.status]+'</b><div class="controls"><button data-rsvp="'+e.id+'" data-answer="accepted">'+t('אישור השתתפות','Accept invitation')+'</button><button data-rsvp="'+e.id+'" data-answer="declined">'+t('דחיית הזמנה','Decline invitation')+'</button></div></div>':'');
+}
+function answerInvitation(id,answer){
+ const e=state.events.find(x=>x.id===id),i=e&&eventInvitation(e);
+ if(!e||!i||e.status==='cancelled'||eventWindow(e).from<=localStamp()||!['accepted','declined'].includes(answer)||i.status===answer)return;
+ i.status=answer;i.respondedAt=new Date().toISOString();
+ notify(e.createdBy,t('התקבלה תשובה להזמנה: ','Invitation response: ')+who(userId));save();draw();
+}
+function cancelEvent(id){
+ const e=state.events.find(x=>x.id===id);if(!e||!canCancelEvent(e)||!confirm(t('לבטל פעילות זו? הרשומה וההיסטוריה יישמרו.','Cancel this event? The record and history will be retained.')))return;
+ const before=eventSnapshot(e);e.status='cancelled';e.cancelledAt=new Date().toISOString();e.cancelledBy=userId;
+ eventRevision(e,'cancel',before);
+ const recipients=new Set([e.createdBy,e.unit,0,...e.people,...e.invitations.map(i=>i.id)]);
+ recipients.delete(userId);recipients.forEach(id=>notify(id,t('פעילות בוטלה: ','Event cancelled: ')+e.name));
+ save();draw();
+}
 function renderEventActions(e){
- return '<div class="controls event-actions">'+(canEditEvent(e)?'<button data-edit-event="'+e.id+'">'+t('עריכת פרטי פעילות','Edit event details')+'</button>':'')+(canEditBuffer(e)?'<button data-edit-buffer="'+e.id+'">'+t('הגדרת זמן לפני ואחרי','Set time before and after')+'</button>':'')+'</div>'+
- (e.changeHistory?.length&&manager()?'<details><summary>'+t('היסטוריית שינויים','Change history')+' ('+e.changeHistory.length+')</summary>'+e.changeHistory.map(h=>'<p class="muted">'+escape(dateTime(h.at))+' · '+escape(who(h.actor))+' · '+(h.action==='buffer'?t('עדכון חלון זמינות','Availability window updated'):t('עדכון פרטי פעילות','Event details updated'))+'</p>').join('')+'</details>':'');
+ return '<div class="controls event-actions">'+(canEditEvent(e)?'<button data-edit-event="'+e.id+'">'+t('עריכת פרטי פעילות','Edit event details')+'</button>':'')+(canEditBuffer(e)?'<button data-edit-buffer="'+e.id+'">'+t('הגדרת זמן לפני ואחרי','Set time before and after')+'</button>':'')+(canCancelEvent(e)?'<button data-cancel-event="'+e.id+'">'+t('ביטול פעילות','Cancel event')+'</button>':'')+'</div>'+
+ (e.changeHistory?.length&&manager()?'<details><summary>'+t('היסטוריית שינויים','Change history')+' ('+e.changeHistory.length+')</summary>'+e.changeHistory.map(h=>'<p class="muted">'+escape(dateTime(h.at))+' · '+escape(who(h.actor))+' · '+(h.action==='cancel'?t('ביטול פעילות','Event cancelled'):h.action==='buffer'?t('עדכון חלון זמינות','Availability window updated'):t('עדכון פרטי פעילות','Event details updated'))+'</p>').join('')+'</details>':'');
 }
 function editEventBuffer(id){
  const e=state.events.find(x=>x.id===id);if(!e||!canEditBuffer(e))return;
@@ -312,22 +334,24 @@ function eventAvailabilityAlert(e){
  return a.missing?'<div class="event-warning" role="alert"><strong>'+t('חריגה: אין מספיק משתתפים זמינים','Alert: insufficient available participants')+'</strong><p>'+t('נדרשים','Required')+': '+e.count+' · '+t('זמינים','Available')+': '+a.available+' · '+t('חסרים','Missing')+': '+a.missing+'</p></div>':'';
 }
 function renderEvents(){
- const canCreate=me().r==='chief';
- const events=state.events.filter(eventVisible);
+ const canCreate=manager();
+ const events=state.events.filter(e=>eventVisible(e)&&e.status!=='cancelled');
+ const cancelled=state.events.filter(e=>eventVisible(e)&&e.status==='cancelled');
  return header(t('פעילויות חד־פעמיות','One-off events'),t('דמו אזרחי · פעילות משותפת נפרדת מהשיבוצים השבועיים','Civilian demo · shared event separate from recurring roster'),canCreate?'<button class="primary" id="newEvent">+ '+t('פעילות חדשה','New event')+'</button>':'')+
- (events.length?events.map(e=>'<section class="panel"><div class="task"><h2>'+escape(e.name)+'</h2><span class="status '+(e.status==='confirmed'?'approved':'review')+'">'+(e.status==='confirmed'?t('אושר','Confirmed'):t('ממתין לבחירת משתתפים','Awaiting participants'))+'</span></div><p>'+unit(e.unit)+' · '+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+' · '+e.count+' '+t('משתתפים','participants')+'</p>'+eventAvailabilityAlert(e)+bufferDetails(e)+renderEventActions(e)+renderAgenda(e)+(e.people.length?'<p>'+t('משתתפים: ','Participants: ')+e.people.map(id=>escape(who(id))).join(' · ')+'</p>':'') +archiveAction(e)+(me().r==='manager'&&me().u===e.unit&&e.status==='draft'?'<button class="primary" data-pick-event="'+e.id+'">'+t('בחירת משתתפים','Select participants')+'</button>':'')+'</section>').join(''):'<div class="panel empty">'+t('אין פעילויות להצגה','No events yet')+'</div>');
+ (events.length?events.map(e=>'<section class="panel"><div class="task"><h2>'+escape(e.name)+'</h2><span class="status '+(e.status==='confirmed'?'approved':'review')+'">'+(e.status==='confirmed'?t('אושר','Confirmed'):t('ממתין לבחירת משתתפים','Awaiting participants'))+'</span></div><p>'+unit(e.unit)+' · '+escape(dateTime(e.from))+' – '+escape(dateTime(e.to))+' · '+e.count+' '+t('משתתפים','participants')+'</p>'+eventAvailabilityAlert(e)+bufferDetails(e)+renderEventActions(e)+renderInvitations(e)+renderAgenda(e)+(e.people.length?'<p>'+t('משתתפים: ','Participants: ')+e.people.map(id=>escape(who(id))).join(' · ')+'</p>':'') +archiveAction(e)+(me().r==='manager'&&me().u===e.unit&&e.status==='draft'?'<button class="primary" data-pick-event="'+e.id+'">'+t('בחירת משתתפים','Select participants')+'</button>':'')+'</section>').join(''):'<div class="panel empty">'+t('אין פעילויות להצגה','No events yet')+'</div>')+
+ (cancelled.length?'<details class="panel"><summary>'+t('פעילויות שבוטלו','Cancelled events')+' ('+cancelled.length+')</summary>'+cancelled.map(e=>'<div class="event-agenda-line"><b>'+escape(e.name)+'</b><span>'+t('בוטלה','Cancelled')+' · '+escape(dateTime(e.cancelledAt))+'</span></div>').join('')+'</details>':'');
 }
 function eventDialog(markup){
  const d=document.createElement('dialog');d.innerHTML='<form>'+markup+'<p class="formError" role="alert"></p><footer><button type="button">'+t('ביטול','Cancel')+'</button><button class="primary">'+t('שמירה','Save')+'</button></footer></form>';document.body.append(d);
  d.querySelector('button[type=button]').onclick=()=>d.close();d.onclose=()=>d.remove();d.showModal();return d;
 }
 function openEvent(){
- if(me().r!=='chief')return;
- const d=eventDialog('<h2>'+t('פעילות אזרחית לדוגמה','Civilian example event')+'</h2><p class="muted">'+t('נתונים פיקטיביים בלבד, לדוגמה סדנה קהילתית.','Fictional data only, e.g. a community workshop.')+'</p><label>'+t('שם הפעילות','Event name')+'<input name="name" required maxlength="80" value="'+t('סדנה קהילתית','Community workshop')+'"></label><label>'+t('קבוצה','Group')+'<select name="unit"><option value="1">'+unit(1)+'</option><option value="2">'+unit(2)+'</option></select></label><label>'+t('התחלה','Start')+'<input name="from" type="datetime-local" required></label><label>'+t('סיום','End')+'<input name="to" type="datetime-local" required></label><label>'+t('מספר משתתפים','Participant count')+'<input name="count" type="number" min="1" max="12" value="3" required></label>');
+ if(!manager())return;
+ const d=eventDialog('<h2>'+t('פעילות אזרחית לדוגמה','Civilian example event')+'</h2><p class="muted">'+t('נתונים פיקטיביים בלבד, לדוגמה סדנה קהילתית.','Fictional data only, e.g. a community workshop.')+'</p><label>'+t('שם הפעילות','Event name')+'<input name="name" required maxlength="80" value="'+t('סדנה קהילתית','Community workshop')+'"></label><label>'+t('קבוצה','Group')+'<select name="unit">'+[1,2].filter(u=>me().r==='chief'||u===me().u).map(u=>'<option value="'+u+'">'+unit(u)+'</option>').join('')+'</select></label><label>'+t('התחלה','Start')+'<input name="from" type="datetime-local" required></label><label>'+t('סיום','End')+'<input name="to" type="datetime-local" required></label><label>'+t('מספר משתתפים','Participant count')+'<input name="count" type="number" min="1" max="12" value="3" required></label>'+(me().r==='manager'?'<fieldset><legend>'+t('הזמנת מנהלים נוספים','Invite other managers')+'</legend><div class="event-picks">'+state.people.filter(p=>p.r!=='employee'&&p.id!==userId).map(p=>'<label class="pick-option"><input type="checkbox" name="invite" value="'+p.id+'"><span>'+escape(name(p))+'</span></label>').join('')+'</div></fieldset>':''));
  const f=d.querySelector('form'),err=d.querySelector('.formError');
- f.onsubmit=ev=>{ev.preventDefault();const v=Object.fromEntries(new FormData(f));const valid=Boolean(v.from&&v.to&&v.from<v.to&&v.name.trim()&&Number.isInteger(+v.count)&&+v.count>=1&&+v.count<=12&&[1,2].includes(+v.unit));
+ f.onsubmit=ev=>{ev.preventDefault();const v=Object.fromEntries(new FormData(f));const valid=Boolean(v.from&&v.to&&v.from<v.to&&v.name.trim()&&Number.isInteger(+v.count)&&+v.count>=1&&+v.count<=12&&[1,2].includes(+v.unit)&&(me().r==='chief'||me().u===+v.unit));
  if(!valid){err.textContent=t('יש להזין שם וטווח תאריכים תקין.','Enter a name and a valid date range.');return}
- state.events.push({id:Date.now(),name:v.name.trim(),unit:+v.unit,from:v.from,to:v.to,count:+v.count,agenda:[],agendaHistory:[],changeHistory:[],beforeMinutes:0,afterMinutes:0,people:[],status:'draft'});notify(+v.unit,t('פעילות אזרחית לדוגמה ממתינה לבחירה','Civilian demo event awaits selection'));save();d.close();draw()};
+ const invitations=new FormData(f).getAll('invite').map(Number).filter(id=>id!==userId&&person(id)&&person(id).r!=='employee').map(id=>({id,status:'pending'}));state.events.push({id:Date.now(),name:v.name.trim(),unit:+v.unit,from:v.from,to:v.to,count:+v.count,agenda:[],agendaHistory:[],changeHistory:[],beforeMinutes:0,afterMinutes:0,people:[],createdBy:userId,invitations,status:'draft'});invitations.forEach(i=>notify(i.id,t('הזמנה לפעילות: ','Event invitation: ')+v.name.trim()));notify(+v.unit,t('פעילות אזרחית לדוגמה ממתינה לבחירה','Civilian demo event awaits selection'));save();d.close();draw()};
 }
 function pickEvent(id){
  const e=state.events.find(x=>x.id===id);if(!e||me().r!=='manager'||me().u!==e.unit||e.status!=='draft')return;
@@ -348,7 +372,7 @@ function draw(){
  const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
  const pending=state.requests.filter(r=>canReviewRequest(r)||canApproveRequest(r)||(r.owner===userId&&active(r))).length;
  const unread=state.notifications.filter(n=>n.to===userId&&!n.read).length;
- $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.8.4 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+state.tasks.filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
+ $('planner').innerHTML='<header><button id="menuToggle" class="menu-toggle" aria-label="'+t('תפריט','Menu')+'" aria-expanded="'+drawer+'">☰</button><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><button id="themeToggle" aria-label="'+t('שינוי ערכת נושא','Switch theme')+'" title="'+t('שינוי ערכת נושא','Switch theme')+'">'+(document.documentElement.dataset.theme==='light'?'☾':'☀')+'</button><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell '+(drawer?'drawer-open':'')+'"><button id="drawerBackdrop" class="drawer-backdrop" aria-label="'+t('סגירת תפריט','Close menu')+'"></button><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p><small class="version">UI 0.8.5 · demo</small></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+state.tasks.filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({home:renderHome,calendar:renderCalendar,people:renderPeople,workload:renderWorkload,tasks:renderTasks,events:renderEvents,archive:renderCivilianArchive,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
  $('role').onchange=e=>switchTo(e.target.value);
  $('themeToggle').onclick=()=>{state.preferences[userId]=document.documentElement.dataset.theme==='light'?'dark':'light';save();draw()};
  $('menuToggle').onclick=()=>{drawer=!drawer;draw()};
@@ -365,6 +389,8 @@ function draw(){
  if($('toggleAgenda'))$('toggleAgenda').onclick=()=>{agenda=!agenda;draw()};
  if($('new'))$('new').onclick=openEditor;
  if($('newEvent'))$('newEvent').onclick=openEvent;
+ document.querySelectorAll('[data-rsvp]').forEach(b=>b.onclick=()=>answerInvitation(Number(b.dataset.rsvp),b.dataset.answer));
+ document.querySelectorAll('[data-cancel-event]').forEach(b=>b.onclick=()=>cancelEvent(Number(b.dataset.cancelEvent)));
  document.querySelectorAll('[data-edit-event]').forEach(b=>b.onclick=()=>editEventDetails(Number(b.dataset.editEvent)));
  document.querySelectorAll('[data-edit-buffer]').forEach(b=>b.onclick=()=>editEventBuffer(Number(b.dataset.editBuffer)));
  document.querySelectorAll('[data-archive-event]').forEach(b=>b.onclick=()=>archiveCivilianEvent(Number(b.dataset.archiveEvent)));
