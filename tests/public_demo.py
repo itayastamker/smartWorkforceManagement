@@ -133,7 +133,8 @@ def integrated(browser):
     dialog.locator('[name="before"]').fill("1")
     dialog.locator('[name="after"]').fill("2")
     dialog.locator("button.primary").click()
-    expect(page.locator(".event-buffer")).to_be_visible()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("section.panel .event-buffer")).to_be_visible()
     buffered = page.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).events[0]""")
     assert buffered["beforeMinutes"] == 60 and buffered["afterMinutes"] == 120
     assert buffered["from"] == "2090-04-05T09:00" and buffered["to"] == "2090-04-06T12:00"
@@ -183,7 +184,10 @@ def integrated(browser):
         if not updated.get("locked") and updated["from"] < target["to"] and target["from"] < updated["to"]:
             assert updated["assignee"] != target["assignee"]
     scenario.locator('[data-page="calendar"]').click()
-    expect(scenario.get_by_text("Community event fixture", exact=True)).to_be_visible()
+    expect(scenario.locator(".weekly-events").get_by_text("Community event fixture", exact=True)).to_be_visible()
+    expect(scenario.locator(".event.shared-event").get_by_text("Community event fixture", exact=True)).to_be_visible()
+    scenario.locator("#toggleAgenda").click()
+    expect(scenario.locator(".agenda-row.shared-event").get_by_text("Community event fixture", exact=True)).to_be_visible()
     scenario.close()
     # Independent civilian archival fixture: preserve the original snapshot.
     page.evaluate("""() => {
