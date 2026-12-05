@@ -198,7 +198,7 @@ function previewRequest(r,w=week){
  return {changed:a.filter((x,i)=>x.assignee!==b[i]?.assignee).length,before:a.filter(x=>x.assignee===null).length,after:b.filter(x=>x.assignee===null).length};
 }
 function requestImpact(r){
- if(!canReviewRequest(r)&&!canApproveRequest(r))return '';
+ if(!manager()||!canReadRequestDetails(r)||!['review','final'].includes(r.status))return '';
  const d=new Date(r.from.slice(0,10)+'T12:00'),w=plus(d,-d.getDay()),p=previewRequest(r,w);
  return '<details class="request-impact"><summary>'+t('השפעה צפויה · השבוע הראשון של הבקשה','Expected impact · first week of request')+'</summary><p>'+t('שיבוצים שישתנו','Assignments changed')+': <strong>'+p.changed+'</strong></p><p>'+t('ללא שיבוץ לפני ואחרי','Unassigned before and after')+': <strong dir="ltr">'+p.before+' → '+p.after+'</strong></p><p>'+t('זוהי סימולציה בלבד, אינה משנה את הבקשה או את הלוח.','This is a simulation only; no request or schedule is changed.')+'</p></details>';
 }
