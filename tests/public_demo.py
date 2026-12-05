@@ -128,6 +128,26 @@ def integrated(browser):
     dialog.locator('[value="103"]').check()
     dialog.locator("button.primary").click()
     expect(page.get_by_text("אושר", exact=True)).to_be_visible()
+    page.locator("[data-edit-buffer]").click()
+    dialog = page.locator("dialog[open]")
+    dialog.locator('[name="before"]').fill("1")
+    dialog.locator('[name="after"]').fill("2")
+    dialog.locator("button.primary").click()
+    expect(page.locator(".event-buffer")).to_be_visible()
+    buffered = page.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).events[0]""")
+    assert buffered["beforeMinutes"] == 60 and buffered["afterMinutes"] == 120
+    assert buffered["from"] == "2090-04-05T09:00" and buffered["to"] == "2090-04-06T12:00"
+    assert buffered["changeHistory"][-1]["action"] == "buffer"
+    page.locator("#role").select_option("0")
+    page.locator('[data-page="events"]').click()
+    page.locator("[data-edit-event]").click()
+    dialog = page.locator("dialog[open]")
+    dialog.locator('[name="to"]').fill("2090-04-06T13:00")
+    dialog.locator("button.primary").click()
+    revised = page.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).events[0]""")
+    assert revised["to"] == "2090-04-06T13:00"
+    assert revised["people"] == buffered["people"]
+    assert revised["changeHistory"][-1]["action"] == "details"
     page.locator("#role").select_option("102")
     page.locator('[data-page="events"]').click()
     expect(page.get_by_text("Welcome", exact=True)).to_be_visible()
@@ -181,6 +201,7 @@ def integrated(browser):
     fixture.locator("[data-archive-event]").click()
     expect(fixture.locator("[data-agenda-add]")).to_have_count(0)
     expect(fixture.locator("[data-agenda-edit]")).to_have_count(0)
+    expect(fixture.locator("[data-edit-event]")).to_have_count(0)
     page.locator('[data-page="archive"]').click()
     expect(page.get_by_text("Exhibition", exact=True)).to_be_visible()
     page.locator("[data-correction]").click()
