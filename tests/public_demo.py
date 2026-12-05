@@ -166,28 +166,67 @@ def integrated(browser):
     }""")
     scenario.reload()
     result = scenario.evaluate("""() => {
-      const k='company.integrated.demo.v3',s=JSON.parse(localStorage.getItem(k));
+      const s=JSON.parse(localStorage.getItem('company.integrated.demo.v3'));
       const plan=s.weekPlans['2026-12-06'].slots;
-      const target=plan.find(x=>!x.locked);
-      s.events.push({id:123456,unit:1,name:'Community event fixture',status:'confirmed',people:[target.assignee],count:1,from:target.from,to:target.to,agenda:[]});
-      localStorage.setItem(k,JSON.stringify(s));
-      return {plan,target};
+      return {plan,target:plan.find(x=>!x.locked)};
     }""")
-    scenario.reload()
+    target = result["target"]
+    scenario.locator('[data-page="events"]').click()
+    scenario.locator("#newEvent").click()
+    dialog = scenario.locator("dialog[open]")
+    dialog.locator('[name="name"]').fill("Community event fixture")
+    dialog.locator('[name="from"]').fill(target["from"])
+    dialog.locator('[name="to"]').fill(target["to"])
+    dialog.locator('[name="count"]').fill("1")
+    dialog.locator("button.primary").click()
+    draft = scenario.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).weekPlans['2026-12-06'].slots""")
+    assert draft == result["plan"], "Creating a draft must not change the plan"
+    scenario.locator("#role").select_option("2")
+    scenario.locator('[data-page="events"]').click()
+    expect(scenario.locator("[data-pick-event]")).to_have_count(0)
+    scenario.locator("#role").select_option("1")
+    scenario.locator('[data-page="events"]').click()
+    scenario.locator("[data-pick-event]").click()
+    dialog = scenario.locator("dialog[open]")
+    expect(dialog.locator("button.primary")).to_be_disabled()
+    dialog.locator('[value="%s"]' % target["assignee"]).check()
+    dialog.locator("button.primary").click()
+    expect(scenario.locator("dialog[open]")).to_have_count(0)
     after = scenario.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).weekPlans['2026-12-06'].slots""")
     assert len(after) == len(result["plan"])
+    assert after != draft
     for before, updated in zip(result["plan"], after):
         if before.get("locked"):
             assert before == updated
         assert updated["assignee"] is not None
-        target = result["target"]
         if not updated.get("locked") and updated["from"] < target["to"] and target["from"] < updated["to"]:
             assert updated["assignee"] != target["assignee"]
     scenario.locator('[data-page="calendar"]').click()
-    expect(scenario.locator(".weekly-events").get_by_text("Community event fixture", exact=True)).to_be_visible()
     expect(scenario.locator(".event.shared-event").get_by_text("Community event fixture", exact=True)).to_be_visible()
-    scenario.locator("#toggleAgenda").click()
-    expect(scenario.locator(".agenda-row.shared-event").get_by_text("Community event fixture", exact=True)).to_be_visible()
+    scenario.locator("#role").select_option(str(target["assignee"]))
+    expect(scenario.locator(".event.shared-event").get_by_text("Community event fixture", exact=True)).to_be_visible()
+    scenario.reload()
+    persisted = scenario.evaluate("""() => JSON.parse(localStorage.getItem('company.integrated.demo.v3')).weekPlans['2026-12-06'].slots""")
+    assert persisted == after, "Reload must preserve the updated plan"
+    # An independent event requiring everyone overlaps a confirmed event.
+    scenario.locator("#role").select_option("0")
+    scenario.locator('[data-page="events"]').click()
+    scenario.locator("#newEvent").click()
+    dialog = scenario.locator("dialog[open]")
+    dialog.locator('[name="name"]').fill("Unavailable workshop fixture")
+    dialog.locator('[name="from"]').fill(target["from"])
+    dialog.locator('[name="to"]').fill(target["to"])
+    dialog.locator('[name="count"]').fill("12")
+    dialog.locator("button.primary").click()
+    shortage = scenario.locator("section.panel").filter(has=scenario.get_by_role("heading",name="Unavailable workshop fixture"))
+    expect(shortage.locator(".event-warning")).to_be_visible()
+    scenario.locator("#role").select_option("1")
+    scenario.locator('[data-page="events"]').click()
+    shortage.locator("[data-pick-event]").click()
+    dialog = scenario.locator("dialog[open]")
+    expect(dialog.locator(".event-warning")).to_be_visible()
+    expect(dialog.locator('[value="%s"]' % target["assignee"])).to_be_disabled()
+    expect(dialog.locator("button.primary")).to_be_disabled()
     scenario.close()
     # Independent civilian archival fixture: preserve the original snapshot.
     page.evaluate("""() => {
