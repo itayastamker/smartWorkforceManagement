@@ -12,87 +12,115 @@ const plus = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.
 const key = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-')
 const now = new Date()
 const current = plus(now,-now.getDay())
-let week = current
-let role = 0, filter = 0
-const storageKey = 'company.admin.week.v1'
-let tasks = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
-if (!tasks) {
-  tasks = [1,2].map(n => ({unit:n, week:key(current), days:[0,1,2,3,4,5,6], sample:n, all:n===1, start:'08:00',end:'22:00'}))
-  sessionStorage.setItem(storageKey, JSON.stringify(tasks))
+
+let week=current, userId=0, filter=0, page='calendar', personal=false;
+const storageKey='company.integrated.demo.v3';
+const seedPeople=[{id:0,u:0,r:'chief',name:'מפקד הפלוגה',en:'Company commander'},... [1,2].flatMap(u=>[{id:u,u,r:'manager',name:'מפקד מחלקה '+(u===1?'א׳':'ב׳'),en:'Platoon commander '+u},...Array.from({length:12},(_,i)=>({id:u*100+i+1,u,r:'employee',name:'חייל '+String(i+1).padStart(2,'0')+' · '+(u===1?'א׳':'ב׳'),en:'Soldier '+String(i+1).padStart(2,'0')+' · '+u}))])];
+let state;
+try{state=JSON.parse(localStorage.getItem(storageKey))}catch{}
+if(!state||!Array.isArray(state.people))state={people:seedPeople,tasks:[{id:1,unit:1,sample:1,days:[0,1,2,3,4,5,6],all:true,start:'00:00',end:'24:00'},{id:2,unit:2,sample:2,days:[0,1,2,3,4,5,6],all:false,start:'08:00',end:'22:00'}],requests:[],notifications:[]};
+const save=()=>{try{localStorage.setItem(storageKey,JSON.stringify(state))}catch{}};
+const me=()=>state.people.find(p=>p.id===userId)||state.people[0];
+const manager=()=>me().r!=='employee';
+const name=p=>p?(en?p.en:p.name):'—';
+const person=id=>state.people.find(p=>p.id===Number(id));
+const who=id=>name(person(id));
+const title=task=>task.sample===1?t('מגדל שמירה (דמו)','Watch tower (demo)'):task.sample===2?t('צומת (דמו)','Junction (demo)'):task.name;
+const dayName=i=>plus(week,i).toLocaleDateString(locale,{weekday:'short'});
+const clock=s=>Number(s.slice(0,2))*60+Number(s.slice(3));
+const color=task=>task.unit===1?'a':'b';
+const status=s=>({review:t('ממתינה למ״מ','Pending manager'),final:t('ממתינה למ״פ','Pending final approval'),approved:t('מאושרת','Approved'),rejected:t('נדחתה','Rejected'),cancelled:t('בוטלה','Cancelled'),superseded:t('הוחלפה','Superseded')})[s]||s;
+const active=r=>['review','final','approved'].includes(r.status);
+const overlaps=(a,b)=>a.from<b.to&&b.from<a.to;
+const canSee=r=>me().r==='chief'||r.owner===userId||(me().r==='manager'&&person(r.owner)?.u===me().u);
+const notify=(to,message)=>state.notifications.unshift({to,message,at:new Date().toISOString(),read:false});
+const note=(r,text)=>r.history.push({by:userId,text,at:new Date().toISOString()});
+const visiblePeople=()=>state.people.filter(p=>p.r==='employee'&&(me().r==='chief'||me().r==='manager'||p.u===me().u)&&(filter===0||p.u===filter));
+const taskVisible=task=>(me().r==='employee'?task.unit===me().u:!filter||task.unit===filter);
+const dateTime=v=>new Date(v).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'});
+function header(titleText,sub,actions=''){return '<div class="top"><div><h1>'+titleText+'</h1><p>'+sub+'</p></div><div class="controls">'+actions+'</div></div>'}
+function renderCalendar(){
+ const days=Array.from({length:7},(_,i)=>i);
+ const range=new Intl.DateTimeFormat(locale,{day:'numeric',month:'long',year:'numeric'}).formatRange(week,plus(week,6));
+ const visible=(task,d)=>taskVisible(task)&&(!task.week||task.week===key(week))&&task.days.includes(d);
+ const dayEvents=d=>personal?[]:state.tasks.filter(task=>visible(task,d));
+ const absences=d=>state.requests.filter(r=>r.status==='approved'&&(personal?r.owner===userId:me().r==='chief'||person(r.owner)?.u===me().u||(me().r==='manager'&&(!filter||person(r.owner)?.u===filter)))&&(!filter||personal||person(r.owner)?.u===filter)&&r.from<key(plus(week,d+1))+'T00:00'&&r.to>key(plus(week,d))+'T00:00');
+ return header(t('לוח שבועי','Weekly calendar'),range,'<button id="prev">'+t('הקודם','Previous')+'</button><button id="today">'+t('השבוע','This week')+'</button><button id="next">'+t('הבא','Next')+'</button>')+
+ '<div class="filters"><button data-view="personal" aria-pressed="'+personal+'">'+t('הלוז שלי','My schedule')+'</button><button data-view="team" aria-pressed="'+!personal+'">'+t('לוז כללי','Team schedule')+'</button>'+(!personal&&manager()?[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join(''):'')+'</div>'+
+ (personal?'<p class="muted">'+t('טרם הוקצו משמרות אישיות בדמו. היעדרויות מאושרות יופיעו כאן.','No personal shifts are assigned in this demo. Approved absences appear here.')+'</p>':'')+
+ '<div class="scroll"><div class="grid"><div class="head"></div>'+days.map(i=>'<div class="head '+(key(plus(week,i))===key(now)?'today':'')+'"><span>'+dayName(i)+'</span><b>'+plus(week,i).getDate()+'</b></div>').join('')+
+ '<div class="all"><small>'+t('כל היום','All day')+'</small></div>'+days.map(d=>'<div class="all">'+dayEvents(d).filter(task=>task.all).map(task=>'<span class="chip '+color(task)+'">'+escape(title(task))+' · '+unit(task.unit)+'</span>').join('')+absences(d).map(r=>'<span class="chip absence">'+escape(who(r.owner))+' · '+t('לא זמין','Unavailable')+'</span>').join('')+'</div>').join('')+
+ '<div class="axis">'+Array.from({length:24},(_,h)=>'<span dir="ltr" style="top:'+h*32+'px">'+String(h).padStart(2,'0')+':00</span>').join('')+'</div>'+days.map(d=>{const events=dayEvents(d).filter(task=>!task.all);return '<div class="col">'+events.map((task,i)=>'<div class="event '+color(task)+'" style="top:'+clock(task.start)/1440*100+'%;height:'+(clock(task.end)-clock(task.start))/1440*100+'%;inset-inline-start:calc('+i/events.length*100+'% + 2px);width:calc('+100/events.length+'% - 4px)"><b>'+escape(title(task))+'</b><bdi dir="ltr">'+task.start+'–'+task.end+'</bdi>'+unit(task.unit)+'</div>').join('')+'</div>'}).join('')+'</div></div>';
 }
-const title = task => task.sample === 1 ? t('מענה מנהלתי','Admin desk') : task.sample === 2 ? t('קבלת קהל','Visitor reception') : task.name
-const dayName = (n, format='short') => plus(week,n).toLocaleDateString(locale,{weekday:format})
-const time = str => Number(str.slice(0,2))*60 + Number(str.slice(3))
-const color = task => task.unit === 1 ? 'a' : 'b'
-const matches = (task,day) => task.week===key(week) && task.days.includes(day) && (!(role||filter) || task.unit===(role||filter))
-function dayColumn(day) {
-  const events = tasks.filter(task=>matches(task,day) && !task.all).sort((a,b)=>time(a.start)-time(b.start))
-  const groups = []
-  for(const task of events) {
-    let group = groups.at(-1)
-    if (!group || time(task.start)>=group.end) { group={end:0, lanes:[], items:[]}; groups.push(group) }
-    let lane=group.lanes.findIndex(end=>end<=time(task.start))
-    if(lane<0) lane=group.lanes.length
-    group.lanes[lane]=time(task.end)
-    group.end=Math.max(group.end,time(task.end))
-    group.items.push({task,lane})
-  }
-  return '<div class="col">'+groups.flatMap(group=>group.items.map(({task,lane})=>{
-    const width=100/group.lanes.length
-    return `<div class="event ${color(task)}" style="top:${time(task.start)/1440*100}%;height:${(time(task.end)-time(task.start))/1440*100}%;inset-inline-start:calc(${lane*width}% + 2px);width:calc(${width}% - 4px)"><b>${escape(title(task))}</b><bdi dir="ltr">${task.start}–${task.end}</bdi><br>${unit(task.unit)}</div>`
-  })).join('')+'</div>'
+function renderPeople(){
+ if(!manager())return '';
+ return header(t('כוח אדם','Personnel'),t('כל העובדים בדמו הם פיקטיביים','All demo identities are fictional'))+'<div class="filters">'+[0,1,2].map(n=>'<button data-unit="'+n+'" aria-pressed="'+(filter===n)+'">'+(n?unit(n):t('כל הפלוגה','All platoons'))+'</button>').join('')+'</div>'+
+ [1,2].filter(u=>!filter||filter===u).map(u=>'<section class="panel"><h2>'+unit(u)+' <small>12 '+t('חיילים','soldiers')+'</small></h2><p>'+escape(who(u))+'</p><div class="people">'+visiblePeople().filter(p=>p.u===u).map(p=>'<div class="person"><div class="avatar">'+String(p.id%100).padStart(2,'0')+'</div><div><b>'+escape(name(p))+'</b><small>'+t('מזהה דמו','Demo ID')+' '+p.id+'</small></div><button data-person="'+p.id+'">'+t('כניסה לדמו','Demo login')+'</button></div>').join('')+'</div></section>').join('');
 }
-function draw() {
-  const days=Array.from({length:7},(_,i)=>i)
-  const last=plus(week,6)
-  const range=new Intl.DateTimeFormat(locale,{day:'numeric',month:'long',year:'numeric'}).formatRange(week,last)
-  const previousScroll=document.querySelector('.scroll')
-  const y=previousScroll?.scrollTop ?? 225, x=previousScroll?.scrollLeft ?? 0
-  $('planner').innerHTML=`<header><strong>${document.title}</strong><div class="controls"><label for="role">${t('תצוגת הדגמה','Demo role')}</label><select id="role">${[0,1,2].map(n=>`<option value="${n}" ${role===n?'selected':''}>${roleName(n)}</option>`).join('')}</select><a href="?lang=${en?'he':'en'}">${t('English','עברית')}</a></div></header>
-  <main><div class="top"><div><h1>${t('לוח שבועי','Weekly calendar')}</h1><p>${range}</p></div><div class="controls"><button id="prev" aria-label="${t('השבוע הקודם','Previous week')}">${en?'‹':'›'}</button><button id="today">${t('השבוע','This week')}</button><button id="next" aria-label="${t('השבוע הבא','Next week')}">${en?'›':'‹'}</button>${role?`<button class="primary" id="new">+ ${t('משימה שבועית','Weekly task')}</button>`:''}</div></div>
-  <nav class="filters">${role?unit(role):[0,1,2].map(n=>`<button data-unit="${n}" aria-pressed="${n===filter}">${n?`<i class="dot ${n===1?'a':'b'}"></i>${unit(n)}`:t('כל הפלוגה','All platoons')}</button>`).join('')}</nav>
-  <div class="scroll" tabindex="0" aria-label="${t('לוח שבועי לפי ימים ושעות','Calendar by day and hour')}"><div class="grid"><div class="head"></div>${days.map(i=>`<div class="head ${key(plus(week,i))===key(now)?'today':''}"><span>${dayName(i)}</span><b>${plus(week,i).getDate()}</b></div>`).join('')}
-  <div class="all"><small>${t('כל היום','All day')}</small></div>${days.map(i=>'<div class="all">'+tasks.filter(task=>matches(task,i)&&task.all).map(task=>`<span class="chip ${color(task)}">${escape(title(task))} · ${unit(task.unit)}</span>`).join('')+'</div>').join('')}
-  <div class="axis">${Array.from({length:24},(_,h)=>`<span dir="ltr" style="top:${h*32}px">${String(h).padStart(2,'0')}:00</span>`).join('')}</div>${days.map(dayColumn).join('')}</div></div>
-  <div class="bottom"><span>${t('דמו · השינויים נשמרים בלשונית הזו','Demo · Changes are saved in this tab')}</span><a href="./requests.html?lang=${en?'en':'he'}">${t('דמו קודם · בקשות היעדרות','Earlier demo · Time-off requests')}</a></div></main>`
-  const scroll=document.querySelector('.scroll')
-  scroll.scrollTop=y; scroll.scrollLeft=x
-  $('role').onchange=e=>{role=Number(e.target.value);filter=0;draw()}
-  document.querySelectorAll('[data-unit]').forEach(button=>button.onclick=()=>{filter=Number(button.dataset.unit);draw()})
-  $('prev').onclick=()=>{week=plus(week,-7);draw()}
-  $('next').onclick=()=>{week=plus(week,7);draw()}
-  $('today').onclick=()=>{week=current;draw()}
-  if(role) $('new').onclick=openEditor
+function renderTasks(){
+ if(!manager())return '';
+ return header(t('משימות שבועיות','Weekly tasks'),t('תבניות משימה פיקטיביות בלבד','Fictional task templates only'),'<button class="primary" id="new">+ '+t('משימה','Task')+'</button>')+
+ state.tasks.filter(task=>taskVisible(task)).map(task=>'<section class="panel task"><div><h2>'+escape(title(task))+'</h2><p>'+unit(task.unit)+' · <bdi dir="ltr">'+(task.all?'24/7':task.start+'–'+task.end)+'</bdi> · '+task.days.length+' '+t('ימים','days')+'</p></div>'+((me().r==='chief'||me().u===task.unit)?'<button data-delete-task="'+task.id+'">'+t('הסרה','Remove')+'</button>':'')+'</section>').join('');
 }
-function openEditor() {
-  $('taskForm').reset()
-  $('editor').querySelector('h2').textContent=t('משימה שבועית','Weekly task')+' · '+unit(role)
-  $('nameLabel').htmlFor='taskName'
-  $('nameLabel').textContent=t('שם המשימה המנהלתית','Administrative task name')
-  $('editor').querySelector('legend').textContent=t('ימים בשבוע הנבחר','Days in the selected week')
-  $('days').innerHTML=Array.from({length:7},(_,i)=>`<label><input type="checkbox" value="${i}" checked>${dayName(i)}</label>`).join('')
-  $('fullLabel').textContent=t('כל היממה','All day')
-  $('hours').hidden=false
-  $('fullDay').onchange=()=>{$('hours').hidden=$('fullDay').checked}
-  $('fromLabel').textContent=t('התחלה','Start')
-  $('untilLabel').textContent=t('סיום','End')
-  $('error').textContent=''
-  $('cancel').textContent=t('ביטול','Cancel')
-  $('save').textContent=t('הוספה ללוח','Add to calendar')
-  $('editor').showModal()
+function renderRequests(){
+ const rows=state.requests.filter(canSee).slice().reverse();
+ return header(t('בקשות ואישורים','Requests and approvals'),t('מעקב אחר כל שלב בהחלטה','Track every decision step'),'<button class="primary" id="request">+ '+t('בקשה חדשה','New request')+'</button>')+
+ (rows.length?rows.map(r=>{const owner=r.owner===userId, reviewer=me().r==='manager'&&person(r.owner)?.u===me().u&&!owner&&r.status==='review', final=me().r==='chief'&&!owner&&r.status==='final';return '<section class="panel request"><div class="task"><div><h2>'+escape(who(r.owner))+'</h2><p><bdi>'+escape(dateTime(r.from))+' – '+escape(dateTime(r.to))+'</bdi></p></div><span class="status '+r.status+'">'+status(r.status)+'</span></div><p>'+escape(r.reason)+'</p>'+(r.recommendation?'<p>'+t('המלצת מ״מ: ','Manager recommendation: ')+escape(r.recommendation==='essential'?t('מחייבת','Essential'):t('גמישה','Flexible'))+'</p>':'')+
+ '<details><summary>'+t('היסטוריית החלטות','Decision history')+'</summary>'+r.history.map(h=>'<p class="muted">'+escape(who(h.by))+' · '+escape(h.text)+' · '+escape(dateTime(h.at))+'</p>').join('')+'</details><div class="controls">'+(reviewer?'<button data-action="essential" data-r="'+r.id+'">'+t('העבר · מחייבת','Forward · essential')+'</button><button data-action="flexible" data-r="'+r.id+'">'+t('העבר · גמישה','Forward · flexible')+'</button>':'')+(final?'<button class="primary" data-action="approved" data-r="'+r.id+'">'+t('אישור סופי','Final approval')+'</button>':'')+((reviewer||final)?'<button data-action="rejected" data-r="'+r.id+'">'+t('דחייה','Reject')+'</button>':'')+(owner&&active(r)?'<button data-action="cancelled" data-r="'+r.id+'">'+t('ביטול בקשה','Cancel request')+'</button>':'')+(owner&&r.status==='approved'?'<button data-action="change" data-r="'+r.id+'">'+t('בקשת שינוי','Request change')+'</button>':'')+'</div></section>'}).join(''):'<section class="panel empty">'+t('אין בקשות עדיין. אפשר להגיש בקשה באמצעות הכפתור למעלה.','No requests yet. Submit a request using the button above.')+'</section>');
 }
-$('cancel').onclick=()=>$('editor').close()
-$('taskForm').onsubmit=e=>{
-  e.preventDefault()
-  const days=Array.from(document.querySelectorAll('#days input:checked'),box=>Number(box.value))
-  const name=$('taskName').value.trim(), all=$('fullDay').checked, start=$('start').value, end=$('end').value
-  if(!role || !name || !days.length || (!all && start>=end)) {
-    $('error').textContent=t('יש למלא שם, לבחור ימים ולהזין טווח שעות תקין.','Enter a name, select days and check the time range.')
-    return
-  }
-  tasks.push({unit:role,week:key(week),days,name,all,start,end})
-  sessionStorage.setItem(storageKey,JSON.stringify(tasks))
-  $('editor').close()
-  draw()
+function renderInbox(){const items=state.notifications.filter(n=>n.to===userId);return header(t('התראות','Notifications'),t('עדכונים על הבקשות שלך','Updates about your requests'),'<button id="read">'+t('סמן הכל כנקרא','Mark all read')+'</button>')+(items.length?items.map(n=>'<section class="panel '+(!n.read?'unread':'')+'">'+escape(n.message)+'<small class="muted">'+escape(dateTime(n.at))+'</small></section>').join(''):'<section class="panel empty">'+t('אין התראות','No notifications')+'</section>')}
+const tabs=()=>[['calendar',t('לוח שבועי','Calendar'),'▦'],...(manager()?[['people',t('כוח אדם','Personnel'),'♙'],['tasks',t('משימות','Tasks'),'☷']]:[]),['requests',t('בקשות ואישורים','Requests'),'✓'],['inbox',t('התראות','Notifications'),'◉']];
+function switchTo(id){userId=Number(id);filter=me().r==='manager'?me().u:0;page='calendar';personal=me().r==='employee';draw()}
+function draw(){
+ const old=document.querySelector('.scroll'), y=old?.scrollTop??0,x=old?.scrollLeft??0;
+ const pending=state.requests.filter(r=>canSee(r)&&((me().r==='chief'&&r.status==='final')||(me().r==='manager'&&r.status==='review')||(me().r==='employee'&&active(r)))).length;
+ const unread=state.notifications.filter(n=>n.to===userId&&!n.read).length;
+ $('planner').innerHTML='<header><strong>'+t('מערכת ניהול כוח אדם','Smart Workforce')+'</strong><div class="controls"><label for="role">'+t('התחברות להדגמה','Demo sign-in')+'</label><select id="role">'+state.people.map(p=>'<option value="'+p.id+'" '+(p.id===userId?'selected':'')+'>'+escape(name(p))+'</option>').join('')+'</select><a href="?lang='+(en?'he':'en')+'">'+t('English','עברית')+'</a></div></header><div class="shell"><aside><div class="profile"><b>'+escape(who(userId))+'</b><small>'+t('חשבון פיקטיבי','Fictional account')+'</small></div><nav>'+tabs().map(([id,label,icon])=>'<button data-page="'+id+'" aria-current="'+(page===id)+'"><span>'+icon+'</span>'+label+(id==='requests'&&pending?' <em>'+pending+'</em>':id==='inbox'&&unread?' <em>'+unread+'</em>':'')+'</button>').join('')+'</nav><p class="muted">'+t('דמו מקומי · לא לשימוש מבצעי · אין להזין מידע אמיתי','Local demo · not for operational use · no real data')+'</p></aside><main><div class="metrics"><div><small>'+t('אנשים בארגון','People in organization')+'</small><b>'+(manager()?(me().r==='chief'?24:12):12)+'</b></div><div><small>'+t('משימות בתצוגה','Visible tasks')+'</small><b>'+state.tasks.filter(taskVisible).length+'</b></div><div><small>'+t('בקשות פעילות','Active requests')+'</small><b>'+pending+'</b></div></div>'+({calendar:renderCalendar,people:renderPeople,tasks:renderTasks,requests:renderRequests,inbox:renderInbox}[page]||renderCalendar)()+'</main></div>';
+ $('role').onchange=e=>switchTo(e.target.value);
+ document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;draw()});
+ document.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{filter=Number(b.dataset.unit);draw()});
+ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{personal=b.dataset.view==='personal';draw()});
+ document.querySelectorAll('[data-person]').forEach(b=>b.onclick=()=>switchTo(b.dataset.person));
+ if($('prev')){$('prev').onclick=()=>{week=plus(week,-7);draw()};$('next').onclick=()=>{week=plus(week,7);draw()};$('today').onclick=()=>{week=current;draw()}}
+ if($('new'))$('new').onclick=openEditor;
+ if($('request'))$('request').onclick=()=>openRequest();
+ if($('read'))$('read').onclick=()=>{state.notifications.filter(n=>n.to===userId).forEach(n=>n.read=true);save();draw()};
+ document.querySelectorAll('[data-delete-task]').forEach(b=>b.onclick=()=>{const task=state.tasks.find(x=>x.id===Number(b.dataset.deleteTask));if(task&&manager()&&(me().r==='chief'||me().u===task.unit)&&confirm(t('להסיר משימה?','Remove task?'))){state.tasks=state.tasks.filter(x=>x!==task);save();draw()}});
+ document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>act(Number(b.dataset.r),b.dataset.action));
+ const sc=document.querySelector('.scroll');if(sc){sc.scrollTop=y;sc.scrollLeft=x}
 }
-draw()
+function openRequest(original){
+ const dialog=document.createElement('dialog');
+ dialog.innerHTML='<form><h2>'+t('בקשת היעדרות','Time-off request')+'</h2><label>'+t('יציאה','Departure')+'<input name="from" type="datetime-local" required></label><label>'+t('חזרה','Return')+'<input name="to" type="datetime-local" required></label><label>'+t('סיבה פיקטיבית בלבד','Fictional reason only')+'<textarea name="reason" required maxlength="300" rows="3"></textarea></label><p class="formError" role="alert"></p><footer><button type="button">'+t('סגור','Close')+'</button><button class="primary">'+t('שלח בקשה','Submit request')+'</button></footer></form>';
+ document.body.append(dialog);const form=dialog.querySelector('form');
+ if(original){form.elements.from.value=original.from;form.elements.to.value=original.to;form.elements.reason.value=original.reason}
+ dialog.querySelector('button[type=button]').onclick=()=>dialog.close();
+ dialog.onclose=()=>dialog.remove();
+ form.onsubmit=e=>{e.preventDefault();const from=form.elements.from.value,to=form.elements.to.value,reason=form.elements.reason.value.trim(),err=dialog.querySelector('.formError');if(!reason||from>=to){err.textContent=t('יש להזין טווח תקין וסיבה','Enter a valid range and reason');return}
+ if(state.requests.some(r=>r.owner===userId&&active(r)&&r.id!==original?.id&&overlaps(r,{from,to}))){err.textContent=t('קיימת בקשה חופפת','An active request overlaps');return}
+ if(me().r==='chief'){err.textContent=t('מסלול אישור למפקד העליון טרם הוגדר','Root-manager approval route is not configured');return}
+ const r={id:Date.now(),owner:userId,from,to,reason,status:me().r==='employee'?'review':'final',replaces:original?.id||null,history:[]};note(r,t('הוגשה בקשה','Request submitted'));state.requests.push(r);notify(me().r==='employee'?me().u:0,t('בקשה חדשה מאת ','New request from ')+who(userId));save();dialog.close();page='requests';draw()};
+ dialog.showModal();
+}
+function act(id,action){
+ const r=state.requests.find(x=>x.id===id);if(!r||!canSee(r))return;
+ const owner=r.owner===userId,reviewer=me().r==='manager'&&person(r.owner)?.u===me().u&&!owner&&r.status==='review',final=me().r==='chief'&&!owner&&r.status==='final';
+ if(action==='change'&&owner&&r.status==='approved'){openRequest(r);return}
+ if(['essential','flexible'].includes(action)&&reviewer){const why=prompt(t('נימוק ההמלצה','Recommendation rationale'));if(!why?.trim())return;r.recommendation=action;r.status='final';note(r,status('final')+' · '+why);notify(0,t('בקשה ממתינה לאישור סופי','Request awaiting final approval'))}
+ else if(action==='approved'&&final){const old=state.requests.find(x=>x.id===r.replaces);if(state.requests.some(x=>x.owner===r.owner&&x.id!==r.id&&x.id!==old?.id&&x.status==='approved'&&overlaps(r,x))){alert(t('קיימת היעדרות מאושרת חופפת','Approved absence overlaps'));return}r.status='approved';note(r,status('approved'));if(old?.status==='approved'){old.status='superseded';note(old,status('superseded'))}}
+ else if(action==='rejected'&&(reviewer||final)){const why=prompt(t('נימוק דחייה','Rejection reason'));if(!why?.trim())return;r.status='rejected';note(r,status('rejected')+' · '+why)}
+ else if(action==='cancelled'&&owner&&active(r)){if(!confirm(t('לבטל את הבקשה?','Cancel the request?')))return;r.status='cancelled';note(r,status('cancelled'));notify(person(r.owner)?.u,t('בקשה בוטלה','Request cancelled'));notify(0,t('בקשה בוטלה','Request cancelled'))}
+ else return;
+ notify(r.owner,status(r.status));save();draw();
+}
+function openEditor(){
+ $('taskForm').reset();$('editor').querySelector('h2').textContent=t('משימה שבועית','Weekly task');
+ $('nameLabel').htmlFor='taskName';$('nameLabel').textContent=t('שם משימת דמו','Demo task name');
+ const old=$('taskUnit');if(old)old.parentElement.remove();
+ const label=document.createElement('label');label.textContent=t('מחלקה','Platoon');label.innerHTML+='<select id="taskUnit">'+[1,2].filter(u=>me().r==='chief'||me().u===u).map(u=>'<option value="'+u+'">'+unit(u)+'</option>').join('')+'</select>';$('taskName').after(label);
+ $('editor').querySelector('legend').textContent=t('ימים','Days');$('days').innerHTML=Array.from({length:7},(_,i)=>'<label><input type="checkbox" value="'+i+'" checked>'+dayName(i)+'</label>').join('');
+ $('fullLabel').textContent=t('כל היממה','All day');$('hours').hidden=false;$('fullDay').onchange=()=>$('hours').hidden=$('fullDay').checked;$('fromLabel').textContent=t('התחלה','Start');$('untilLabel').textContent=t('סיום','End');$('error').textContent='';$('cancel').textContent=t('ביטול','Cancel');$('save').textContent=t('הוספה','Add');$('editor').showModal();
+}
+$('cancel').onclick=()=>$('editor').close();
+$('taskForm').onsubmit=e=>{e.preventDefault();const days=Array.from(document.querySelectorAll('#days input:checked'),x=>Number(x.value)),n=$('taskName').value.trim(),all=$('fullDay').checked,start=$('start').value,end=$('end').value,u=Number($('taskUnit').value);if(!manager()||(me().r!=='chief'&&me().u!==u)||!n||!days.length||(!all&&start>=end)){$('error').textContent=t('יש למלא פרטים תקינים','Enter valid details');return}state.tasks.push({id:Date.now(),unit:u,days,name:n,all,start,end,week:key(week)});save();$('editor').close();draw()};
+save();draw();
