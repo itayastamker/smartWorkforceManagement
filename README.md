@@ -2,7 +2,7 @@
 
 A web-based workforce management system for civilian organizations with dynamic organizational hierarchies.
 
-**Project status:** Public browser prototype UI 0.9.2 passed the automated test job; its Pages deployment failed. UI 0.9.1 is the last verified published version. The earlier local Node/SQLite prototype is separate. The full V1 specification remains in progress.
+**Project status:** Public browser prototype UI 0.9.2 passed automated tests and the Pages deployment in CI run 75; the public UI version was not independently checked. A newer local Work session was reported by the user, but its source has not been recovered; see the checkpoint before continuing. The earlier local Node/SQLite prototype is separate. The full V1 specification remains in progress.
 
 - [Current project checkpoint and requirement status](docs/PROJECT_CHECKPOINT.md)
 - [Public demo](https://itayastamker.github.io/smartWorkforceManagement/)
