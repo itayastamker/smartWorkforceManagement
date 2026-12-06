@@ -4,6 +4,8 @@ A web-based workforce management system for civilian organizations with dynamic 
 
 **Project status:** Public browser prototype UI 0.9.2 passed the automated test job; its Pages deployment failed. UI 0.9.1 is the last verified published version. The earlier local Node/SQLite prototype is separate. The full V1 specification remains in progress.
 
+**גרסת ניסיון `v1.0.0-pilot.1`** כוללת את סביבת העבודה המקומית המחוברת בעברית. אפשר לבדוק הרשמה, ניהול צוותים, העברת עובדים, לוח משימות ואישורי היעדרות בעזרת נתונים סינתטיים. שילוב השיבוץ האוטומטי עם אישור ההיעדרות בממשק המחובר עדיין בפיתוח. פרטי ההפעלה מופיעים בהמשך.
+
 - [Current project checkpoint and requirement status](docs/PROJECT_CHECKPOINT.md)
 - [Public demo](https://itayastamker.github.io/smartWorkforceManagement/)
 
