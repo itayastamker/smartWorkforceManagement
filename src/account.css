@@ -11,6 +11,10 @@
 .workspace-sidebar [aria-current="page"] { background: #1b302c; color: #a1f4c4; font-weight: 700; }
 .workspace-sidebar nav em { margin-inline-start: auto; font-style: normal; }
 .workspace-account { text-decoration:none; }
+.workspace-account-switch { position:relative; z-index:2; }
+.workspace-account-switch > summary { cursor:pointer; }
+.workspace-account-switch > .panel { position:absolute; inset-inline-end:0; margin-block-start:8px; width:min(18rem,85vw); }
+.workspace-account-switch form { display:grid; gap:8px; margin-block-end:8px; }
 .workspace-shortcuts a { display:grid; gap:6px; color:inherit; text-decoration:none; }
 .workspace-shortcuts a:hover { border-color:var(--accent); }
 .workspace-main { width: 100%; min-width: 0; max-width: 1550px; margin: 0; padding: 20px clamp(12px, 3vw, 36px); }
@@ -21,6 +25,58 @@
 .org-person-actions > summary:hover { background:#253246; }
 .org-person-options { display:grid; gap:10px; padding:12px; border:1px solid var(--line); border-radius:10px; margin-block-start:6px; }
 .org-person-options form { margin-block-start:10px; }
+.org-person-options .org-action { display:block; box-sizing:border-box; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:#182433; color:var(--ink); text-decoration:none; cursor:pointer; }
+.org-person-options .org-action:hover { border-color:var(--accent); background:#253246; }
+.org-person-options .org-action:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.workspace-staffing-gap { color:#fb7185; }
+.account-workload-stats { grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); }
+.workload-graphic { width:45%; min-width:100px; }
+.workload-graphic .workload-track { height:14px; }
+.workload-legend { display:flex; gap:16px; margin-block:10px; color:var(--muted); }
+.workload-legend span::before { content:""; display:inline-block; width:10px; height:10px; margin-inline-end:6px; border-radius:3px; background:#4ca9a4; }
+.workload-legend span:last-child::before { background:#a78bfa; }
+.task-edit-link { display:inline-block; padding:8px 12px; margin-block:4px; border:1px solid var(--line); border-radius:8px; text-decoration:none; }
+.task-list-toolbar { display:flex; justify-content:flex-end; margin-block-end:12px; }
+.task-list-toolbar a { background:#34ce85; color:#0e241b; font-weight:700; }
+.task-list { display:grid; gap:14px; }
+.task-list .task-card { margin:0; }
+.task-card h2 { margin-block:0 8px; font-size:1.15rem; }
+.task-card form { margin-block-start:8px; }
+#task-editor { margin-block-start:16px; scroll-margin-block-start:88px; }
+#task-editor:modal { margin:auto; width:min(960px,calc(100% - 24px)); max-height:calc(100dvh - 24px); overflow:auto; color:var(--ink); }
+#task-editor::backdrop { background:rgba(0,0,0,.72); }
+.workspace-account-name,.workspace-profile-card { display:flex; align-items:center; gap:10px; }
+.workspace-account-switch summary .workspace-account-name { display:inline-flex; vertical-align:middle; }
+.workspace-account-name .avatar { width:30px; height:30px; flex:0 0 30px; }
+.workspace-profile-card .avatar { flex-shrink:0; }
+.task-editor-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-block-end:14px; }
+.task-editor-heading h2 { margin:0; }
+.task-editor-close { display:grid; place-items:center; width:44px; height:44px; border:1px solid var(--line); border-radius:8px; color:var(--ink); text-decoration:none; font-size:1.5rem; }
+.task-editor-close:hover { background:#253246; }
+.task-attendance-option { display:flex; align-items:center; gap:8px; margin-block-end:10px; }
+.task-attendance-option input[type="checkbox"] { width:auto; }
+.task-attendance:not(:has(input[name="allPresent"]:checked)) .task-attendance-note,
+.task-attendance:has(input[name="allPresent"]:checked) .task-attendance-standard { display:none; }
+#shift-editor fieldset { display:grid; gap:8px; border:1px solid var(--line); border-radius:8px; padding:12px; }
+#shift-editor fieldset label { display:flex; align-items:center; gap:8px; }
+#shift-editor input[type="checkbox"] { width:auto; }
+.shift-dialog { color:var(--text); width:min(36rem, calc(100% - 24px)); max-height:80vh; overflow:auto; }
+.shift-dialog::backdrop { background:rgba(0,0,0,.65); }
+.shift-dialog-heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
+.shift-edit-options { margin-block-start:12px; }
+.shift-edit-options form { margin-block-start:10px; }
+.workspace-event.workspace-shift-card { padding:0; }
+.workspace-shift-card .workspace-shift-link { display:block; padding:7px; color:inherit; text-decoration:none; }
+.workspace-shift-link > * { display:block; }
+.workspace-shift-link:hover { background:rgba(255,255,255,.08); }
+.workspace-shift-link:focus-visible { outline-offset:-3px; }
+.account-form .task-create-form { max-width:850px; }
+.task-form-section { min-width:0; border:1px solid var(--line); border-radius:12px; padding:14px; margin:0; }
+.task-form-section > legend { padding-inline:8px; font-weight:700; }
+.task-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:14px; }
+.task-duration-choice { display:grid; gap:10px; }
+.task-duration-choice:not(:has(option[value="preferred"]:checked)) .task-duration-hours { display:none; }
+.task-demand-summary { display:block; padding:12px; border-inline-start:3px solid var(--accent,#2bcc82); background:var(--panel); }
 .workspace-main .profile-photo-large { width:72px; height:72px; margin-bottom:14px; font-size:1.25rem; }
 .account-form .profile-photo-remove { display:flex; align-items:center; gap:6px; }
 .account-form .profile-photo-remove input { width:auto; }
@@ -75,6 +131,8 @@
 .picker-days button,.picker-clock button { justify-self:stretch; min-width:0; min-height:34px; padding:3px 0; }
 .picker-days .picker-outside { color:var(--muted); }
 .picker-days button[aria-pressed=true] { border-color:var(--accent); }
+.picker-days button[aria-current="date"] { background:#39d790; color:#092219; border-color:#39d790; font-weight:800; }
+.picker-days button[aria-current="date"][aria-pressed=true] { box-shadow:inset 0 0 0 2px #092219; }
 .workspace-calendar-filter .workspace-picker { max-width:320px; }
 .workspace-calendar-filter .workspace-picker>label { min-width:0; }
 @media(max-width:550px) { .task-date-pair { grid-template-columns:1fr; } }

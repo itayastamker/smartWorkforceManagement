@@ -5,8 +5,9 @@ import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
 import { accountWorkspace, requestLabels } from './account-workspace.mjs'
 import { escapeHtml as esc, renderWorkspaceLayout, roleLabels as roles } from './workspace-layout.mjs'
-import { calendarPeriod, renderWorkspaceCalendar, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { calendarPeriod, renderWorkspaceCalendar, scopedShifts, staffingPool, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
+import { parseDateInput } from './date-time-input.mjs'
 
 const port = Number(process.env.ACCOUNT_PORT || 3014)
 const db = openAccountDatabase()
@@ -24,6 +25,9 @@ const now = () => Math.floor(Date.now() / 1000)
 const accountFor = db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
 const sessionFor = db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
 const cookie = (token, age) => `workforce_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`
+const previewCookie = (id, age) => `workforce_preview=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`
+const testAccounts = db.prepare(`SELECT id,email,first_name,last_name FROM accounts
+  WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>? ORDER BY first_name,last_name,id`)
 
 function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
@@ -37,7 +41,7 @@ function render(view, error = '', account = null, params = null) {
       <button class="primary">${signup?'יצירת חשבון':'התחברות'}</button>
     </form><p><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
   const content=`${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
-  const body=account?renderWorkspaceLayout({view,title,content,account,context,unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
+  const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<header><strong>מערכת ניהול כוח אדם</strong></header><main class="auth-main"><section class="panel account-form"><p class="muted">סביבה מקומית · נתוני דוגמה בלבד</p><h1>${title}</h1>${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="stylesheet" href="/planner.css?v=workspace"><link rel="stylesheet" href="/account.css?v=workspace">${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
@@ -50,7 +54,12 @@ function renderTaskRows(tasks,editable,confirmId) {
       <strong id="delete-title-${task.id}">למחוק את ״${esc(task.title)}״?</strong><p>המשימה תוסר מלוח הצוות ומרשימת המשימות הפעילות.</p>
       <form method="post" action="/tasks/cancel"><input type="hidden" name="taskId" value="${task.id}"><button class="danger">אישור מחיקה</button><a href="/tasks#task-${task.id}">ביטול</a></form></section>`:''
     const remove=editable&&!confirmation?`<form method="get" action="/tasks#task-${task.id}"><button class="danger" name="confirm" value="${task.id}">מחיקת משימה</button></form>`:''
-    return `<article id="task-${task.id}" class="account-row task-record"><strong>${esc(task.title)}</strong><p>${esc(task.team_name)} · ${timing}</p>${remove}${confirmation}</article>`
+    const staffing=editable&&!confirmation&&!task.all_present?`<details><summary>${task.headcount?'עדכון כמות עובדים':'הפעלת שיבוץ אוטומטי'}</summary>
+      <form method="post" action="/tasks/staffing"><input type="hidden" name="taskId" value="${task.id}"><label>עובדים נדרשים למשמרת
+      <input name="headcount" type="number" min="1" max="20" value="${task.headcount||1}" required></label><button>שמירת שיבוץ</button></form></details>`:''
+    return `<article id="task-${task.id}" class="panel task-card task-record"><h2>${esc(task.title)}</h2><p>${esc(task.team_name)} · ${timing}</p>
+      <p>${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית · ${task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:'משך משמרת אוטומטי'}`:'שיבוץ טרם הופעל'}</p>
+      ${editable&&!confirmation?`<a class="task-edit-link" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}${confirmation}</article>`
   }).join('')||'<p>אין משימות בתצוגה.</p>'
 }
 
@@ -93,12 +102,13 @@ function renderDirectory(account,context,params){
     const destinations=teams.filter(team=>team.id!==p.team_id)
     const open=retryPerson===p.id?' open':''
     return `<details class="org-person-actions ${style}"${open}><summary class="org-person">${content}<span class="org-profile-arrow" aria-hidden="true">⋯</span></summary>
-      <div class="org-person-options"><a href="${profileUrl(p.id)}">פרופיל</a>
-      <details${open}><summary>העברה למסגרת אחרת</summary>${destinations.length?`<form method="post" action="/people/transfer-inline">
+      <div class="org-person-options"><a class="org-action" href="${profileUrl(p.id)}">פרופיל</a>
+      <details${open}><summary class="org-action">העברה למסגרת אחרת</summary>${destinations.length?`<form method="post" action="/people/transfer-inline">
         <input type="hidden" name="accountId" value="${esc(p.id)}">
         <input type="hidden" name="previousTeam" value="${p.team_id}">
         <input type="hidden" name="previousRole" value="${esc(p.role)}">
         <label>צוות יעד<select name="team" required><option value="">בחירת צוות</option>${destinations.map(team=>`<option value="${team.id}">${esc(team.name)}</option>`).join('')}</select></label>
+        <p class="muted">ההעברה משנה את צוות העובד. משימות הצוות הקודם נשארות משויכות אליו.</p>
         <button class="primary">אישור העברה</button>
       </form>`:'<p>יש ליצור צוות נוסף כדי להעביר אליו אנשים.</p>'}</details></div></details>`
   }
@@ -151,14 +161,87 @@ function renderOverview(account,context){
     <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
 }
 
-function renderWorkload(context,params){
-  const {start,end}=calendarPeriod(params)
-  const first=start.toISOString().slice(0,10),last=end.toISOString().slice(0,10)
+function renderWorkload(account,context,params){
+  const custom=params?.get('mode')==='range'
+  const {mode,start,end,previous,next,current}=calendarPeriod(custom?null:params)
+  const dateKey=date=>date.toISOString().slice(0,10)
+  const teams=context.role==='owner'?workspace.teams():[]
+  const team=teams.find(item=>`team-${item.id}`===params?.get('scope'))
+  const scope=team?`team-${team.id}`:'all'
+  const tasks=workspace.tasks(context).filter(task=>!team||team.id===task.team_id)
+  const from=parseDateInput(params?.get('from')),to=parseDateInput(params?.get('to'))
+  const invalid=custom&&(!from||params.get('to')?.trim()&&!to||to&&to<from)
+  const first=custom&&!invalid?from:dateKey(start)
+  const last=custom&&!invalid?(to||tasks.reduce((latest,task)=>task.end_date>latest?task.end_date:latest,first)):dateKey(end)
+  const link=date=>`/workload?mode=${mode}&amp;date=${dateKey(date)}&amp;scope=${scope}`
+  const periodOptions=[['day','יומי'],['week','שבועי'],['month','חודשי']]
+  const controls=`<section class="panel"><form class="workspace-calendar-filter" method="get" action="/workload">
+    <label>טווח<select name="mode">${periodOptions.map(([key,label])=>`<option value="${key}"${mode===key?' selected':''}>${label}</option>`).join('')}</select></label>
+    ${teams.length?`<label>צוות<select name="scope"><option value="all">כל הצוותים</option>${teams.map(item=>
+      `<option value="team-${item.id}"${item===team?' selected':''}>${esc(item.name)}</option>`).join('')}</select></label>`:''}
+    ${workspacePicker({name:'date',label:'תאריך לתצוגה',kind:'date',value:parseDateInput(params?.get('date'))||first})}
+    <button>הצגה</button></form>
+    ${!custom&&previous?`<nav class="controls" aria-label="דפדוף בעומסים"><a href="${link(previous)}">הקודם</a><a href="${link(current)}">היום</a><a href="${link(next)}">הבא</a></nav>`:''}
+    <details${custom?' open':''}><summary>טווח תאריכים</summary>
+    <form class="workspace-calendar-filter" method="get" action="/workload">
+      <input type="hidden" name="mode" value="range"><input type="hidden" name="scope" value="${scope}">
+      ${workspacePicker({name:'from',label:'מתאריך',kind:'date',value:params?.get('from')||'',next:'to'})}
+      ${workspacePicker({name:'to',label:'עד תאריך (אופציונלי)',kind:'date',value:params?.get('to')||'',required:false})}
+      <button>הצגת הטווח</button></form><p class="muted">בלי תאריך סיום, התצוגה נמשכת עד סוף המשימות הקיימות בצוותים שנבחרו.</p>
+    </details></section>`
+  if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
   const hours=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
-  const rows=workspace.tasks(context,first,last).map(task=>{
-    return `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td>${hours.format(taskMinutesInPeriod(task,first,last)/60)}</td></tr>`
+  const roster=staffingPool(workspace.roster(context))
+  const totals=new Map(roster.filter(person=>(!team||person.team_id===team.id)&&
+    (context.role!=='employee'||person.id===account.id)).map(person=>[person.id,{person,hours:0,night:0}]))
+  const staffedTeams=new Set(roster.map(person=>person.team_id))
+  const teamsWithoutStaff=new Set()
+  let covered=0,needed=0
+  for(const shift of scopedShifts(workspace,account.id,context,workspace.tasks(context),last)){
+    if(shift.date<first||team&&team.id!==shift.task.team_id)continue
+    covered+=shift.people.length
+    needed+=shift.required
+    if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
+    for(const person of shift.people){
+      if(context.role==='employee'&&person.id!==account.id)continue
+      const total=totals.get(person.id)||{person,hours:0,night:0}
+      total.hours+=(shift.stop-shift.start)/3600000
+      total.night+=shift.night/3600000
+      totals.set(person.id,total)
+    }
+  }
+  const entries=[...totals.values()]
+  const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
+  const totalHours=entries.reduce((sum,total)=>sum+total.hours,0)
+  const track=(day,night,max)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i></span>`
+  const byTeam=new Map()
+  for(const total of entries){
+    const id=total.person.team_id
+    if(!byTeam.has(id))byTeam.set(id,[])
+    byTeam.get(id).push(total)
+  }
+  const assigned=[...byTeam.values()].map(members=>`<section class="panel">
+    <h3>${esc(members[0].person.team_name)}</h3><div class="workspace-week-scroll"><table class="workspace-hours">
+    <thead><tr><th scope="col">עובד</th><th scope="col">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה</th></tr></thead>
+    <tbody>${members.map(total=>`<tr><th scope="row">${displayName(total.person)}</th>
+    <td class="workload-graphic">${track(Math.max(0,total.hours-total.night),total.night,maximum)}</td>
+    <td>${hours.format(total.hours)}</td><td>${hours.format(total.night)}</td></tr>`).join('')}</tbody></table></div></section>`).join('')
+  const planned=workspace.tasks(context,first,last).filter(task=>!team||team.id===task.team_id)
+    .map(task=>({task,hours:taskMinutesInPeriod(task,first,last)/60}))
+  const plannedMaximum=planned.reduce((max,item)=>Math.max(max,item.hours),1)
+  const rows=planned.map(({task,hours:duration})=>{
+    return `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="workload-graphic">${track(duration,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`
   }).join('')
-  return `<section class="panel"><p class="muted">שעות משימות מתוכננות לצוות בטווח המוצג. הנתונים אינם שעות של אדם מסוים.</p><p><bdi>${first} – ${last}</bdi></p>${rows?`<div class="workspace-week-scroll"><table class="workspace-hours"><thead><tr><th scope="col">משימה</th><th scope="col">צוות</th><th scope="col">שעות מתוכננות</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p>אין משימות בטווח.</p>'}</section>`
+  const assignedCount=entries.filter(total=>total.hours>0).length
+  const summary=context.role==='employee'?[]:[
+    ['שעות משובצות',hours.format(totalHours)],['ממוצע לעובד ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],['מקומות שאוישו',`${covered} / ${needed}`]]
+  return `${controls}${summary.length?`<div class="workload-stats account-workload-stats">${summary.map(([label,value])=>
+    `<div class="panel"><small>${label}</small><strong><bdi>${value}</bdi></strong></div>`).join('')}</div>`:''}
+    <section class="panel"><h2>שעות שיבוץ לפי עובד</h2><p><bdi>${first} – ${last}</bdi></p>
+    ${context.role!=='employee'&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}
+    ${!totalHours?'<p>אין שיבוצים בטווח.</p>':''}
+    ${assigned?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span></div>${assigned}`:''}</section>
+    <section class="panel"><h2>שעות משימות מתוכננות</h2>${rows?`<div class="workspace-week-scroll"><table class="workspace-hours"><thead><tr><th scope="col">משימה</th><th scope="col">צוות</th><th scope="col">חלוקת שעות</th><th scope="col">שעות מתוכננות</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p>אין משימות בטווח.</p>'}</section>`
 }
 
 function dateTimeFields(params){
@@ -180,7 +263,7 @@ function renderEvents(context,params){
 function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
   if(view==='calendar')return renderWorkspaceCalendar(workspace,account,context,params)
-  if(view==='workload')return renderWorkload(context,params)
+  if(view==='workload')return renderWorkload(account,context,params)
   if(view==='events')return renderEvents(context,params)
   if(view==='people')return renderDirectory(account,context,params)
   if(view==='profile'){
@@ -190,13 +273,41 @@ function renderWorkspace(view,account,context,params) {
   if(view==='tasks'){
     const editable=['owner','manager'].includes(context.role)
     const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
-    const field=name=>esc(params?.get(name)||'')
-    const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===params?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
-    const form=editable&&teams.length?`<section class="panel"><form method="post" action="/tasks"><label>שם משימה<input name="title" maxlength="100" value="${field('title')}" required></label><label>צוות<select name="team">${options}</select></label>
-      <label>סוג תזמון<select name="mode"><option value="continuous">טווח רציף</option><option value="daily"${params?.get('mode')==='daily'?' selected':''}>אותן שעות בכל יום</option></select></label>
-      ${dateTimeFields(params)}
-      <p class="muted">טווח רציף מאפשר להמשיך אחרי חצות. בחזרה יומית נוצר חלון באותן שעות בכל תאריך שנבחר.</p><button class="primary">הוספת משימה</button></form></section>`:''
-    return form+renderTaskRows(workspace.tasks(context),editable,params?.get('confirm'))
+    const tasks=workspace.tasks(context)
+    const editId=params?.get('edit'),task=editable&&tasks.find(row=>String(row.id)===editId)
+    const fields=task&&!params.has('title')?new URLSearchParams({title:task.title,team:task.team_id,mode:task.start_at?'continuous':'daily',
+      start:task.start_date,end:task.end_date,fromTime:task.start_at?.slice(11)||task.start_time,toTime:task.end_at?.slice(11)||task.end_time,
+      headcount:task.headcount||1,allPresent:task.all_present?'1':'',durationMode:task.max_shift_minutes?'preferred':'automatic',shiftHours:task.max_shift_minutes?task.max_shift_minutes/60:''}):params
+    const field=name=>esc(fields?.get(name)||'')
+    const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===fields?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
+    const closeUrl=task?`/tasks#task-${task.id}`:'/tasks'
+    const form=editable&&teams.length&&(task||!editId&&(params?.has('new')||params?.has('title')))?`<dialog open class="panel task-editor-dialog" id="task-editor" aria-labelledby="task-editor-title">
+      <div class="task-editor-heading"><h2 id="task-editor-title">${task?'עריכת משימה':'משימה חדשה'}</h2>
+      <a class="task-editor-close" href="${closeUrl}" aria-label="${task?'סגירת עריכת משימה':'סגירת יצירת משימה'}">×</a></div>
+      <form class="task-create-form" method="post" action="${task?'/tasks/edit':'/tasks'}">
+      ${task?`<input type="hidden" name="taskId" value="${task.id}">`:''}
+      <fieldset class="task-form-section"><legend>פרטי המשימה</legend><div class="task-form-grid">
+        <label>שם משימה<input name="title" maxlength="100" value="${field('title')}" required></label><label>צוות<select name="team">${options}</select></label>
+      </div></fieldset>
+      <fieldset class="task-form-section"><legend>מועדים</legend>
+        <label>כיסוי לאורך התקופה<select name="mode"><option value="continuous">רציף מתאריך ושעת ההתחלה עד הסיום</option><option value="daily"${fields?.get('mode')==='daily'?' selected':''}>אותן שעות בכל יום בטווח</option></select></label>
+        ${dateTimeFields(fields)}
+      </fieldset>
+      <fieldset class="task-form-section task-attendance"><legend>כיסוי ושיבוץ</legend>
+        <label class="task-attendance-option"><input type="checkbox" name="allPresent" value="1"${fields?.get('allPresent')==='1'?' checked':''}> השתתפות חובה לכל הנוכחים בצוות</label>
+        <p class="muted task-attendance-note">כל חברי הצוות ללא היעדרות מאושרת נדרשים להשתתף. חלון ההשתתפות יכול להימשך עד 8 שעות באותו יום. חפיפה או מנוחה חסרה יוצגו כחוסר בשיבוץ.</p>
+        <div class="task-form-grid task-attendance-standard">
+        <label>עובדים בו־זמנית<input name="headcount" type="number" min="1" max="20" value="${field('headcount')||1}" required><small>כמה עובדים נדרשים בכל רגע שבו המשימה פעילה.</small></label>
+        <div class="task-duration-choice"><label>משך משמרת<select name="durationMode">
+          <option value="automatic">אוטומטי לפי זמינות ואילוצים</option>
+          <option value="preferred"${fields?.get('durationMode')==='preferred'?' selected':''}>הזנת משך מועדף</option>
+        </select></label>
+        <label class="task-duration-hours">שעות למשמרת<input name="shiftHours" type="number" min="1" max="8" step="0.5" value="${field('shiftHours')}" placeholder="למשל 4"><small>המקטע האחרון עשוי להיות קצר יותר כדי להסתיים בזמן.</small></label></div>
+      </div></fieldset>
+      <output class="task-demand-summary" aria-live="polite">הזינו תאריכים ושעות כדי לראות את משך הכיסוי ואת סך שעות העבודה הנדרשות.</output>
+      <button class="primary">${task?'שמירת שינויים':'יצירה ושיבוץ אוטומטי'}</button><a href="${closeUrl}">ביטול</a></form></dialog>`:''
+    const toolbar=editable&&teams.length?`<div class="task-list-toolbar"><a class="task-edit-link" href="/tasks?new=1#task-editor">יצירת משימה חדשה</a></div>`:''
+    return toolbar+(editId&&!task?'<p>המשימה אינה זמינה לעריכה.</p>':'')+form+`<div class="task-list">${renderTaskRows(tasks,editable,params?.get('confirm'))}</div>`
   }
   if(view==='notifications'){
     const notices=workspace.notifications(account.id)
@@ -245,12 +356,13 @@ function createSession(res, id) {
   const token = randomBytes(32).toString('base64url')
   db.prepare('DELETE FROM account_sessions WHERE expires_at<=?').run(now())
   db.prepare('INSERT INTO account_sessions VALUES (?,?,?)').run(tokenHash(token),id,now()+lifetime)
-  res.setHeader('Set-Cookie',cookie(token,lifetime))
+  res.setHeader('Set-Cookie',[cookie(token,lifetime),previewCookie('',0)])
   redirect(res,'/overview')
 }
 
 let attempts = 0, windowStart = now()
 const workspacePosts={
+  '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
   '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data)},
   '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.renameTeam(data)},
@@ -266,20 +378,28 @@ const workspacePosts={
   '/requests/review':{view:'requests',update:(account,context,data)=>workspace.decide(account.id,context,data)},
   '/requests/cancel':{view:'requests',update:(account,context,data)=>workspace.cancelRequest(account.id,data)},
   '/tasks':{view:'tasks',update:(account,context,data)=>workspace.createTask(account.id,context,data)},
+  '/tasks/edit':{view:'tasks',update:(account,context,data)=>workspace.editTask(account.id,context,data)},
+  '/tasks/staffing':{view:'tasks',update:(account,context,data)=>workspace.setTaskStaffing(context,data)},
   '/tasks/cancel':{view:'tasks',update:(account,context,data)=>workspace.cancelTask(context,data)},
   '/events':{view:'events',update:(account,context,data)=>workspace.createEvent(account.id,context,data)},
   '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
   '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}
 }
 const server = http.createServer(async (req,res) => {
-  if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host))return res.writeHead(403).end()
+  const listeningPort=server.address().port
+  if(![`127.0.0.1:${listeningPort}`,`localhost:${listeningPort}`].includes(req.headers.host))return res.writeHead(403).end()
   res.setHeader('Cache-Control','no-store')
   res.setHeader('X-Content-Type-Options','nosniff')
   res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
   const url = new URL(req.url,'http://localhost'),path=url.pathname
   const token = /(?:^|;\s*)workforce_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
   const sessionHash = token && tokenHash(token)
-  const account = sessionHash && sessionFor.get(sessionHash,now())
+  const signedIn = sessionHash && sessionFor.get(sessionHash,now())
+  const canPreview=Boolean(signedIn&&workspace.context(signedIn.id).role==='owner')
+  const previewId=/(?:^|;\s*)workforce_preview=(W-[A-F0-9]{16})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
+  const switchable=canPreview?testAccounts.all(signedIn.id):null
+  const target=switchable?.find(person=>person.id===previewId)
+  const account=canPreview?{...(target||signedIn),preview:Boolean(target),switchable,ownerName:`${signedIn.first_name} ${signedIn.last_name}`}:signedIn
   if(req.method==='GET'){
     if(path==='/planner.css')return res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'}).end(css)
     if(path==='/account.css')return res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'}).end(workspaceCss)
@@ -299,15 +419,18 @@ const server = http.createServer(async (req,res) => {
     if(path==='/login'||path==='/register')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
   }
   const operation=Object.hasOwn(workspacePosts,path)?workspacePosts[path]:null
-  if(req.method!=='POST'||(!operation&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
+  const previewAction=path==='/people/preview'
+  if(req.method!=='POST'||(!operation&&!previewAction&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
   if(req.headers.origin!==`http://${req.headers.host}`)return res.writeHead(403).end()
   if(path==='/logout'){
     if(sessionHash)db.prepare('DELETE FROM account_sessions WHERE token_hash=?').run(sessionHash)
-    res.setHeader('Set-Cookie',cookie('',0));return redirect(res,'/login')
+    res.setHeader('Set-Cookie',[cookie('',0),previewCookie('',0)]);return redirect(res,'/login')
   }
   const view=operation?.view||path.slice(1)
   const context=account&&workspace.context(account.id)
-  if(operation){
+  if(previewAction){
+    if(!canPreview)return res.writeHead(403).end()
+  }else if(operation){
     if(!account)return redirect(res,'/login')
     if(operation.ownerOnly&&context.role!=='owner')return respond(res,403,'account','אין לך הרשאה לבצע את הפעולה.',account)
   }else{
@@ -324,9 +447,36 @@ const server = http.createServer(async (req,res) => {
     for await(const chunk of req){size+=chunk.length;if(size>(multipart?280*1024:8192))return res.writeHead(413).end();chunks.push(chunk)}
     const body=Buffer.concat(chunks)
     const data=multipart?await new Response(body,{headers:{'content-type':contentType}}).formData():new URLSearchParams(body.toString('utf8'))
+    if(previewAction){
+      const id=data.get('accountId')||''
+      if(!id){
+        res.setHeader('Set-Cookie',previewCookie('',0))
+        return redirect(res,'/people')
+      }
+      if(!switchable.some(person=>person.id===id))return res.writeHead(400).end()
+      res.setHeader('Set-Cookie',previewCookie(id,lifetime))
+      return redirect(res,'/people')
+    }
     if(operation){
       const error=await operation.update(account,context,data)
+      if(path==='/calendar/staffing'){
+        const query=new URLSearchParams({mode:data.get('mode')||'day',date:parseDateInput(data.get('date'))||'',scope:data.get('scope')||''})
+        for(const key of ['from','to'])if(data.has(key))query.set(key,data.get(key))
+        if(!error)return redirect(res,'/calendar?'+query)
+        for(const key of ['staff','starts','stops'])query.set(key,data.get(key)||'')
+        query.set('staffError','1')
+        return respond(res,400,'calendar',error,account,query)
+      }
+      if(!error&&['/tasks','/tasks/edit'].includes(path)){
+        const date=parseDateInput(data.get('start'))
+        const scope=context.role==='owner'?`team-${Number(data.get('team'))}`:'team'
+        return redirect(res,`/calendar?mode=day&date=${date}&scope=${scope}`)
+      }
       let query=null
+      if(path==='/tasks/edit'){
+        data.set('edit',data.get('taskId')||'')
+        query=data
+      }
       if(path==='/people/transfer')query=new URLSearchParams({id:data.get('accountId')||''})
       if(path==='/people/transfer-inline'){
         if(error)query=new URLSearchParams({transferPerson:data.get('accountId')||''})
@@ -357,4 +507,4 @@ const server = http.createServer(async (req,res) => {
     if(!res.headersSent)respond(res,500,view,'אירעה תקלה. נסו שוב.',account)
   }
 })
-server.listen(port,'127.0.0.1',()=>console.log(`Workforce accounts: http://127.0.0.1:${port}/`))
+server.listen(port,'127.0.0.1',()=>console.log(`Workforce accounts: http://127.0.0.1:${server.address().port}/`))

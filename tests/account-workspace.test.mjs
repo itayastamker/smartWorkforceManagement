@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
-import { calendarPeriod, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
+import { calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
 function fixture(t) {
@@ -20,6 +20,86 @@ function fixture(t) {
 
 const data=values=>new URLSearchParams(values)
 const absence=data({start:'2090-04-05',end:'2090-04-06',reason:'Synthetic course'})
+
+test('full attendance requires all present team members and excludes approved absence',t=>{
+  const {workspace:w}=fixture(t)
+  const context=w.context('owner')
+  const values={title:'Team workshop',team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'09:00',toTime:'11:00',allPresent:1}
+  assert.ok(w.createTask('owner',context,data({...values,toTime:'20:00'})))
+  assert.equal(w.createTask('owner',context,data(values)),undefined)
+  const plan=absences=>planCivilianShifts(w.tasks(context),w.roster(context),absences,values.start)[0]
+  assert.deepEqual(new Set(plan([]).people.map(person=>person.id)),new Set(['manager','employee']))
+  const shift=plan([{account_id:'employee',start_date:values.start,end_date:values.end}])
+  assert.equal(shift.required,1)
+  assert.deepEqual(shift.people.map(person=>person.id),['manager'])
+})
+
+test('automatic duration uses available staff while a preferred duration is saved',t=>{
+  const {db,workspace:w}=fixture(t)
+  db.exec(`INSERT INTO accounts VALUES ('second','second@example.test','Second','Sample','','');
+    INSERT INTO account_memberships VALUES ('second',1,'employee');`)
+  const owner=w.context('owner')
+  const fields={title:'Visitor desk',team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',
+    headcount:1,durationMode:'preferred',shiftHours:3}
+  assert.ok(w.createTask('owner',owner,data({...fields,shiftHours:9})))
+  assert.ok(w.createTask('owner',owner,data({...fields,shiftHours:3.2})))
+  assert.equal(w.createTask('owner',owner,data(fields)),undefined)
+  const [task]=w.tasks(owner)
+  assert.deepEqual([task.headcount,task.max_shift_minutes],[1,180])
+  const staff=w.roster(owner)
+  const plan=(item,absences=[])=>planCivilianShifts([item],staff,absences,'2090-04-05')
+  const hours=shifts=>shifts.map(shift=>(shift.stop-shift.start)/3600000)
+  assert.deepEqual(hours(plan(task)),[3,3,2])
+  const automatic={...task,max_shift_minutes:null}
+  assert.deepEqual(hours(plan(automatic)),[4,4])
+  assert.deepEqual(plan(automatic).map(shift=>shift.people[0].id),['employee','second'])
+  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[8])
+})
+
+test('two continuous civilian services and office coverage respect capacity across a week boundary',()=>{
+  const people=Array.from({length:10},(_,i)=>({id:String(i),role:'employee',team_id:1}))
+  const common={team_id:1,start_date:'2090-04-08',end_date:'2090-04-15',headcount:1}
+  const continuous={...common,start_at:'2090-04-08T00:00',end_at:'2090-04-15T00:00'}
+  const tasks=[{...continuous,id:1},{...continuous,id:2},
+    {...common,id:3,end_date:'2090-04-14',start_time:'08:00',end_time:'22:00'}]
+  const shifts=planCivilianShifts(tasks,people,[],'2090-04-15')
+  assert.equal(shifts.length,56)
+  assert.ok(shifts.every(shift=>shift.missing===0))
+  const night=new Map()
+  const lastEnd=new Map()
+  for(const shift of shifts){
+    const [{id}]=shift.people
+    assert.ok(shift.start-(lastEnd.get(id)??-Infinity)>=8*3600000)
+    lastEnd.set(id,shift.stop)
+    night.set(id,(night.get(id)||0)+shift.night/3600000)
+  }
+  assert.ok(Math.max(...night.values())-Math.min(...night.values())<=6)
+})
+
+test('civilian staffing respects overlapping demand, rest, approved leave and personal scope',t=>{
+  const {workspace:w}=fixture(t)
+  const owner=w.context('owner')
+  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1}
+  for(const title of ['Office coverage','Parallel support']){
+    assert.equal(w.createTask('owner',owner,data({...fields,title})),undefined)
+  }
+  assert.equal(w.createTask('owner',owner,data({...fields,title:'Evening coverage',fromTime:'16:00',toTime:'20:00'})),undefined)
+  assert.ok(w.setTaskStaffing(w.context('other'),data({taskId:1,headcount:2})))
+  assert.equal(w.setTaskStaffing(w.context('manager'),data({taskId:1,headcount:1})),undefined)
+  assert.ok(w.createTask('owner',owner,data({...fields,title:'Invalid demand',headcount:21})))
+  const calendar=(id,scope)=>renderWorkspaceCalendar(w,{id},w.context(id),data({mode:'day',date:fields.start,scope}))
+  assert.equal((calendar('owner','all').match(/חסרים לשיבוץ: 1/g)||[]).length,2)
+  assert.match(calendar('employee','personal'),/Office coverage/)
+  assert.doesNotMatch(calendar('employee','personal'),/Parallel support|Evening coverage/)
+  assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
+  assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
+  assert.match(calendar('employee','personal'),/Office coverage/)
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal((calendar('owner','all').match(/חסרים לשיבוץ: 1/g)||[]).length,3)
+  assert.doesNotMatch(calendar('employee','personal'),/Office coverage/)
+  assert.equal(w.cancelRequest('employee',data({requestId:1})),undefined)
+  assert.match(calendar('employee','personal'),/Office coverage/)
+})
 
 test('only the owner can transfer members and pending reviews follow the employee',t=>{
   const {workspace:w}=fixture(t)

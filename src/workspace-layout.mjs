@@ -7,11 +7,16 @@ const links = [
   ['requests','✓','בקשות ואישורים'],['account','♙','החשבון שלי']
 ]
 
-export function renderWorkspaceLayout({view,title,content,account,context,unread,unreadRequests}) {
+export function renderWorkspaceLayout({view,title,content,account,context,accountAvatar,unread,unreadRequests}) {
   const navigation=links.map(([id,icon,label])=>`<a href="/${id}"${view===id||id==='people'&&view==='profile'?' aria-current="page"':''}><span aria-hidden="true">${icon}</span>${label}${id==='requests'&&unreadRequests?` <em>${unreadRequests}</em>`:''}</a>`).join('')
-  return `<header><strong>מערכת ניהול כוח אדם</strong><a class="workspace-account" href="/account">${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}</a></header>
+  const name=`${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}`
+  const accountMenu=account.switchable?`<details class="workspace-account-switch"><summary><span class="workspace-account-name">${accountAvatar}${name}${account.preview?' · בדיקה':''}</span></summary>
+    <div class="panel"><form method="post" action="/people/preview"><label>מעבר לחשבון בדיקה<select name="accountId">
+    <option value="">${escapeHtml(account.ownerName)} · מנהל ראשי</option>${account.switchable.map(person=>`<option value="${escapeHtml(person.id)}"${person.id===account.id?' selected':''}>${escapeHtml(person.first_name)} ${escapeHtml(person.last_name)}</option>`).join('')}</select></label><button>מעבר לחשבון</button></form><a href="/account">החשבון שלי</a></div></details>`:
+    `<a class="workspace-account workspace-account-name" href="/account">${accountAvatar}${name}</a>`
+  return `<header><strong>מערכת ניהול כוח אדם</strong>${accountMenu}</header>
     <div class="shell workspace-layout"><aside class="workspace-sidebar" id="appNavigation">
-      <div class="profile"><b>${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}</b><small>${roleLabels[context.role]}${context.team?' · '+escapeHtml(context.team.team_name):''}</small></div>
+      <div class="profile workspace-profile-card">${accountAvatar}<div><b>${name}</b><small>${roleLabels[context.role]}${context.team?' · '+escapeHtml(context.team.team_name):''}</small></div></div>
       <nav aria-label="ניווט ראשי">${navigation}<form method="post" action="/notifications/read"><button${view==='notifications'?' aria-current="page"':''}><span aria-hidden="true">◉</span>התראות${unread?` <em>(${unread})</em>`:''}</button></form></nav>
     </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1></div>${content}</main></div>`
 }

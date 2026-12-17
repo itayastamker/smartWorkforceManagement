@@ -68,6 +68,25 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       CHECK(start_date<=end_date), CHECK(start_time<end_time)
     );
     CREATE INDEX IF NOT EXISTS account_tasks_by_team ON account_tasks(team_id,start_date,end_date);
+    CREATE TABLE IF NOT EXISTS account_task_staffing (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      headcount INTEGER NOT NULL CHECK(headcount BETWEEN 1 AND 20)
+    );
+    CREATE TABLE IF NOT EXISTS account_task_coverage (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      rotation_target INTEGER CHECK(rotation_target BETWEEN 1 AND 100),
+      max_shift_minutes INTEGER NOT NULL CHECK(max_shift_minutes BETWEEN 60 AND 480)
+    );
+    CREATE TABLE IF NOT EXISTS account_task_full_attendance (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS account_shift_overrides (
+      task_id INTEGER NOT NULL REFERENCES account_tasks(id) ON DELETE CASCADE,
+      starts INTEGER NOT NULL,
+      stops INTEGER NOT NULL,
+      people TEXT NOT NULL,
+      PRIMARY KEY(task_id,starts,stops)
+    );
     CREATE TABLE IF NOT EXISTS account_task_intervals (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK(start_at<end_at)
