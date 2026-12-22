@@ -1,4 +1,4 @@
-name: Workforce demo tests
+name: Authenticated workspace
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -11,18 +11,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test tests/workflow.test.mjs
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install playwright==1.56.0
-      - run: python -m playwright install --with-deps chromium
-      - run: python tests/browser_workflow.py
-      - run: python tests/public_demo.py
-
-  deploy:
+      - run: node --test tests/*.test.mjs
+  retire-pages:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -39,7 +31,7 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: demo
-      - name: Deploy public demo
+          path: retired-pages
+      - name: Remove retired public interface
         id: deployment
         uses: actions/deploy-pages@v4

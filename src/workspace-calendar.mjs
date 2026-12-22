@@ -1,0 +1,254 @@
+import { escapeHtml as escape } from './workspace-layout.mjs'
+import { parseDateInput } from './date-time-input.mjs'
+import { workspacePicker } from './workspace-inputs.mjs'
+
+const millisPerDay=86400000
+const dateKey=day=>day.toISOString().slice(0,10)
+const plus=(day,offset)=>new Date(+day+offset*millisPerDay)
+const sunday=day=>plus(day,-day.getUTCDay())
+const asDate=value=>{const iso=parseDateInput(value);return iso?new Date(iso+'T12:00:00Z'):null}
+const localDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem',year:'numeric',month:'2-digit',day:'2-digit'})
+const today=()=>asDate(localDate.format(new Date()))
+const labels=new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeZone:'UTC'})
+const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'short',timeZone:'UTC'})
+
+export function calendarPeriod(params) {
+  const mode=['day','month','range'].includes(params?.get('mode'))?params.get('mode'):'week'
+  const current=today(),anchor=asDate(params?.get('date')||params?.get('week'))||current
+  const first=sunday(anchor)
+  if(mode==='day')return {mode,start:anchor,end:anchor,previous:plus(anchor,-1),next:plus(anchor,1),current}
+  if(mode==='month'){
+    const start=new Date(anchor),end=new Date(anchor),previous=new Date(anchor),next=new Date(anchor)
+    start.setUTCDate(1);end.setUTCMonth(anchor.getUTCMonth()+1,0)
+    previous.setUTCMonth(anchor.getUTCMonth()-1,1);next.setUTCMonth(anchor.getUTCMonth()+1,1)
+    return {mode,start,end,previous,next,current}
+  }
+  if(mode==='range'){
+    const from=asDate(params?.get('from')),to=asDate(params?.get('to'))
+    if(from&&to&&to>=from&&to<=plus(from,365))return {mode,start:from,end:to,current}
+    return {mode,start:first,end:plus(first,6),current,invalid:Boolean(params?.has('from')||params?.has('to'))}
+  }
+  return {mode,start:first,end:plus(first,6),previous:plus(first,-7),next:plus(first,7),current}
+}
+
+export function taskWindowOnDay(task,date) {
+  if(date<task.start_date||date>task.end_date)return null
+  if(!task.start_at)return [task.start_time,task.end_time]
+  const start=task.start_at.slice(0,10)===date?task.start_at.slice(11):'00:00'
+  const end=task.end_at.slice(0,10)===date?task.end_at.slice(11):'24:00'
+  return start<end?[start,end]:null
+}
+
+export function taskMinutesInPeriod(task,start,end) {
+  const from=task.start_date>start?task.start_date:start,to=task.end_date<end?task.end_date:end
+  if(from>to)return 0
+  if(task.start_at){
+    const begins=Math.max(Date.parse(task.start_at+'Z'),Date.parse(start+'T00:00Z'))
+    const finishes=Math.min(Date.parse(task.end_at+'Z'),Date.parse(end+'T24:00Z'))
+    return Math.max(0,finishes-begins)/60000
+  }
+  const minute=time=>Number(time.slice(0,2))*60+Number(time.slice(3))
+  return (minute(task.end_time)-minute(task.start_time))*((Date.parse(to)-Date.parse(from))/millisPerDay+1)
+}
+
+const shiftKey=(task,start,stop)=>`${task}:${start}:${stop}`
+const shiftClock=(value,date)=>new Date(value).toISOString().slice(0,10)===date?new Date(value).toISOString().slice(11,16):'24:00'
+
+export function staffingPool(people){
+  const employeeTeams=new Set(people.filter(person=>person.role==='employee').map(person=>person.team_id))
+  return people.filter(person=>person.role==='employee'||person.role==='manager'&&!employeeTeams.has(person.team_id))
+}
+
+export function planCivilianShifts(tasks,people,absences,end,overrides=[]) {
+  const shifts=[]
+  const hour=3600000
+  const candidates=new Map()
+  const normalPool=new Set(staffingPool(people).map(person=>person.id))
+  for(const person of people.filter(person=>['employee','manager'].includes(person.role))){
+    if(!candidates.has(person.team_id))candidates.set(person.team_id,[])
+    candidates.get(person.team_id).push({person,minutes:0,night:0,lastEnd:-Infinity})
+  }
+  const unavailable=new Map()
+  for(const absence of absences){
+    if(!unavailable.has(absence.account_id))unavailable.set(absence.account_id,[])
+    unavailable.get(absence.account_id).push(absence)
+  }
+  const isAbsent=(person,date)=>(unavailable.get(person.id)||[]).some(absence=>absence.start_date<=date&&date<=absence.end_date)
+  for(const task of tasks){
+    if(!task.headcount)continue
+    const last=asDate(task.end_date<end?task.end_date:end)
+    for(let day=asDate(task.start_date);day<=last;day=plus(day,1)){
+      const date=dateKey(day),window=taskWindowOnDay(task,date)
+      if(!window)continue
+      const midnight=Date.parse(date+'T00:00Z')
+      const begin=Date.parse(date+'T'+window[0]+'Z')
+      const finish=Date.parse(date+'T'+window[1]+'Z')
+      const concurrent=tasks.filter(other=>other.headcount&&other.team_id===task.team_id).reduce((needed,other)=>{
+        const overlap=taskWindowOnDay(other,date)
+        return overlap&&overlap[0]<window[1]&&overlap[1]>window[0]?needed+other.headcount:needed
+      },0)
+      const teamMembers=candidates.get(task.team_id)||[]
+      const present=teamMembers.filter(({person})=>!isAbsent(person,date))
+      const available=present.filter(({person})=>normalPool.has(person.id)).length
+      const minimumSegments=Math.ceil((finish-begin)/(8*hour))
+      const rotations=available>=2*concurrent&&finish-begin>=4*hour?2:1
+      const automaticMinutes=Math.ceil((finish-begin)/60000/Math.max(minimumSegments,rotations))
+      const shiftDuration=task.all_present?finish-begin:(task.max_shift_minutes||automaticMinutes)*60000
+      for(let start=begin;start<finish;start+=shiftDuration){
+        const stop=Math.min(start+shiftDuration,finish)
+        const night=Math.max(0,Math.min(stop,midnight+6*hour)-start)+Math.max(0,stop-Math.max(start,midnight+22*hour))
+        shifts.push({task,date,start,stop,night,
+          excused:task.all_present?teamMembers.length-present.length:0,
+          required:task.all_present?present.length:task.headcount})
+      }
+    }
+  }
+  shifts.sort((a,b)=>a.start-b.start||Boolean(b.task.all_present)-Boolean(a.task.all_present)||a.task.id-b.task.id)
+  const overridesByKey=new Map(overrides.map(row=>[shiftKey(row.task_id,row.starts,row.stops),row.people]))
+  const reservations=new Map()
+  const rest=8*hour
+  const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest
+  for(const shift of shifts){
+    const selected=overridesByKey.get(shiftKey(shift.task.id,shift.start,shift.stop))
+    if(!selected||shift.task.all_present)continue
+    shift.pinned=[]
+    shift.pinnedCount=Math.min(selected.length,shift.task.headcount)
+    for(const candidate of candidates.get(shift.task.team_id)||[]){
+      if(shift.pinned.length>=shift.task.headcount)break
+      const person=candidate.person
+      if(!selected.includes(person.id)||isAbsent(person,shift.date))continue
+      const booked=reservations.get(person.id)||[]
+      if(booked.some(other=>conflicts(shift,other)))continue
+      booked.push(shift)
+      reservations.set(person.id,booked)
+      shift.pinned.push(candidate)
+    }
+  }
+  for(const shift of shifts){
+    const available=(candidates.get(shift.task.team_id)||[]).filter(candidate=>
+      (shift.task.all_present||normalPool.has(candidate.person.id))&&candidate.lastEnd+rest<=shift.start&&!isAbsent(candidate.person,shift.date)&&
+      !(reservations.get(candidate.person.id)||[]).some(other=>conflicts(shift,other)))
+    available.sort((a,b)=>(shift.night?a.night-b.night:0)||a.minutes-b.minutes||a.person.id.localeCompare(b.person.id))
+    const assigned=shift.pinned?
+      [...shift.pinned,...available.slice(0,shift.pinnedCount-shift.pinned.length)]:
+      available.slice(0,shift.required)
+    for(const candidate of assigned){
+      candidate.lastEnd=shift.stop
+      candidate.minutes+=(shift.stop-shift.start)/60000
+      candidate.night+=shift.night/60000
+    }
+    shift.people=assigned.map(candidate=>candidate.person)
+    shift.missing=shift.required-assigned.length
+  }
+  return shifts
+}
+
+export function scopedShifts(workspace,id,context,tasks,end,overrides=workspace.shiftOverrides(context)){
+  const staffed=tasks.filter(task=>task.headcount)
+  if(!staffed.length)return []
+  const nextDay=plus(asDate(end),1)
+  const horizon=nextDay.getUTCFullYear()<=9999?dateKey(nextDay):end
+  return planCivilianShifts(staffed,workspace.roster(context),
+    workspace.approvedAbsences(id,{role:'owner'},staffed[0].start_date,horizon),horizon,overrides).filter(shift=>shift.date<=end)
+}
+
+export function renderWorkspaceCalendar(workspace,account,context,params) {
+  const {mode,start,end,previous,next,current,invalid}=calendarPeriod(params)
+  const owner=context.role==='owner',requestedScope=params?.get('scope')
+  const canEditTask=owner||context.role==='manager'
+  const teams=owner?workspace.teams():[]
+  const team=teams.find(item=>requestedScope===`team-${item.id}`)
+  const personal=!owner&&requestedScope==='personal'
+  const scope=owner?(team?`team-${team.id}`:'all'):personal?'personal':'team'
+  const choices=owner?[['all','כל הצוותים'],...teams.map(item=>[`team-${item.id}`,item.name])]:[['team','לוח צוות'],['personal','לוח אישי']]
+  const belongs=item=>!team||item.team_id===team.id
+  const teamLabel=item=>owner&&!team?`<small>${escape(item.team_name)}</small>`:''
+  const startKey=dateKey(start),endKey=dateKey(end)
+  const anchorKey=dateKey(asDate(params?.get('date')||params?.get('week'))||current)
+  const tasks=workspace.tasks(context).filter(belongs)
+  const shiftsByDay=new Map()
+  const shifts=scopedShifts(workspace,account.id,context,tasks,endKey)
+  for(const shift of shifts){
+    if(shift.date<startKey||personal&&!shift.people.some(p=>p.id===account.id))continue
+    if(!shiftsByDay.has(shift.date))shiftsByDay.set(shift.date,[])
+    shiftsByDay.get(shift.date).push(shift)
+  }
+  const viewParams=new URLSearchParams({mode,scope,date:anchorKey})
+  if(mode==='range'){viewParams.set('from',startKey);viewParams.set('to',endKey)}
+  const calendarLink=escape('/calendar?'+viewParams)
+  const workloadLink=escape('/workload?'+viewParams)
+  const selected=shifts.find(shift=>shift.date>=startKey&&(!personal||shift.people.some(p=>p.id===account.id))&&
+    String(shift.task.id)===params?.get('staff')&&String(shift.start)===params?.get('starts')&&String(shift.stop)===params?.get('stops'))
+  const attendance=selected?.task.all_present&&canEditTask&&!personal
+    ?`<p>השתתפות חובה · בהיעדרות מאושרת: <bdi>${selected.excused}</bdi></p>`:''
+  const editor=selected?`<dialog open class="panel shift-dialog" id="shift-editor" aria-labelledby="shift-title">
+    <div class="shift-dialog-heading"><h2 id="shift-title">${escape(selected.task.title)}</h2><a href="${calendarLink}" data-shift-close>סגירה</a></div>
+    <p>${escape(selected.task.team_name)} · <bdi>${selected.date} · ${shiftClock(selected.start,selected.date)}–${shiftClock(selected.stop,selected.date)}</bdi></p>
+    ${attendance}
+    ${personal?'':`<p>שובצו ${selected.people.length} מתוך ${selected.required}${selected.missing?` · <strong class="workspace-staffing-gap">חסרים: ${selected.missing}</strong>`:''}</p>
+    ${selected.people.length?`<ul>${selected.people.map(p=>`<li>${escape(p.first_name)} ${escape(p.last_name)}</li>`).join('')}</ul>`:selected.task.all_present?'<p>אין משתתפים משובצים.</p>':'<p>המשבצת פנויה.</p>'}`}
+    ${canEditTask&&!personal&&!selected.task.all_present?`<details class="shift-edit-options"${params?.has('staffError')?' open':''}><summary>${selected.missing?'השלמת כוח אדם':'עריכת כוח אדם'}</summary>
+    <form method="post" action="/calendar/staffing"><input type="hidden" name="staff" value="${selected.task.id}">
+    <input type="hidden" name="starts" value="${selected.start}"><input type="hidden" name="stops" value="${selected.stop}">
+    <input type="hidden" name="shiftDate" value="${selected.date}">
+    ${[...viewParams].map(([name,value])=>`<input type="hidden" name="${name}" value="${escape(value)}">`).join('')}
+    <fieldset><legend>בחירת עובדים למשבצת</legend>${staffingPool(workspace.roster(context)).filter(p=>p.team_id===selected.task.team_id).map(p=>
+      `<label><input type="checkbox" name="person" value="${escape(p.id)}"${selected.people.some(member=>member.id===p.id)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
+    <button class="primary">שמירת כוח אדם</button>${selected.pinned?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
+    </form></details>`:''}</dialog>`:''
+  const events=personal?[]:workspace.events(context,startKey,endKey).filter(belongs)
+  const absences=workspace.approvedAbsences(account.id,personal?{role:'employee'}:context,startKey,endKey).filter(belongs)
+  const href=day=>`/calendar?mode=${mode}&amp;scope=${scope}&amp;date=${dateKey(day)}`
+  const periods={day:'יומי',week:'שבועי',month:'חודשי',range:'טווח נבחר'}
+  const controls=`<form class="workspace-calendar-filter" method="get" action="/calendar"><label>טווח<select name="mode">${Object.entries(periods).map(([id,text])=>`<option value="${id}"${mode===id?' selected':''}>${text}</option>`).join('')}</select></label>
+    <label>לוח<select name="scope">${choices.map(([id,text])=>`<option value="${id}"${id===scope?' selected':''}>${escape(text)}</option>`).join('')}</select></label>${mode==='day'?workspacePicker({name:'date',label:'תאריך',kind:'date',value:startKey}):`<input type="hidden" name="date" value="${anchorKey}">`}
+    ${mode==='range'?workspacePicker({name:'from',label:'מתאריך',kind:'date',value:params?.get('from')||startKey,next:'to'})+workspacePicker({name:'to',label:'עד תאריך',kind:'date',value:params?.get('to')||endKey}):''}<button>הצגה</button></form>`
+  const days=[]
+  for(let day=start;day<=end;day=plus(day,1)){
+    const date=dateKey(day),after=dateKey(plus(day,1))+'T00:00'
+    const taskItems=personal?[]:tasks.flatMap(task=>{const window=task.headcount?null:taskWindowOnDay(task,date);return window?[{task,window}]:[]})
+    const shiftItems=(shiftsByDay.get(date)||[]).map(shift=>({task:shift.task,window:[shiftClock(shift.start,date),shiftClock(shift.stop,date)],shift}))
+    const items=[...taskItems,...shiftItems].sort((a,b)=>a.window[0].localeCompare(b.window[0])).map(({task,window,shift})=>{
+      const names=shift&&!personal&&shift.people.length?`<small>${shift.people.map(p=>escape(p.first_name)+' '+escape(p.last_name)).join(', ')}</small>`:''
+      const gap=shift&&!personal&&shift.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${shift.missing}</strong>`:
+        !shift?'<small>שיבוץ טרם הופעל</small>':''
+      const content=`<bdi>${escape(window[0])}–${escape(window[1])}</bdi><strong>${escape(task.title)}</strong>${teamLabel(task)}${names}${gap}`
+      const link=shift?`${calendarLink}&amp;staff=${task.id}&amp;starts=${shift.start}&amp;stops=${shift.stop}#shift-editor`:''
+      return `<li class="workspace-event${link?' workspace-shift-card':''}">${link?`<a class="workspace-shift-link" href="${link}">${content}</a>`:content}</li>`
+    }).join('')+
+      events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off"><small>פעילות חד־פעמית</small><strong>${escape(event.title)}</strong>${teamLabel(event)}</li>`).join('')+
+      absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small><strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`).join('')
+    const dayHeading=`${weekday.format(day)} <small>${labels.format(day)}</small>`
+    days.push(`<section class="workspace-day"${date===dateKey(current)?' aria-current="date"':''}><h3>${mode==='day'?dayHeading:`<a href="/calendar?mode=day&amp;scope=${scope}&amp;date=${date}">${dayHeading}</a>`}</h3>${items?`<ul>${items}</ul>`:''}</section>`)
+  }
+  const blank=mode==='month'?'<div class="workspace-day workspace-day-pad" aria-hidden="true"></div>'.repeat(start.getUTCDay()):''
+  return `<div class="top workspace-calendar-top"><h2>${labels.formatRange(start,end)}</h2><nav class="controls" aria-label="פעולות בלוח">${previous?`<a href="${href(previous)}">הקודם</a><a href="${href(current)}">היום</a><a href="${href(next)}">הבא</a>`:''}<a href="${workloadLink}">עומסים בטווח הזה</a></nav></div>${controls}${editor}
+    ${invalid?'<p class="formError" role="alert">בחרו טווח תאריכים תקין של עד 366 ימים.</p>':''}
+    ${shiftsByDay.size||!personal&&tasks.some(task=>!task.headcount&&task.end_date>=startKey)||events.length||absences.length?'':'<p class="muted">אין פריטים בלוח בטווח הזה.</p>'}<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`
+}
+
+export function workloadTotals(workspace,account,context,first,last,team){
+  const roster=staffingPool(workspace.roster(context))
+  const totals=new Map(roster.filter(person=>(!team||person.team_id===team.id)&&
+    (context.role!=='employee'||person.id===account.id)).map(person=>[person.id,{person,hours:0,night:0}]))
+  const staffedTeams=new Set(roster.map(person=>person.team_id))
+  const teamsWithoutStaff=new Set()
+  let covered=0,needed=0
+  for(const shift of scopedShifts(workspace,account.id,context,workspace.tasks(context),last)){
+    if(shift.date<first||team&&team.id!==shift.task.team_id)continue
+    covered+=shift.people.length
+    needed+=shift.required
+    if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
+    for(const person of shift.people){
+      if(context.role==='employee'&&person.id!==account.id)continue
+      const total=totals.get(person.id)||{person,hours:0,night:0}
+      total.hours+=(shift.stop-shift.start)/3600000
+      total.night+=shift.night/3600000
+      totals.set(person.id,total)
+    }
+  }
+  const entries=[...totals.values()]
+  const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
+  const totalHours=entries.reduce((sum,total)=>sum+total.hours,0)
+  return {entries,maximum,totalHours,teamsWithoutStaff,covered,needed}
+}

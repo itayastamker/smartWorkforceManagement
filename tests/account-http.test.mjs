@@ -1,0 +1,154 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { openAccountDatabase } from '../src/account-db.mjs'
+
+test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 10000}, async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'workforce-http-'))
+  const database=join(directory,'test.sqlite')
+  const server=spawn(process.execPath,['src/account-server.mjs'],{
+    env:{...process.env,ACCOUNT_DB:database,ACCOUNT_PORT:'0'},
+    stdio:['ignore','pipe','inherit']
+  })
+  const exited=once(server,'exit')
+  t.after(async()=>{
+    server.kill()
+    await exited
+    await rm(directory,{recursive:true,force:true})
+  })
+  const lines=createInterface({input:server.stdout})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(5000)})
+  const origin=new URL(line.split(' ').at(-1)).origin
+  lines.close()
+  const request=(path,cookie,fields)=>fetch(origin+path,{
+    redirect:'manual',
+    headers:{origin,cookie},
+    ...(fields?{method:'POST',body:new URLSearchParams(fields)}:{})
+  })
+  async function register(firstName){
+    const response=await request('/register','',{
+      firstName,lastName:'Synthetic',email:firstName+'@example.test',password:'synthetic-test-password'
+    })
+    assert.equal(response.status,303)
+    return response.headers.get('set-cookie').split(';')[0]
+  }
+  const ownerCookie=await register('Owner')
+  const workerCookie=await register('Worker')
+  await register('Manager')
+  const db=openAccountDatabase(database)
+  let worker
+  try{
+    worker=db.prepare('SELECT id FROM accounts WHERE email=?').get('worker@example.test').id
+    db.exec(`INSERT INTO workspace_owner SELECT 1,id FROM accounts WHERE email='owner@example.test';
+      INSERT INTO account_teams VALUES (1,'Source'),(2,'Destination');`)
+    db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(worker)
+    db.exec("INSERT INTO account_memberships SELECT id,2,'manager' FROM accounts WHERE email='manager@example.test'")
+  }finally{db.close()}
+  const directoryPage=await (await request('/people',ownerCookie)).text()
+  assert.ok(directoryPage.includes(`href="/profile?id=${worker}"`))
+  assert.match(directoryPage,/העברה למסגרת אחרת/)
+  assert.match(directoryPage,/<header>.*class="workspace-account-switch"/)
+  assert.doesNotMatch(directoryPage,/id="account-preview"/)
+  assert.ok(directoryPage.includes(`<option value="${worker}">Worker Synthetic`))
+  const profile=await request('/profile?id='+worker,ownerCookie)
+  assert.equal(profile.status,200)
+  assert.match(await profile.text(),/Worker Synthetic/)
+  const transfer={accountId:worker,previousTeam:'1',previousRole:'employee',team:'2'}
+  assert.equal((await request('/people/transfer-inline',workerCookie,transfer)).status,403)
+  const moved=await request('/people/transfer-inline',ownerCookie,transfer)
+  assert.equal(moved.status,303)
+  assert.equal(moved.headers.get('location'),'/people?openTeam=2#team-2')
+  const destination=await (await request(moved.headers.get('location'),ownerCookie)).text()
+  assert.match(destination,/id="team-2"[^>]*><details open>/)
+  assert.match(await (await request('/people',workerCookie)).text(),/Destination/)
+  assert.equal((await request('/people/transfer-inline',ownerCookie,transfer)).status,400)
+  assert.equal((await request('/people/preview',workerCookie,{accountId:worker})).status,403)
+  const preview=await request('/people/preview',ownerCookie,{accountId:worker})
+  assert.equal(preview.status,303)
+  const previewMarker=preview.headers.get('set-cookie').split(';')[0]
+  const previewSession=ownerCookie+'; '+previewMarker
+  const previewPage=await (await request('/people',previewSession)).text()
+  assert.match(previewPage,/Worker Synthetic · בדיקה/)
+  assert.match(previewPage,/Destination/)
+  assert.doesNotMatch(previewPage,/Source|ניהול צוותים ושיוכים/)
+  assert.equal((await request('/people/teams',previewSession,{name:'Unexpected'})).status,403)
+  assert.doesNotMatch(await (await request('/people',workerCookie+'; '+previewMarker)).text(),/workspace-account-switch/)
+  assert.equal((await request('/requests',previewSession,{
+    start:'2090-04-05',end:'2090-04-05',reason:'Synthetic leave from switcher'
+  })).status,303)
+  assert.match(await (await request('/requests',workerCookie)).text(),/Synthetic leave from switcher/)
+  const leavePreview=await request('/people/preview',previewSession,{})
+  assert.equal(leavePreview.status,303)
+  assert.match(leavePreview.headers.get('set-cookie'),/Max-Age=0/)
+  const task=await request('/tasks',ownerCookie,{title:'Synthetic office coverage',team:'2',mode:'daily',
+    start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:'2'})
+  assert.equal(task.status,303)
+  const calendar='/calendar?mode=day&date=2090-04-05'
+  assert.equal(task.headers.get('location'),calendar+'&scope=team-2')
+  const teamSchedule=await (await request(calendar,ownerCookie)).text()
+  assert.match(teamSchedule,/Synthetic office coverage/)
+  assert.match(teamSchedule,/חסרים לשיבוץ: 1/)
+  const [,staffLink]=teamSchedule.match(/class="workspace-shift-link" href="([^"]+#shift-editor)"/)
+  assert.doesNotMatch(teamSchedule,/עריכת משימה|השלמת כוח אדם|עריכת כוח אדם/)
+  assert.doesNotMatch(await (await request(calendar,workerCookie)).text(),/השלמת כוח אדם|עריכת כוח אדם/)
+  const editorUrl=new URL(staffLink.replaceAll('&amp;','&'),origin)
+  const shiftDetails=await (await request(editorUrl.pathname+editorUrl.search,ownerCookie)).text()
+  assert.match(shiftDetails,/<dialog open class="panel shift-dialog"/)
+  assert.match(shiftDetails,/<summary>השלמת כוח אדם<\/summary>/)
+  assert.match(shiftDetails,/בחירת עובדים למשבצת/)
+  assert.doesNotMatch(await (await request(editorUrl.pathname+editorUrl.search,workerCookie)).text(),/בחירת עובדים למשבצת/)
+  const selection=Object.fromEntries(editorUrl.searchParams)
+  assert.equal((await request('/calendar/staffing',workerCookie,selection)).status,400)
+  assert.equal((await request('/calendar/staffing',ownerCookie,{...selection,person:'not-in-team'})).status,400)
+  assert.equal((await request('/calendar/staffing',ownerCookie,selection)).status,303)
+  assert.match(await (await request(calendar,ownerCookie)).text(),/חסרים לשיבוץ: 2/)
+  const loadUrl='/workload?mode=day&date=2090-04-05&scope=team-2'
+  assert.match(await (await request(loadUrl,ownerCookie)).text(),/אין שיבוצים בטווח/)
+  assert.equal((await request('/calendar/staffing',ownerCookie,{...selection,person:worker})).status,303)
+  const workload=await (await request(loadUrl,ownerCookie)).text()
+  assert.match(workload,/תאריך לתצוגה/)
+  assert.match(workload,/Worker Synthetic<\/th>\s*<td class="workload-graphic"><span class="workload-track"[^\n]*\s*<td>8<\/td>/)
+  assert.equal((await request('/calendar/staffing',ownerCookie,{...selection,reset:'1'})).status,303)
+  assert.match(await (await request(calendar+'&scope=personal',workerCookie)).text(),/Synthetic office coverage/)
+  const defaultTask=await request('/tasks',ownerCookie,{title:'Default staffing',team:'2',mode:'daily',
+    start:'2090-04-06',end:'2090-04-06',fromTime:'08:00',toTime:'12:00'})
+  assert.equal(defaultTask.status,303)
+  assert.match(await (await request('/calendar?mode=day&date=2090-04-06&scope=personal',workerCookie)).text(),/Default staffing/)
+  const editPage=await (await request('/tasks?edit=1',ownerCookie)).text()
+  assert.match(editPage,/action="\/tasks\/edit"/)
+  assert.match(editPage,/value="Synthetic office coverage"/)
+  const edits={taskId:1,title:'Updated office coverage',team:2,mode:'continuous',
+    start:'2090-04-05',end:'2090-04-05',fromTime:'09:00',toTime:'11:00',headcount:1}
+  assert.equal((await request('/tasks/edit',workerCookie,edits)).status,400)
+  assert.equal((await request('/tasks/edit',ownerCookie,{...edits,toTime:'08:00'})).status,400)
+  assert.equal((await request('/tasks/edit',ownerCookie,edits)).status,303)
+  const revised=await (await request(calendar,ownerCookie)).text()
+  assert.match(revised,/09:00–11:00.*Updated office coverage/)
+  assert.doesNotMatch(revised,/Synthetic office coverage|חסרים לשיבוץ/)
+  assert.equal((await request('/people/transfer-inline',ownerCookie,{...transfer,previousTeam:2,team:1})).status,303)
+  assert.match(await (await request(loadUrl,ownerCookie)).text(),/Manager Synthetic<\/th>[\s\S]*?<td>2<\/td>/)
+  assert.equal((await request('/tasks/edit',ownerCookie,{...edits,team:1})).status,303)
+  assert.match(await (await request(loadUrl.replace('team-2','team-1'),ownerCookie)).text(),/Worker Synthetic<\/th>[\s\S]*?<td>2<\/td>/)
+  await register('Replacement')
+  const seed=openAccountDatabase(database)
+  try{
+    seed.exec("INSERT INTO account_memberships SELECT id,1,'employee' FROM accounts WHERE email='replacement@example.test'")
+  }finally{seed.close()}
+  const manual={staff:1,date:'2090-04-05',starts:Date.parse('2090-04-05T09:00Z'),stops:Date.parse('2090-04-05T11:00Z'),person:worker}
+  assert.equal((await request('/calendar/staffing',ownerCookie,manual)).status,303)
+  assert.equal((await request('/people/transfer-inline',ownerCookie,transfer)).status,303)
+  const afterTransfer=await (await request(calendar,ownerCookie)).text()
+  assert.match(afterTransfer,/Updated office coverage.*Replacement Synthetic/)
+  const allLoads=await (await request('/workload?mode=day&date=2090-04-05',ownerCookie)).text()
+  assert.match(allLoads,/<h3>Source<\/h3>[\s\S]*?Replacement Synthetic<\/th>[\s\S]*?<td>2<\/td>/)
+  assert.match(allLoads,/<h3>Destination<\/h3>[\s\S]*?Worker Synthetic<\/th>[\s\S]*?<td>0<\/td>/)
+  const rangeUrl='/workload?mode=range&from=2090-04-05&scope=team-2'
+  assert.match(await (await request(rangeUrl,ownerCookie)).text(),/2090-04-05 – 2090-04-06/)
+  assert.match(await (await request(rangeUrl+'&to=2090-04-05',ownerCookie)).text(),/2090-04-05 – 2090-04-05/)
+  assert.match(await (await request('/workload?mode=range',ownerCookie)).text(),/יש לבחור תאריך התחלה תקין/)
+})
