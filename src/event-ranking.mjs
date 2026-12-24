@@ -1,0 +1,43 @@
+import { scopedShifts } from './workspace-calendar.mjs'
+import { parseDateInput,parseTimeInput } from './date-time-input.mjs'
+
+const hour=3600000
+const day=24*hour
+const dateOf=t=>new Date(t).toISOString().slice(0,10)
+export function rankStaff(db,workspace,actor,data){
+  const context=workspace.context(actor),team=Number(data.get('team'))
+  if(context.role!=='owner'&&!(context.role==='manager'&&context.team.team_id===team))return null
+  const date=parseDateInput(data.get('start')),last=parseDateInput(data.get('end'))
+  const from=parseTimeInput(data.get('fromTime')),to=parseTimeInput(data.get('toTime'))
+  if(!date||!last||!from||!to)return null
+  const start=Date.parse(date+'T'+from+'Z'),end=Date.parse(last+'T'+to+'Z')
+  if(end<=start||end-start>366*day||last.startsWith('9999'))return null
+  const since=start-7*day,until=dateOf(end+day)
+  const people=new Map(workspace.roster(context).filter(p=>p.team_id===team&&p.role==='employee')
+    .map(p=>[p.id,{id:p.id,hours:0,reason:''}]))
+  function record(id,a,b){
+    const p=people.get(id)
+    if(!p)return
+    p.hours+=Math.max(0,Math.min(start,b)-Math.max(since,a))/hour
+    if(a<end&&b>start)p.reason='חפיפה עם שיבוץ קיים'
+    else if(!p.reason&&a<end+8*hour&&b>start-8*hour)p.reason='פחות מ־8 שעות מנוחה'
+  }
+  const tasks=workspace.tasks(context).filter(t=>t.team_id===team)
+  for(const shift of scopedShifts(workspace,actor,context,tasks,until))
+    for(const person of shift.people)record(person.id,shift.start,shift.stop)
+  const events=db.prepare(`SELECT e.start_at,e.end_at,p.account_id FROM account_events e
+    LEFT JOIN event_participants p ON p.event_id=e.id WHERE e.team_id=? AND e.cancelled_at IS NULL
+    AND e.end_at>=? AND e.start_at<=?`).all(team,dateOf(since),until+'T23:59')
+  for(const e of events){
+    const a=Date.parse(e.start_at+'Z'),b=Date.parse(e.end_at+'Z')
+    if(e.account_id)record(e.account_id,a,b)
+    else for(const key of people.keys())record(key,a,b)
+  }
+  for(const r of workspace.approvedAbsences(actor,context,date,dateOf(end-1))){
+    const p=people.get(r.account_id)
+    if(p)p.reason='היעדרות מאושרת'
+  }
+  const rows=[...people.values()].sort((a,b)=>Number(!!a.reason)-Number(!!b.reason)||a.hours-b.hours)
+  const peak=Math.max(1,...rows.filter(p=>!p.reason).map(p=>p.hours))
+  return rows.map(p=>({...p,hours:+p.hours.toFixed(2),score:p.reason?0:Math.round(100*(1-p.hours/(peak+8)))}))
+}

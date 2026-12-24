@@ -90,7 +90,7 @@ function init(field) {
     if(!event.clipboardData)return
     event.preventDefault()
     const value=parse(event.clipboardData.getData('text'))
-    if(value){input.value=format(value);input.setCustomValidity('')}
+    if(value){input.value=format(value);input.setCustomValidity('');input.dispatchEvent(new Event('change',{bubbles:true}))}
     else{
       input.setCustomValidity(message);input.reportValidity();input.setCustomValidity('')
     }
@@ -168,24 +168,102 @@ if(taskForm){
 }
 document.addEventListener('pointerdown',event=>{if(active&&!active.field.contains(event.target))active.close()})
 
+
 const invitees=document.querySelector('[data-invitees]')
 if(invitees){
-  const form=invitees.closest('form')
-  const updateInvitees=()=>{
-    const selected=form.elements.audience.value==='selected'
-    invitees.hidden=!selected
-    let count=0,total=0
-    for(const label of invitees.querySelectorAll('[data-team]')){
-      const input=label.querySelector('input')
-      label.hidden=label.dataset.team!==form.elements.team.value
-      if(label.hidden)input.checked=false
-      input.disabled=!selected||label.hidden
-      if(!label.hidden)total++
-      if(input.checked)count++
-    }
-    invitees.querySelector('small').textContent=total?'נבחרו '+count+' מתוך '+total:'אין עובדים בצוות הזה'
-    form.querySelector('button[type="submit"],button.primary').disabled=!total||selected&&!count
+  const form=invitees.closest('form'),fields=form.elements
+  const count=form.querySelector('[data-count]'),publish=form.querySelector('[data-publish]')
+  const fill=form.querySelector('[data-fill]'),all=form.querySelector('[data-all]')
+  const candidates=[...invitees.querySelectorAll('.candidate')].map(row=>({
+    row,pick:row.querySelector('[name=participant]'),must:row.querySelector('[name=mandatory]')
+  }))
+  let ready=false,ranked=[],version=0,timer
+  const needed=()=>Number(fields.needed.value)
+  const selected=()=>ranked.filter(c=>c.pick.checked)
+  function summary(){
+    if(!ready)return
+    const n=needed(),picks=selected(),available=ranked.filter(c=>!c.reason).length
+    const excess=picks.length-n
+    const problem=picks.some(c=>c.reason)?'יש להסיר משתתפים חסומים':
+      !Number.isInteger(n)||n<1?'יש לבחור כמות חיובית':
+      available<n?'חסרים '+(n-available)+' זמינים בצוות':
+      excess>0?'יש להסיר '+excess:excess<0?'נותרו '+(-excess)+' לבחירה':'השיבוץ מלא'
+    count.textContent='נבחרו '+picks.length+' מתוך '+n+' · חובה '+picks.filter(c=>c.must.checked).length+' · '+problem
+    publish.disabled=!!excess||!Number.isInteger(n)||n<1||picks.some(c=>c.reason)
+    fill.disabled=!(excess<0&&Number.isInteger(n))
+    all.disabled=!ranked.length||available!==ranked.length
   }
-  form.addEventListener('change',updateInvitees)
-  updateInvitees()
+  function refresh(){
+    const seq=++version
+    clearTimeout(timer)
+    ready=false
+    fill.disabled=all.disabled=publish.disabled=true
+    invitees.hidden=true
+    count.textContent='בחרו צוות והזינו טווח שעות ותאריכים תקין להצגת ההמלצות.'
+    const query=new URLSearchParams()
+    for(const key of ['team','start','end','fromTime','toTime'])query.set(key,fields.namedItem(key).value)
+    if(!parseDateInput(query.get('start'))||!parseDateInput(query.get('end'))||!parseTimeInput(query.get('fromTime'))||!parseTimeInput(query.get('toTime')))return
+    count.textContent='בודק זמינות ועומסים…'
+    timer=setTimeout(async()=>{
+      try{
+        const result=await fetch('/events/ranking?'+query)
+        const scores=await result.json()
+        if(seq!==version)return
+        if(!result.ok){count.textContent='בדקו את טווח הפעילות ואת הצוות שנבחר.';return}
+        ranked=[]
+        for(const c of candidates){
+          c.row.hidden=true
+          c.pick.disabled=c.must.disabled=true
+          if(c.row.dataset.team!==query.get('team'))c.pick.checked=c.must.checked=false
+        }
+        for(const score of scores){
+          const c=candidates.find(item=>item.pick.value===score.id)
+          if(!c)continue
+          ranked.push(c)
+          c.reason=score.reason
+          c.row.hidden=false
+          c.row.classList.toggle('blocked',!!score.reason)
+          c.pick.disabled=!!score.reason&&!c.pick.checked
+          c.must.disabled=!!score.reason&&!c.must.checked
+          c.row.querySelector('meter').value=score.score
+          c.row.querySelector('.rank span').textContent=(score.reason||'התאמה '+score.score+' מתוך 100')+' · '+score.hours+' שעות'
+          invitees.append(c.row)
+        }
+        ready=true
+        invitees.hidden=false
+        summary()
+      }catch{if(seq===version)count.textContent='טעינת ההמלצות נכשלה. רעננו את העמוד.'}
+    },180)
+  }
+  for(const c of candidates){
+    c.must.onchange=()=>{if(c.must.checked)c.pick.checked=true;summary()}
+    c.pick.onchange=()=>{
+      if(!c.pick.checked)c.must.checked=false
+      if(c.reason)c.pick.disabled=c.must.disabled=true
+      summary()
+    }
+  }
+  fill.onclick=()=>{
+    let left=needed()-selected().length
+    for(const c of ranked)if(left>0&&!c.pick.checked&&!c.reason){c.pick.checked=true;left--}
+    summary()
+  }
+  all.onclick=()=>{fields.needed.value=ranked.length;for(const c of ranked)c.pick.checked=true;summary()}
+  form.querySelector('[data-clear]').onclick=()=>{
+    for(const c of ranked)c.pick.checked=c.must.checked=false
+    summary()
+  }
+  fields.needed.oninput=()=>ready?summary():refresh()
+  form.addEventListener('submit',event=>{if(!event.submitter||event.submitter.name!=='send'&&publish.disabled)event.preventDefault()})
+  for(const name of ['team','start','end','fromTime','toTime']){
+    const input=fields.namedItem(name)
+    input.addEventListener('change',refresh)
+    input.addEventListener('input',refresh)
+  }
+  if(fields.draft){
+    for(const name of ['title','start','end','fromTime','toTime','needed'])fields.namedItem(name).readOnly=true
+    for(const option of fields.team.options)option.disabled=!option.selected
+    form.querySelectorAll('[data-picker-open],[data-all]').forEach(el=>el.hidden=true)
+  }
+  refresh()
 }

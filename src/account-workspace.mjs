@@ -1,3 +1,4 @@
+import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { scopedShifts } from './workspace-calendar.mjs'
 export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',reassigned:'הועברה לבדיקה בצוות החדש'}
@@ -40,6 +41,16 @@ export function accountWorkspace(db) {
     catch(error){db.exec('ROLLBACK');throw error}
   }
   return {
+    appointDeputy(actor,data){
+      const team=Number(data.get('team')),id=data.get('accountId')
+      return atomic(()=>{
+        if(owner.get()?.account_id!==actor||!activeTeam.get(team)||id===null)return 'אין הרשאה למינוי סגן.'
+        if(!id){db.prepare('DELETE FROM team_deputies WHERE team_id=?').run(team);return}
+        const member=membership.get(id)
+        if(member?.team_id!==team||member.role!=='employee')return 'יש לבחור עובד מהצוות.'
+        db.prepare('INSERT INTO team_deputies VALUES (?,?) ON CONFLICT(team_id) DO UPDATE SET account_id=excluded.account_id').run(team,id)
+      })
+    },
     canApprove(id){return Boolean(permission.get(id))},
     setApproval(actor,data){
       const id=data.get('accountId'),team=Number(data.get('team')),enabled=data.get('enabled')
@@ -56,7 +67,7 @@ export function accountWorkspace(db) {
     },
     roster(context) {
       return db.prepare(`
-        SELECT a.id,a.first_name,a.last_name,m.team_id,m.role,t.name AS team_name,d.photo IS NOT NULL AS has_photo FROM accounts a
+        SELECT a.id,a.first_name,a.last_name,m.team_id,m.role,EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.account_id=a.id) AS deputy,t.name AS team_name,d.photo IS NOT NULL AS has_photo FROM accounts a
         LEFT JOIN account_memberships m ON m.account_id=a.id LEFT JOIN account_teams t ON t.id=m.team_id
         LEFT JOIN account_profile_details d ON d.account_id=a.id
         WHERE a.id NOT IN (SELECT account_id FROM workspace_owner) AND (?='owner' OR m.team_id=?)
@@ -314,6 +325,8 @@ export function accountWorkspace(db) {
     },
     events(context,start='0001-01-01',end='9999-12-31') {
       return db.prepare(`SELECT e.*,t.name AS team_name,
+        (SELECT needed FROM event_requirements WHERE event_id=e.id) AS needed,
+        CASE WHEN ?<>'employee' THEN (SELECT group_concat(a.first_name||' '||a.last_name, ', ') FROM event_requirements r,json_each(r.mandatory) j JOIN accounts a ON a.id=j.value WHERE r.event_id=e.id) END AS required_names,
         CASE WHEN ?<>'employee' THEN (SELECT group_concat(a.first_name||' '||a.last_name, ', ')
           FROM event_participants p JOIN accounts a ON a.id=p.account_id WHERE p.event_id=e.id) END AS participants
         FROM account_events e JOIN account_teams t ON t.id=e.team_id
@@ -321,7 +334,15 @@ export function accountWorkspace(db) {
           AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
           AND (?<>'employee' OR NOT EXISTS (SELECT 1 FROM event_participants p WHERE p.event_id=e.id)
             OR EXISTS (SELECT 1 FROM event_participants p WHERE p.event_id=e.id AND p.account_id=?))
-        ORDER BY e.start_at,e.id`).all(context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null)
+        ORDER BY e.start_at,e.id`).all(context.role,context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null)
+    },
+    staffingQueue(context){
+      if(context.role==='employee')return []
+      return db.prepare("SELECT s.*,t.name AS team_name FROM staffing_requests s JOIN account_teams t ON t.id=s.team_id WHERE closed_at IS NULL AND (?='owner' OR s.team_id=?) ORDER BY start_at").all(context.role,context.team?.team_id??null)
+    },
+    dismissStaffing(actor,data){
+      if(owner.get()?.account_id!==actor)return 'רק המנהל הראשי יכול לבטל בקשה.'
+      if(!db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=? AND closed_at IS NULL').run(Number(data.get('draft'))).changes)return 'הבקשה כבר נסגרה.'
     },
     createEvent(id,context,data) {
       if(!['owner','manager'].includes(context.role))return 'אין הרשאה להוסיף פעילות.'
@@ -332,16 +353,40 @@ export function accountWorkspace(db) {
       if(startAt>=endAt)return 'שעת הסיום צריכה להיות אחרי שעת ההתחלה.'
       if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
       return atomic(()=>{
+        const current=this.context(id)
+        if(current.role!=='owner'&&!(current.role==='manager'&&current.team.team_id===team))return 'אין הרשאה לצוות הזה.'
+        const draft=data.get('draft')
+        const needed=Number(data.get('needed'))
+        if((draft||data.has('needed')||data.get('send'))&&(!Number.isSafeInteger(needed)||needed<1))return 'יש להזין מספר משתתפים חיובי.'
+        if(draft){
+          const pending=this.staffingQueue(current).find(s=>String(s.id)===draft)
+          if(!pending||pending.team_id!==team||pending.needed!==needed||pending.title!==title||pending.start_at!==startAt||pending.end_at!==endAt)
+            return 'הבקשה נסגרה או שפרטיה השתנו. יש לפתוח אותה מחדש.'
+        }
+        if(data.get('send')){
+          if(draft||current.role!=='owner'||!managerFor.get(team))return 'יש לבחור צוות עם מנהל כדי להעביר אליו את השיבוץ.'
+          db.prepare('INSERT INTO staffing_requests(team_id,title,start_at,end_at,needed,created_by) VALUES (?,?,?,?,?,?)').run(team,title,startAt,endAt,needed,id)
+          return
+        }
         const mode=data.get('audience')||'all'
         const available=new Set(db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='employee'").all(team).map(row=>row.account_id))
         const chosen=mode==='all'?[...available]:[...new Set(data.getAll('participant'))]
         if(!['all','selected'].includes(mode)||!chosen.length||chosen.some(key=>!available.has(key)))
           return 'יש לבחור לפחות משתתף אחד מהצוות שנבחר.'
+        const mandatory=[...new Set(data.getAll('mandatory'))]
+        if(mandatory.some(key=>!chosen.includes(key)))return 'כל משתתפי החובה צריכים להיות משובצים.'
+        if(needed&&chosen.length!==needed)return 'מספר המשתתפים שנבחרו צריך להתאים לכמות הנדרשת.'
+        const ranked=rankStaff(db,this,id,data)
+        if(!ranked)return 'טווח הפעילות אינו תקין.'
+        const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason)
+        if(blocked)return 'לא ניתן לשבץ משתתף עקב '+blocked.reason+'. יש לרענן את ההמלצות.'
         const inserted=db.prepare(`INSERT INTO account_events(team_id,title,start_at,end_at,created_by)
         SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives) RETURNING *`).get(title,startAt,endAt,id,team)
         if(!inserted)return 'הצוות שנבחר לא קיים.'
         const invite=db.prepare('INSERT INTO event_participants VALUES (?,?)')
         for(const key of chosen)invite.run(inserted.id,key)
+        db.prepare('INSERT INTO event_requirements VALUES (?,?,?)').run(inserted.id,chosen.length,JSON.stringify(mandatory))
+        if(draft)db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=?').run(Number(draft))
         announce(inserted)
       })
     },

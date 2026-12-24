@@ -103,6 +103,21 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     CREATE TRIGGER IF NOT EXISTS revoke_leave_on_transfer AFTER UPDATE OF team_id,role ON account_memberships
       WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role
       BEGIN DELETE FROM leave_approvers WHERE account_id=OLD.account_id; END;
+    CREATE TABLE IF NOT EXISTS team_deputies (
+      team_id INTEGER PRIMARY KEY REFERENCES account_teams(id),
+      account_id TEXT UNIQUE NOT NULL REFERENCES account_memberships(account_id) ON DELETE CASCADE
+    );
+    CREATE TRIGGER IF NOT EXISTS clear_deputy AFTER UPDATE OF team_id,role ON account_memberships
+      WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role
+      BEGIN DELETE FROM team_deputies WHERE account_id=OLD.account_id; END;
+    CREATE TABLE IF NOT EXISTS staffing_requests (
+      id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES account_teams(id),
+      title TEXT NOT NULL,start_at TEXT NOT NULL,end_at TEXT NOT NULL,needed INTEGER NOT NULL CHECK(needed>0),
+      created_by TEXT NOT NULL REFERENCES accounts(id), closed_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS event_requirements (
+      event_id INTEGER PRIMARY KEY REFERENCES account_events(id),needed INTEGER NOT NULL, mandatory TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS event_participants (
       event_id INTEGER NOT NULL REFERENCES account_events(id), account_id TEXT NOT NULL REFERENCES accounts(id),
       PRIMARY KEY(event_id,account_id)
