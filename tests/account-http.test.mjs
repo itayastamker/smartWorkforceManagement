@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { openAccountDatabase } from '../src/account-db.mjs'
 
-test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 10000}, async t=>{
+async function fixture(t){
   const directory=await mkdtemp(join(tmpdir(),'workforce-http-'))
   const database=join(directory,'test.sqlite')
   const server=spawn(process.execPath,['src/account-server.mjs'],{
@@ -37,6 +37,11 @@ test('the directory links to profiles and only the owner can transfer a member i
     assert.equal(response.status,303)
     return response.headers.get('set-cookie').split(';')[0]
   }
+  return {request,register,database,origin}
+}
+
+test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 10000}, async t=>{
+  const {request,register,database,origin}=await fixture(t)
   const ownerCookie=await register('Owner')
   const workerCookie=await register('Worker')
   const managerCookie=await register('Manager')
@@ -178,4 +183,52 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.doesNotMatch(await (await request('/tasks',managerCookie)).text(),/יצירת משימה חדשה|מחיקת משימה|עריכת משימה/)
   assert.equal((await request('/events',managerCookie,event)).status,403)
   assert.equal((await request('/tasks/cancel',managerCookie,{taskId:1})).status,400)
+})
+
+test('deputy labels and pending counts follow live delegated rights', {timeout: 10000}, async t=>{
+  const {request,register,database}=await fixture(t)
+  const ownerCookie=await register('Owner')
+  const workerCookie=await register('Worker')
+  const managerCookie=await register('Manager')
+  const deputyCookie=await register('Deputy')
+  const db=openAccountDatabase(database)
+  let worker, deputy
+  try{
+    worker=db.prepare('SELECT id FROM accounts WHERE email=?').get('worker@example.test').id
+    db.exec(`INSERT INTO workspace_owner SELECT 1,id FROM accounts WHERE email='owner@example.test';
+      INSERT INTO account_teams VALUES (1,'Source'),(2,'Destination');`)
+    db.prepare("INSERT INTO account_memberships VALUES (?,2,'employee')").run(worker)
+    db.exec("INSERT INTO account_memberships SELECT id,2,'manager' FROM accounts WHERE email='manager@example.test'")
+    deputy=db.prepare("SELECT id FROM accounts WHERE email='deputy@example.test'").get().id
+  }finally{db.close()}
+  assert.equal((await request('/requests',workerCookie,{
+    start:'2090-04-05',end:'2090-04-05',reason:'Synthetic leave'
+  })).status,303)
+  // All four sessions stay signed in through appointment, delegation and revocation.
+  const queue=async cookie=>{
+    const html=await (await request('/overview',cookie)).text()
+    return Number(html.match(/בקשות לטיפול<[/]small><strong>([0-9]+)<[/]strong>/)?.[1])
+  }
+  const assignment={accountId:deputy,role:'employee',team:'2'}
+  assert.equal((await request('/people/assign',ownerCookie,assignment)).status,303)
+  assert.equal((await request('/people/deputy',ownerCookie,{team:'2',accountId:deputy})).status,303)
+  const deputyPage=await (await request('/account',deputyCookie)).text()
+  assert.ok(deputyPage.includes('<dd>סגן מנהל הצוות</dd>'))
+  assert.ok(deputyPage.includes('סגן מנהל הצוות · Destination'))
+  assert.ok((await (await request('/profile?id='+deputy,ownerCookie)).text()).includes('<dd>סגן מנהל הצוות</dd>'))
+  const grant={team:'2',target:'deputy',accountId:deputy}
+  assert.equal(await queue(managerCookie),1)
+  assert.equal(await queue(deputyCookie),0)
+  assert.equal((await request('/people/permissions',managerCookie,{...grant,right:'approve'})).status,303)
+  assert.equal(await queue(deputyCookie),1)
+  assert.equal((await request('/requests',deputyCookie,{
+    start:'2090-04-08',end:'2090-04-08',reason:'Synthetic absence'
+  })).status,303)
+  assert.equal(await queue(deputyCookie),1)
+  assert.equal((await request('/requests/review',deputyCookie,{requestId:2,decision:'approve'})).status,400)
+  assert.equal((await request('/people/permissions',managerCookie,grant)).status,303)
+  assert.equal(await queue(deputyCookie),0)
+  assert.equal((await request('/requests/review',deputyCookie,{requestId:1,decision:'approve'})).status,400)
+  assert.equal((await request('/people/deputy',ownerCookie,{team:'2',accountId:''})).status,303)
+  assert.ok(!(await (await request('/account',deputyCookie)).text()).includes('סגן מנהל הצוות'))
 })

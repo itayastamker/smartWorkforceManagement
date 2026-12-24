@@ -2,6 +2,8 @@ import { hasEvents } from './permissions.mjs'
 export const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 export const roleLabels = {owner:'מנהל ראשי',manager:'מנהל צוות',employee:'עובד'}
 
+export const displayRole = person => person.deputy ? 'סגן מנהל הצוות' : roleLabels[person.role || 'employee']
+
 const links = [
   ['overview','◫','תמונת מצב'],['calendar','▦','לוח זמנים'],['people','♙','כוח אדם'],
   ['workload','▥','חלוקת עומסים'],['tasks','☷','משימות'],['events','◇','פעילויות חד־פעמיות'],
@@ -17,7 +19,7 @@ export function renderWorkspaceLayout({view,title,content,account,context,accoun
     `<a class="workspace-account workspace-account-name" href="/account">${accountAvatar}${name}</a>`
   return `<header><strong>מערכת ניהול כוח אדם</strong>${accountMenu}</header>
     <div class="shell workspace-layout"><aside class="workspace-sidebar" id="appNavigation">
-      <div class="profile workspace-profile-card">${accountAvatar}<div><b>${name}</b><small>${roleLabels[context.role]}${context.team?' · '+escapeHtml(context.team.team_name):''}</small></div></div>
+      <div class="profile workspace-profile-card">${accountAvatar}<div><b>${name}</b><small>${displayRole(context)}${context.team?' · '+escapeHtml(context.team.team_name):''}</small></div></div>
       <nav aria-label="ניווט ראשי">${navigation}<form method="post" action="/notifications/read"><button${view==='notifications'?' aria-current="page"':''}><span aria-hidden="true">◉</span>התראות${unread?` <em>(${unread})</em>`:''}</button></form></nav>
     </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1></div>${content}</main></div>`
 }

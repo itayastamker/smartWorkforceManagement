@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
 import { accountWorkspace, requestLabels } from './account-workspace.mjs'
-import { escapeHtml as esc, renderWorkspaceLayout, roleLabels as roles } from './workspace-layout.mjs'
+import { escapeHtml as esc, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { calendarPeriod, renderWorkspaceCalendar, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput } from './date-time-input.mjs'
@@ -106,7 +106,7 @@ function renderDirectory(account,context,params){
   const openTeam=params?.get('openTeam'),retryPerson=params?.get('transferPerson')
   const matches=p=>!lower||`${p.first_name} ${p.last_name}`.toLocaleLowerCase('he-IL').includes(lower)
   const card=(p,style='')=>{
-    const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${p.deputy?'סגן מנהל הצוות':roles[p.role||'employee']}</small></span>`
+    const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${displayRole(p)}</small></span>`
     if(!isOwner||p.team_id==null)return `<a class="org-person org-profile-link ${style}" href="${profileUrl(p.id)}">${content}<span class="org-profile-arrow" aria-hidden="true">←</span></a>`
     const destinations=teams.filter(team=>team.id!==p.team_id)
     const open=retryPerson===p.id?' open':''
@@ -196,7 +196,7 @@ function renderPersonProfile(p,viewer,context) {
   const history=context.role==='owner'&&p.role!=='owner'?workspace.membershipHistory(p.id):[]
   const management=context.role==='owner'&&p.role!=='owner'?`<section class="panel"><h2>שיוך ותפקיד</h2>${membershipForm(p,workspace.teams())}${history.length?`<details><summary>היסטוריית שיוך</summary><ul>${history.map(change=>`<li>${esc(change.from_name||'ללא שיוך')} → ${esc(change.to_name)} · ${roles[change.to_role]} · ${esc(change.first_name)} ${esc(change.last_name)} · ${esc(change.created_at)} UTC</li>`).join('')}</ul></details>`:''}</section>`:''
   return `<p><a href="/people">חזרה לעץ כוח האדם</a></p><section class="panel profile-details">${avatar(p,'profile-photo-large')}<h2>${displayName(p)}</h2><dl>
-    <dt>תפקיד</dt><dd>${roles[p.role]}</dd><dt>צוות</dt><dd>${esc(p.team_name||'ללא שיוך לצוות')}</dd>
+    <dt>תפקיד</dt><dd>${displayRole(p)}</dd><dt>צוות</dt><dd>${esc(p.team_name||'ללא שיוך לצוות')}</dd>
     ${p.manager_id&&p.manager_id!==p.id?`<dt>מנהל ישיר</dt><dd><a href="${profileUrl(p.manager_id)}">${esc(p.manager_first_name)} ${esc(p.manager_last_name)}</a></dd>`:''}
     </dl>${p.id===viewer.id?'<p><a href="/account">עריכת החשבון שלי</a></p>':''}</section>${management}${privateDetails}`
 }
@@ -208,11 +208,17 @@ function activeRequests(account,context){
   ))
 }
 
+function deputyCanReview(context,r){
+  return context.deputy && !r.cancelled && r.status==='review' && r.account_id!==context.accountId &&
+    context.rights.some(key=>key==='approve'||key==='reject')
+}
+
 function renderOverview(account,context){
   const people=workspace.roster(context),requests=activeRequests(account,context)
   const absenceOwners=new Set(requests.filter(r=>r.status==='approved').map(r=>r.account_id))
   const absent=people.filter(p=>absenceOwners.has(p.id)).length
-  const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':context.role==='owner'&&r.status==='final').length
+  const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
+    context.role==='owner'?r.status==='final':deputyCanReview(context,r)).length
   const counters=[['neutral','כלל האנשים',people.length],['green','אנשים בזמינות',people.length-absent],['blue','אנשים נעדרים באישור',absent],['amber','בקשות לטיפול',awaiting]]
   const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
   const pendingStaff=workspace.staffingQueue(context).length
@@ -407,7 +413,7 @@ function renderWorkspace(view,account,context,params) {
     })
     const rows=visible.map(r=>{
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
-      const deputy=!r.cancelled&&r.account_id!==account.id&&r.status==='review'&&context.role==='employee'
+      const deputy=deputyCanReview(context,r)
       const buttons=[
         (first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':'',
         first?'<button name="decision" value="forward">העברה לאישור סופי</button>':'',
@@ -423,7 +429,7 @@ function renderWorkspace(view,account,context,params) {
     return `${submit}<nav class="filters workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
   }
   const details=workspace.profileDetails(account.id)
-  return `${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<p>מחובר/ת בתור <strong>${esc(account.first_name)} ${esc(account.last_name)}</strong></p><dl><dt>תפקיד</dt><dd>${roles[context.role]}</dd>
+  return `${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<p>מחובר/ת בתור <strong>${esc(account.first_name)} ${esc(account.last_name)}</strong></p><dl><dt>תפקיד</dt><dd>${displayRole(context)}</dd>
     <dt>צוות</dt><dd>${context.team?esc(context.team.team_name):'ללא שיוך לצוות'}</dd><dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd><dt>אימייל</dt><dd><bdi>${esc(account.email)}</bdi></dd></dl>
     <form method="post" action="/account/profile" enctype="multipart/form-data"><label>שם פרטי<input name="firstName" maxlength="60" value="${esc(account.first_name)}" required></label><label>שם משפחה<input name="lastName" maxlength="60" value="${esc(account.last_name)}" required></label>
     <label>תעודת זהות לדוגמה<input name="identityNumber" maxlength="30" value="${esc(details?.identity_number||'')}"></label><label>מספר אישי לדוגמה<input name="personalNumber" maxlength="30" value="${esc(details?.personal_number||'')}"></label>

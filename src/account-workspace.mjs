@@ -13,6 +13,7 @@ const photoMatches=(type,bytes)=>{
 export function accountWorkspace(db) {
   const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
   const rights=permissions(db)
+  const deputySeat=db.prepare('SELECT 1 FROM team_deputies WHERE team_id=? AND account_id=?')
   const membership = db.prepare(`
     SELECT m.team_id,m.role,t.name AS team_name FROM account_memberships m JOIN account_teams t ON t.id=m.team_id WHERE m.account_id=?
   `)
@@ -100,7 +101,8 @@ export function accountWorkspace(db) {
     },
     context(id) {
       const team = membership.get(id)
-      return {accountId:id,rights:rights.read(id),role:owner.get()?.account_id===id?'owner':team?.role||'employee',team}
+      const deputy=team?.role==='employee' && Boolean(deputySeat.get(team.team_id,id))
+      return {accountId:id,deputy,rights:rights.read(id),role:owner.get()?.account_id===id?'owner':team?.role||'employee',team}
     },
     roster(context) {
       return db.prepare(`
@@ -114,6 +116,7 @@ export function accountWorkspace(db) {
     visibleProfile(viewer,target,context) {
       return db.prepare(`
         SELECT a.id,a.first_name,a.last_name,m.team_id,t.name AS team_name,
+          EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.account_id=a.id AND dep.team_id=m.team_id) AS deputy,
           CASE WHEN o.account_id IS NOT NULL THEN 'owner' ELSE COALESCE(m.role,'employee') END AS role,
           manager.id AS manager_id,manager.first_name AS manager_first_name,manager.last_name AS manager_last_name,
           d.photo IS NOT NULL AS has_photo
