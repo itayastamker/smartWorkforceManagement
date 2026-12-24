@@ -178,17 +178,19 @@ if(invitees){
     row,pick:row.querySelector('[name=participant]'),must:row.querySelector('[name=mandatory]')
   }))
   let ready=false,ranked=[],version=0,timer
+  const invitedOwner=()=>fields.inviteOwner?.checked?1:0
+  if(fields.inviteOwner)fields.inviteOwner.onchange=summary
   const needed=()=>Number(fields.needed.value)
   const selected=()=>ranked.filter(c=>c.pick.checked)
   function summary(){
     if(!ready)return
     const n=needed(),picks=selected(),available=ranked.filter(c=>!c.reason).length
-    const excess=picks.length-n
+    const excess=picks.length+invitedOwner()-n
     const problem=picks.some(c=>c.reason)?'יש להסיר משתתפים חסומים':
       !Number.isInteger(n)||n<1?'יש לבחור כמות חיובית':
-      available<n?'חסרים '+(n-available)+' זמינים בצוות':
+      available+invitedOwner()<n?'חסרים '+(n-available-invitedOwner())+' זמינים בצוות':
       excess>0?'יש להסיר '+excess:excess<0?'נותרו '+(-excess)+' לבחירה':'השיבוץ מלא'
-    count.textContent='נבחרו '+picks.length+' מתוך '+n+' · חובה '+picks.filter(c=>c.must.checked).length+' · '+problem
+    count.textContent='נבחרו '+(picks.length+invitedOwner())+' מתוך '+n+' · חובה '+picks.filter(c=>c.must.checked).length+' · '+problem
     publish.disabled=!!excess||!Number.isInteger(n)||n<1||picks.some(c=>c.reason)
     fill.disabled=!(excess<0&&Number.isInteger(n))
     all.disabled=!ranked.length||available!==ranked.length
@@ -244,12 +246,13 @@ if(invitees){
     }
   }
   fill.onclick=()=>{
-    let left=needed()-selected().length
+    let left=needed()-selected().length-invitedOwner()
     for(const c of ranked)if(left>0&&!c.pick.checked&&!c.reason){c.pick.checked=true;left--}
     summary()
   }
-  all.onclick=()=>{fields.needed.value=ranked.length;for(const c of ranked)c.pick.checked=true;summary()}
+  all.onclick=()=>{fields.needed.value=ranked.length+invitedOwner();for(const c of ranked)c.pick.checked=true;summary()}
   form.querySelector('[data-clear]').onclick=()=>{
+    if(fields.inviteOwner)fields.inviteOwner.checked=false
     for(const c of ranked)c.pick.checked=c.must.checked=false
     summary()
   }
@@ -291,3 +294,22 @@ document.querySelectorAll('.rights-list form').forEach(form=>{
   })
 })
 document.querySelector('#access-dialog .rights-list[open]')?.scrollIntoView({block:'nearest'})
+
+const actionAlerts=document.getElementById('action-alerts')
+if(actionAlerts){
+  let lastAlerts=actionAlerts.innerHTML
+  async function refreshAlerts(){
+    if(document.hidden)return
+    try{
+      const response=await fetch('/activity-alerts',{cache:'no-store'})
+      if(!response.ok)return
+      const next=await response.text()
+      if(next!==lastAlerts){
+        actionAlerts.innerHTML=next
+        lastAlerts=next
+      }
+    }catch{ /* Keep pending actions visible while offline. */ }
+  }
+  setInterval(refreshAlerts,30000)
+  document.addEventListener('visibilitychange',refreshAlerts)
+}

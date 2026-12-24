@@ -226,3 +226,9 @@ body .workspace-main button:not(.primary,[aria-pressed=true],[aria-current],.dan
 #access-dialog .rights-list label:has(:disabled) {opacity:.65;cursor:not-allowed}
 #access-dialog .rights-list input[type=checkbox] {width:18px;height:18px;accent-color:#50d99b;flex-shrink:0}
 #access-dialog .rights-list button.primary {width:100%;position:sticky;bottom:0;min-height:44px}
+
+#action-alerts:not(:empty) {display:grid;gap:9px;margin:8px 0 18px}
+body .workspace-main #action-alerts a.action-alert {justify-content:flex-start;padding:13px 16px;background:#40331f;color:#ffdf9a;border:1px solid #ba904b;border-inline-start:5px solid #ffbe55}
+.workspace-main .invite-chief {display:flex;align-items:center;gap:10px;padding:13px;background:#1d2e45;border:1px solid #446488;border-radius:10px;cursor:pointer}
+.workspace-main .invite-chief input[type=checkbox] {width:18px;height:18px;accent-color:#51d99e}
+.invite-card {border-inline-start:4px solid #51d99e}

@@ -28,6 +28,7 @@ export function rankStaff(db,workspace,actor,data){
     for(const person of shift.people)record(person.id,shift.start,shift.stop)
   const events=db.prepare(`SELECT e.start_at,e.end_at,p.account_id FROM account_events e
     LEFT JOIN event_participants p ON p.event_id=e.id WHERE e.team_id=? AND e.cancelled_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM event_replies r WHERE r.event_id=e.id AND r.account_id=p.account_id AND r.status='declined')
     AND e.end_at>=? AND e.start_at<=?`).all(team,dateOf(since),until+'T23:59')
   for(const e of events){
     const a=Date.parse(e.start_at+'Z'),b=Date.parse(e.end_at+'Z')

@@ -33,9 +33,13 @@ export function accountWorkspace(db) {
   function notify(recipients,actor,request,message) {
     for(const id of new Set(recipients))if(id&&id!==actor)publish.run(id,request,message)
   }
+  const alert=db.prepare('INSERT INTO activity_alerts(account_id,team_id,message) VALUES (?,?,?)')
   function announce(event,cancelled=false){
     const message=(cancelled?'ביטול זימון':'זימון')+' · '+event.title+' · '+event.start_at.replace('T',' ')+' – '+event.end_at.replace('T',' ')
-    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id WHERE m.team_id=? AND m.role='employee' AND p.event_id=?").run(event.id,message,event.team_id,event.id)
+    db.prepare(`INSERT INTO event_notices(account_id,event_id,message)
+      SELECT r.account_id,r.event_id,? FROM event_replies r JOIN workspace_owner o ON o.account_id=r.account_id
+      WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
+    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id WHERE m.team_id=? AND m.role='employee' AND p.event_id=? AND NOT EXISTS(SELECT 1 FROM event_replies r WHERE r.event_id=p.event_id AND r.account_id=p.account_id AND r.status='declined')").run(event.id,message,event.team_id,event.id)
   }
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
@@ -368,18 +372,52 @@ export function accountWorkspace(db) {
         WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
       if(!result.changes)return 'המשימה כבר אינה פעילה או שאינה שייכת לצוות שלך.'
     },
+    pendingInvites(id){
+      return db.prepare(`SELECT e.*,a.first_name,a.last_name FROM event_replies r JOIN account_events e ON e.id=r.event_id
+        JOIN accounts a ON a.id=e.created_by
+        WHERE r.account_id=? AND r.status='pending' AND e.cancelled_at IS NULL
+        AND (EXISTS(SELECT 1 FROM workspace_owner o WHERE o.account_id=r.account_id)
+          OR EXISTS(SELECT 1 FROM account_memberships m WHERE m.account_id=r.account_id AND m.team_id=e.team_id))
+        ORDER BY e.start_at`).all(id)
+    },
+    replyToInvite(id,data){
+      const eventId=Number(data.get('eventId')),answer=data.get('answer')
+      if(!['accepted','declined'].includes(answer))return 'יש לבחור אישור או דחייה.'
+      return atomic(()=>{
+        const event=this.pendingInvites(id).find(e=>e.id===eventId)
+        if(!event)return 'הזימון כבר נענה או בוטל.'
+        if(answer==='accepted'&&db.prepare(`SELECT 1 FROM event_participants p JOIN account_events e ON e.id=p.event_id
+          LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
+          WHERE p.account_id=? AND e.id<>? AND e.cancelled_at IS NULL AND e.start_at<? AND e.end_at>?
+            AND COALESCE(r.status,'accepted')='accepted'`).get(id,eventId,event.end_at,event.start_at))
+          return 'כבר אישרת פעילות אחרת בשעות האלה.'
+        db.prepare("UPDATE event_replies SET status=?,answered_at=CURRENT_TIMESTAMP WHERE event_id=? AND account_id=? AND status='pending'").run(answer,eventId,id)
+        db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=?').run(id,eventId)
+        const person=db.prepare('SELECT first_name,last_name FROM accounts WHERE id=?').get(id)
+        const result=answer==='accepted'?'אישור השתתפות':'דחיית זימון'
+        alert.run(event.created_by,event.team_id,result+' · '+person.first_name+' '+person.last_name+' · '+event.title)
+      })
+    },
+    eventResponses(eventId){
+      return db.prepare(`SELECT a.first_name,a.last_name,r.status FROM event_replies r
+        JOIN accounts a ON a.id=r.account_id WHERE r.event_id=? ORDER BY a.first_name,a.last_name`).all(eventId)
+    },
     events(context,start='0001-01-01',end='9999-12-31') {
       return db.prepare(`SELECT e.*,t.name AS team_name,
+        (SELECT status FROM event_replies WHERE event_id=e.id AND account_id=?) AS my_reply,
         (SELECT needed FROM event_requirements WHERE event_id=e.id) AS needed,
         CASE WHEN ?<>'employee' THEN (SELECT group_concat(a.first_name||' '||a.last_name, ', ') FROM event_requirements r,json_each(r.mandatory) j JOIN accounts a ON a.id=j.value WHERE r.event_id=e.id) END AS required_names,
         CASE WHEN ?<>'employee' THEN (SELECT group_concat(a.first_name||' '||a.last_name, ', ')
-          FROM event_participants p JOIN accounts a ON a.id=p.account_id WHERE p.event_id=e.id) END AS participants
+          FROM event_participants p JOIN accounts a ON a.id=p.account_id
+          LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
+          WHERE p.event_id=e.id AND COALESCE(r.status,'accepted')='accepted') END AS participants
         FROM account_events e JOIN account_teams t ON t.id=e.team_id
         WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
           AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
           AND (?<>'employee' OR NOT EXISTS (SELECT 1 FROM event_participants p WHERE p.event_id=e.id)
             OR EXISTS (SELECT 1 FROM event_participants p WHERE p.event_id=e.id AND p.account_id=?))
-        ORDER BY e.start_at,e.id`).all(context.role,context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null)
+          AND (?<>'employee' OR COALESCE(my_reply,'')<>'declined')
+        ORDER BY e.start_at,e.id`).all(context.accountId??null,context.role,context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null,context.role)
     },
     staffingQueue(context){
       if(!context.rights?.includes('fillEvent'))return []
@@ -410,14 +448,21 @@ export function accountWorkspace(db) {
         }
         if(data.get('send')){
           if(draft||current.role!=='owner'||!managerFor.get(team))return 'יש לבחור צוות עם מנהל כדי להעביר אליו את השיבוץ.'
+          const manager=managerFor.get(team).account_id
+          if(!rights.read(manager).includes('fillEvent'))return 'יש להעניק למנהל הרשאה לשיבוץ פעילות שהתקבלה.'
+          alert.run(manager,team,'משימה חדשה לשיבוץ · '+title+' · '+startAt.replace('T',' ')+' · נדרשים '+needed)
           db.prepare('INSERT INTO staffing_requests(team_id,title,start_at,end_at,needed,created_by) VALUES (?,?,?,?,?,?)').run(team,title,startAt,endAt,needed,id)
           return
         }
         const mode=data.get('audience')||'all'
         const available=new Set(db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='employee'").all(team).map(row=>row.account_id))
         const chosen=mode==='all'?[...available]:[...new Set(data.getAll('participant'))]
-        if(!['all','selected'].includes(mode)||!chosen.length||chosen.some(key=>!available.has(key)))
+        const requestReplies=current.role!=='owner'&&!draft
+        const inviteOwner=requestReplies&&data.get('inviteOwner')==='1'
+        if(inviteOwner&&!owner.get())return 'לא מוגדר מנהל ראשי.'
+        if(!['all','selected'].includes(mode)||(!chosen.length&&!inviteOwner)||chosen.some(key=>!available.has(key)))
           return 'יש לבחור לפחות משתתף אחד מהצוות שנבחר.'
+        if(inviteOwner)chosen.push(owner.get().account_id)
         const mandatory=[...new Set(data.getAll('mandatory'))]
         if(mandatory.some(key=>!chosen.includes(key)))return 'כל משתתפי החובה צריכים להיות משובצים.'
         if(needed&&chosen.length!==needed)return 'מספר המשתתפים שנבחרו צריך להתאים לכמות הנדרשת.'
@@ -429,7 +474,11 @@ export function accountWorkspace(db) {
         SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives) RETURNING *`).get(title,startAt,endAt,id,team)
         if(!inserted)return 'הצוות שנבחר לא קיים.'
         const invite=db.prepare('INSERT INTO event_participants VALUES (?,?)')
-        for(const key of chosen)invite.run(inserted.id,key)
+        const ask=db.prepare('INSERT INTO event_replies(event_id,account_id) VALUES (?,?)')
+        for(const key of chosen){
+          invite.run(inserted.id,key)
+          if(requestReplies)ask.run(inserted.id,key)
+        }
         db.prepare('INSERT INTO event_requirements VALUES (?,?,?)').run(inserted.id,chosen.length,JSON.stringify(mandatory))
         if(draft)db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=?').run(Number(draft))
         announce(inserted)
@@ -446,12 +495,13 @@ export function accountWorkspace(db) {
       })
     },
     unread(id) {
-      return db.prepare('SELECT COUNT(*) AS count FROM workspace_notices WHERE account_id=? AND read_at IS NULL').get(id).count
+      return db.prepare('SELECT COUNT(*) AS count FROM all_workspace_notices WHERE account_id=? AND read_at IS NULL').get(id).count
     },
     notifications(id) {
-      return db.prepare('SELECT message,created_at,read_at,event_date FROM workspace_notices WHERE account_id=? ORDER BY created_at DESC,id DESC LIMIT 100').all(id)
+      return db.prepare('SELECT message,created_at,read_at,event_date FROM all_workspace_notices WHERE account_id=? ORDER BY created_at DESC,id DESC LIMIT 100').all(id)
     },
     readNotifications(id) {
+      db.prepare('UPDATE activity_alerts SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
     },

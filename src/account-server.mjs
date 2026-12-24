@@ -31,6 +31,12 @@ const previewCookie = (id, age) => `workforce_preview=${id}; HttpOnly; SameSite=
 const testAccounts = db.prepare(`SELECT id,email,first_name,last_name FROM accounts
   WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>? ORDER BY first_name,last_name,id`)
 
+function actionAlerts(account,context){
+  const queue=context.role==='manager'?workspace.staffingQueue(context):[]
+  const invites=workspace.pendingInvites(account.id)
+  return (queue.length?`<a class="action-alert" href="/events?draft=${queue[0].id}">ממתינות לשיבוץ · ${queue.length} · ${esc(queue[0].title)} ←</a>`:'')+
+    (invites.length?`<a class="action-alert" href="/notifications">זימונים שממתינים לתשובתך · ${invites.length} ←</a>`:'')
+}
 function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
   const context = account && workspace.context(account.id)
@@ -42,7 +48,8 @@ function render(view, error = '', account = null, params = null) {
       ${signup?'<p id="password-help" class="muted">לפחות 12 תווים. השתמשו בסיסמה ייעודית לבדיקה.</p>':''}
       <button class="primary">${signup?'יצירת חשבון':'התחברות'}</button>
     </form><p><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
-  const content=`${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
+  const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
+  const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
   const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<header><strong>מערכת ניהול כוח אדם</strong></header><main class="auth-main"><section class="panel account-form"><p class="muted">סביבה מקומית · נתוני דוגמה בלבד</p><h1>${title}</h1>${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="stylesheet" href="/planner.css?v=workspace"><link rel="stylesheet" href="/account.css?v=workspace">${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
@@ -299,6 +306,8 @@ function renderEvents(context,params){
   const audience=`<input type="hidden" name="audience" value="selected">
     <label>כמות נדרשת<input name="needed" type="number" min="1" required value="${esc(params?.get('needed')||'1')}"></label>
     ${draft?`<input name="draft" type="hidden" value="${draft.id}">`:context.role==='owner'?'<button type="submit" hidden disabled></button><button type="submit" name="send" value="1">העברת השיבוץ למנהל הצוות</button>':''}
+    ${!draft&&context.role!=='owner'?`<label class="invite-chief"><input type="checkbox" name="inviteOwner" value="1"${params?.has('inviteOwner')?' checked':''}> זימון המנהל הראשי כחלק מהכמות הנדרשת</label>
+      <p>המוזמנים יוכלו לאשר או לדחות. רק מי שאישר ייספר במצבת המשתתפים.</p>`:''}
     <div class="controls"><button type="button" data-fill>השלמה לפי המלצות</button><button type="button" data-all>כל הצוות</button><button type="button" data-clear>ניקוי בחירה</button></div>
     <p class="muted">ציון גבוה מציין עומס נמוך יחסית לצוות בשבעת הימים שלפני הפעילות. השלמה אוטומטית שומרת על בחירות קיימות.</p>
     <p role="status" data-count></p>
@@ -309,7 +318,17 @@ function renderEvents(context,params){
       <div class="rank"><meter min="0" max="100" value="0"></meter><span></span></div></div>`).join('')}
     </fieldset><p>הזימון יופיע בלוח האישי ובהתראות של המשתתפים בלבד.</p>`
   const form=editable&&teams.length?`<details class="panel"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}${audience}<button type="submit" class="primary" data-publish disabled>אישור ושליחת זימונים</button></form></details>`:''
-  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong><p>משתתפים ${event.needed?'('+event.needed+')':''} · ${esc(event.participants||'כל הצוות')}</p>${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}<p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
+  const responseSummary=event=>{
+    const replies=workspace.eventResponses(event.id)
+    if(!replies.length)return `<p>משתתפים · ${esc(event.participants||'כל הצוות')}</p>`
+    const accepted=replies.filter(p=>p.status==='accepted').length
+    const rejected=replies.filter(p=>p.status==='declined').length
+    const labels={pending:'ממתין למענה',accepted:'השתתפות אושרה',declined:'הזימון נדחה'}
+    return `<p>אישרו ${accepted} מתוך ${event.needed} · ממתינים למענה ${replies.length-accepted-rejected} · דחו ${rejected}</p>
+      ${rejected?`<p class="workspace-staffing-gap">חסרים ${rejected} משתתפים בעקבות דחייה</p>`:''}
+      <details><summary>מעקב אחר הזימונים</summary><ul>${replies.map(p=>`<li>${displayName(p)} · ${labels[p.status]}</li>`).join('')}</ul></details>`
+  }
+  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}<p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
     ${context.rights.includes('cancelEvent')?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button>אישור הסרת הפעילות</button></form></details>`:''}</article>`).join('')
   return form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
@@ -365,7 +384,13 @@ function renderWorkspace(view,account,context,params) {
   }
   if(view==='notifications'){
     const notices=workspace.notifications(account.id)
-    return '<form method="post" action="/notifications/read"><button>סימון הכל כנקרא</button></form>'+
+    const pending=workspace.pendingInvites(account.id).map(e=>`<article class="panel invite-card"><h3>${esc(e.title)}</h3>
+      <p>הזמנה מאת ${displayName(e)} · <bdi>${esc(e.start_at.replace('T',' '))} – ${esc(e.end_at.replace('T',' '))}</bdi></p>
+      <form class="controls" method="post" action="/notifications/reply"><input type="hidden" name="eventId" value="${e.id}">
+      <button class="primary" name="answer" value="accepted">אישור השתתפות</button><button name="answer" value="declined">דחיית הזימון</button></form></article>`).join('')
+    const answered=params?.get('answered')
+    const feedback=answered==='accepted'?'<p role="status">השתתפותך אושרה והפעילות מופיעה בלוח האישי.</p>':answered==='declined'?'<p role="status">הזימון נדחה והמארגן קיבל עדכון.</p>':''
+    return feedback+pending+'<form method="post" action="/notifications/read"><button>סימון הכל כנקרא</button></form>'+
       (notices.map(n=>`<article class="account-row"><p>${esc(n.message)}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small>${esc(n.created_at)} UTC</small></article>`).join('')||'<p>אין התראות בחשבון.</p>')
   }
   if(view==='requests'){
@@ -450,6 +475,7 @@ const workspacePosts={
   '/events':{view:'events',update:(account,context,data)=>workspace.createEvent(account.id,context,data)},
   '/events/dismiss':{view:'events',ownerOnly:true,update:(account,context,data)=>workspace.dismissStaffing(account.id,data)},
   '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
+  '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)},
   '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}
 }
 const server = http.createServer(async (req,res) => {
@@ -468,6 +494,10 @@ const server = http.createServer(async (req,res) => {
   const target=switchable?.find(person=>person.id===previewId)
   const account=canPreview?{...(target||signedIn),preview:Boolean(target),switchable,ownerName:`${signedIn.first_name} ${signedIn.last_name}`}:signedIn
   if(req.method==='GET'){
+    if(path==='/activity-alerts'){
+      if(!account)return res.writeHead(401).end()
+      return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}).end(actionAlerts(account,workspace.context(account.id)))
+    }
     if(path==='/events/ranking'){
       const rows=account&&rankStaff(db,workspace,account.id,url.searchParams)
       return res.writeHead(rows?200:400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(rows))
@@ -534,6 +564,7 @@ const server = http.createServer(async (req,res) => {
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
       const error=await operation.update(account,fresh,data)
+      if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))
       if(path==='/calendar/staffing'){
         const query=new URLSearchParams({mode:data.get('mode')||'day',date:parseDateInput(data.get('date'))||'',scope:data.get('scope')||''})
         for(const key of ['from','to'])if(data.has(key))query.set(key,data.get(key))

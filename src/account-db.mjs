@@ -129,6 +129,18 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       event_id INTEGER NOT NULL REFERENCES account_events(id), account_id TEXT NOT NULL REFERENCES accounts(id),
       PRIMARY KEY(event_id,account_id)
     );
+    CREATE TABLE IF NOT EXISTS event_replies (
+      event_id INTEGER NOT NULL, account_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','declined')),
+      answered_at TEXT, PRIMARY KEY(event_id,account_id),
+      FOREIGN KEY(event_id,account_id) REFERENCES event_participants(event_id,account_id)
+    );
+    CREATE INDEX IF NOT EXISTS event_replies_account ON event_replies(account_id,status);
+    CREATE TABLE IF NOT EXISTS activity_alerts (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+      team_id INTEGER NOT NULL REFERENCES account_teams(id), message TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, read_at TEXT
+    );
     CREATE TABLE IF NOT EXISTS event_notices (
       id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
       event_id INTEGER NOT NULL REFERENCES account_events(id), message TEXT NOT NULL,
@@ -141,6 +153,16 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         CASE WHEN e.cancelled_at IS NULL THEN substr(e.start_at,1,10) END
         FROM event_notices n JOIN account_events e ON e.id=n.event_id
         JOIN account_memberships m ON m.account_id=n.account_id AND m.team_id=e.team_id AND m.role='employee';
+    CREATE VIEW IF NOT EXISTS all_workspace_notices AS
+      SELECT * FROM workspace_notices
+      UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,NULL FROM activity_alerts n
+      WHERE EXISTS(SELECT 1 FROM workspace_owner o WHERE o.account_id=n.account_id)
+        OR EXISTS(SELECT 1 FROM account_memberships m WHERE m.account_id=n.account_id AND m.team_id=n.team_id)
+      UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,
+        CASE WHEN e.cancelled_at IS NULL AND r.status<>'declined' THEN substr(e.start_at,1,10) END
+        FROM event_notices n JOIN account_events e ON e.id=n.event_id
+        JOIN workspace_owner o ON o.account_id=n.account_id
+        JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id;
     CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
   `)
   if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='leave_approvers'").get()){

@@ -17,3 +17,9 @@ The owner can send a staffing request to a team manager or staff an event direct
 ## Appointments and delegated leave approval
 
 People offers manager appointment and replacement inside each team, including unassigned accounts. The permissions dialog saves one checklist per person. Team managers default to all 11 team rights. Deputies default to none except previously granted direct approval. The owner controls manager rights and can edit deputy access. A manager can delegate only team rights they hold and only when delegation is enabled. Removing an action from the manager also removes it from the deputy. Forwarding requests remains available for escalation. Appointments and transfers remain owner-only.
+
+## Event notifications and replies
+
+A staffing handoff creates an in-app notice and a persistent action banner for the receiving team manager. The visible page polls for pending actions every 30 seconds. Direct team-manager events request individual responses and can include the owner in the requested headcount. Pending invitations appear on personal calendars. Declined invitations do not count as attendance. Responses notify the organizer. Existing assignments made by the owner or through an owner staffing handoff keep their original behavior.
+
+The invitation changes await the combined test session requested by the user.
