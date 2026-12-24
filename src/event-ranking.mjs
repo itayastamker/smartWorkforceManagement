@@ -6,7 +6,8 @@ const day=24*hour
 const dateOf=t=>new Date(t).toISOString().slice(0,10)
 export function rankStaff(db,workspace,actor,data){
   const context=workspace.context(actor),team=Number(data.get('team'))
-  if(context.role!=='owner'&&!(context.role==='manager'&&context.team.team_id===team))return null
+  if(context.role!=='owner'&&(context.team?.team_id!==team||!context.rights.some(k=>k==='createEvent'||k==='fillEvent')))return null
+  const scope=context.role==='employee'?{...context,role:'manager'}:context
   const date=parseDateInput(data.get('start')),last=parseDateInput(data.get('end'))
   const from=parseTimeInput(data.get('fromTime')),to=parseTimeInput(data.get('toTime'))
   if(!date||!last||!from||!to)return null
@@ -33,7 +34,7 @@ export function rankStaff(db,workspace,actor,data){
     if(e.account_id)record(e.account_id,a,b)
     else for(const key of people.keys())record(key,a,b)
   }
-  for(const r of workspace.approvedAbsences(actor,context,date,dateOf(end-1))){
+  for(const r of workspace.approvedAbsences(actor,scope,date,dateOf(end-1))){
     const p=people.get(r.account_id)
     if(p)p.reason='היעדרות מאושרת'
   }

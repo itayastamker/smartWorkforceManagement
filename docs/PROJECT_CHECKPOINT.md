@@ -16,4 +16,4 @@ The owner can send a staffing request to a team manager or staff an event direct
 
 ## Appointments and delegated leave approval
 
-People offers manager appointment and replacement inside each team, including unassigned accounts. The permissions dialog lets the owner grant or revoke direct leave approval per manager. A manager with that authority can grant the appointed deputy approval of pending teammate requests only. Self-approval, cross-team actions, rejecting and forwarding as deputy are blocked. Changing the deputy or manager or revoking manager approval clears the dependent grant.
+People offers manager appointment and replacement inside each team, including unassigned accounts. The permissions dialog saves one checklist per person. Team managers default to all 11 team rights. Deputies default to none except previously granted direct approval. The owner controls manager rights and can edit deputy access. A manager can delegate only team rights they hold and only when delegation is enabled. Removing an action from the manager also removes it from the deputy. Forwarding requests remains available for escalation. Appointments and transfers remain owner-only.

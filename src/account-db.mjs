@@ -96,13 +96,6 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES accounts(id),
       cancelled_at TEXT, CHECK(start_at<end_at)
     );
-    CREATE TABLE IF NOT EXISTS leave_approvers (
-      account_id TEXT PRIMARY KEY REFERENCES account_memberships(account_id) ON DELETE CASCADE,
-      team_id INTEGER NOT NULL REFERENCES account_teams(id)
-    );
-    CREATE TRIGGER IF NOT EXISTS revoke_leave_on_transfer AFTER UPDATE OF team_id,role ON account_memberships
-      WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role
-      BEGIN DELETE FROM leave_approvers WHERE account_id=OLD.account_id; END;
     CREATE TABLE IF NOT EXISTS team_deputies (
       team_id INTEGER PRIMARY KEY REFERENCES account_teams(id),
       account_id TEXT UNIQUE NOT NULL REFERENCES account_memberships(account_id) ON DELETE CASCADE
@@ -110,14 +103,20 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     CREATE TRIGGER IF NOT EXISTS clear_deputy AFTER UPDATE OF team_id,role ON account_memberships
       WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role
       BEGIN DELETE FROM team_deputies WHERE account_id=OLD.account_id; END;
-    CREATE TABLE IF NOT EXISTS deputy_leave_grants (
-      team_id INTEGER PRIMARY KEY REFERENCES team_deputies(team_id) ON DELETE CASCADE,
-      manager_id TEXT NOT NULL REFERENCES leave_approvers(account_id) ON DELETE CASCADE,
-      deputy_id TEXT NOT NULL REFERENCES accounts(id)
+    CREATE TABLE IF NOT EXISTS team_permissions (
+      account_id TEXT PRIMARY KEY REFERENCES account_memberships(account_id) ON DELETE CASCADE,
+      team_id INTEGER NOT NULL REFERENCES account_teams(id), rights TEXT NOT NULL
     );
-    CREATE TRIGGER IF NOT EXISTS clear_deputy_grant AFTER UPDATE OF account_id ON team_deputies
+    CREATE TRIGGER IF NOT EXISTS reset_team_rights AFTER UPDATE OF team_id,role ON account_memberships
+      WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role BEGIN
+        DELETE FROM team_permissions WHERE account_id=OLD.account_id OR
+          (OLD.role='manager' AND team_id=OLD.team_id) OR (NEW.role='manager' AND team_id=NEW.team_id);
+      END;
+    CREATE TRIGGER IF NOT EXISTS reset_removed_deputy AFTER DELETE ON team_deputies
+      BEGIN DELETE FROM team_permissions WHERE account_id=OLD.account_id; END;
+    CREATE TRIGGER IF NOT EXISTS reset_replaced_deputy AFTER UPDATE OF account_id ON team_deputies
       WHEN NEW.account_id<>OLD.account_id
-      BEGIN DELETE FROM deputy_leave_grants WHERE team_id=OLD.team_id; END;
+      BEGIN DELETE FROM team_permissions WHERE account_id=OLD.account_id; END;
     CREATE TABLE IF NOT EXISTS staffing_requests (
       id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES account_teams(id),
       title TEXT NOT NULL,start_at TEXT NOT NULL,end_at TEXT NOT NULL,needed INTEGER NOT NULL CHECK(needed>0),
@@ -144,5 +143,16 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN account_memberships m ON m.account_id=n.account_id AND m.team_id=e.team_id AND m.role='employee';
     CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
   `)
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='leave_approvers'").get()){
+    db.exec(`
+      BEGIN IMMEDIATE;
+      DROP TRIGGER IF EXISTS revoke_leave_on_transfer;
+      DROP TRIGGER IF EXISTS clear_deputy_grant;
+      INSERT OR IGNORE INTO team_permissions SELECT deputy_id,team_id,'["approve"]' FROM deputy_leave_grants;
+      DROP TABLE deputy_leave_grants;
+      DROP TABLE leave_approvers;
+      COMMIT;
+    `)
+  }
   return db
 }

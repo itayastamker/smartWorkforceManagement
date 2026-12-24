@@ -279,3 +279,15 @@ if(accessDialog){
   })
   if(accessDialog.hasAttribute('data-open'))accessDialog.showModal()
 }
+
+document.querySelectorAll('.rights-list form').forEach(form=>{
+  const inputs=[...form.querySelectorAll('input[name=right]:enabled')]
+  const counter=form.closest('details').querySelector('summary small')
+  const update=()=>counter.textContent=inputs.filter(input=>input.checked).length+' מתוך '+inputs.length
+  form.addEventListener('change',update)
+  form.querySelectorAll('[data-rights]').forEach(button=>button.onclick=()=>{
+    for(const input of inputs)input.checked=button.dataset.rights==='all'
+    update()
+  })
+})
+document.querySelector('#access-dialog .rights-list[open]')?.scrollIntoView({block:'nearest'})

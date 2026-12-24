@@ -1,3 +1,4 @@
+import { groups,keys,hasEvents } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import http from 'node:http'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
@@ -47,20 +48,20 @@ function render(view, error = '', account = null, params = null) {
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="stylesheet" href="/planner.css?v=workspace"><link rel="stylesheet" href="/account.css?v=workspace">${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
 
-function renderTaskRows(tasks,editable,confirmId) {
+function renderTaskRows(tasks,rights,confirmId) {
   return tasks.map(task=>{
     const timing=task.start_at?`טווח רציף · <bdi>${esc(task.start_at.replace('T',' '))} – ${esc(task.end_at.replace('T',' '))}</bdi>`:
       `בכל יום · <bdi>${esc(task.start_date)} – ${esc(task.end_date)}</bdi> · <bdi>${esc(task.start_time)} – ${esc(task.end_time)}</bdi>`
-    const confirmation=editable&&confirmId===String(task.id)?`<section class="task-delete-confirm" aria-labelledby="delete-title-${task.id}">
+    const confirmation=rights.includes('deleteTask')&&confirmId===String(task.id)?`<section class="task-delete-confirm" aria-labelledby="delete-title-${task.id}">
       <strong id="delete-title-${task.id}">למחוק את ״${esc(task.title)}״?</strong><p>המשימה תוסר מלוח הצוות ומרשימת המשימות הפעילות.</p>
       <form method="post" action="/tasks/cancel"><input type="hidden" name="taskId" value="${task.id}"><button class="danger">אישור מחיקה</button><a href="/tasks#task-${task.id}">ביטול</a></form></section>`:''
-    const remove=editable&&!confirmation?`<form method="get" action="/tasks#task-${task.id}"><button class="danger" name="confirm" value="${task.id}">מחיקת משימה</button></form>`:''
-    const staffing=editable&&!confirmation&&!task.all_present?`<details><summary>${task.headcount?'עדכון כמות עובדים':'הפעלת שיבוץ אוטומטי'}</summary>
+    const remove=rights.includes('deleteTask')&&!confirmation?`<form method="get" action="/tasks#task-${task.id}"><button class="danger" name="confirm" value="${task.id}">מחיקת משימה</button></form>`:''
+    const staffing=rights.includes('staff')&&!confirmation&&!task.all_present?`<details><summary>${task.headcount?'עדכון כמות עובדים':'הפעלת שיבוץ אוטומטי'}</summary>
       <form method="post" action="/tasks/staffing"><input type="hidden" name="taskId" value="${task.id}"><label>עובדים נדרשים למשמרת
       <input name="headcount" type="number" min="1" max="20" value="${task.headcount||1}" required></label><button>שמירת שיבוץ</button></form></details>`:''
     return `<article id="task-${task.id}" class="panel task-card task-record"><h2>${esc(task.title)}</h2><p>${esc(task.team_name)} · ${timing}</p>
       <p>${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית · ${task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:'משך משמרת אוטומטי'}`:'שיבוץ טרם הופעל'}</p>
-      ${editable&&!confirmation?`<a class="task-edit-link" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}${confirmation}</article>`
+      ${rights.includes('editTask')&&!confirmation?`<a class="task-edit-link" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}${confirmation}</article>`
   }).join('')||'<p>אין משימות בתצוגה.</p>'
 }
 
@@ -100,15 +101,10 @@ function renderDirectory(account,context,params){
   const card=(p,style='')=>{
     const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${p.deputy?'סגן מנהל הצוות':roles[p.role||'employee']}</small></span>`
     if(!isOwner||p.team_id==null)return `<a class="org-person org-profile-link ${style}" href="${profileUrl(p.id)}">${content}<span class="org-profile-arrow" aria-hidden="true">←</span></a>`
-    const granted=p.role==='manager'&&workspace.canApprove(p.id)
     const destinations=teams.filter(team=>team.id!==p.team_id)
     const open=retryPerson===p.id?' open':''
     return `<details class="org-person-actions ${style}"${open}><summary class="org-person">${content}<span class="org-profile-arrow" aria-hidden="true">⋯</span></summary>
       <div class="org-person-options"><a class="org-action" href="${profileUrl(p.id)}">פרופיל</a>
-      ${p.role==='manager'?`<form method="post" action="/people/approval">
-        <input type="hidden" name="accountId" value="${esc(p.id)}"><input type="hidden" name="team" value="${p.team_id}">
-        <button name="enabled" value="${granted?'0':'1'}">${granted?'ביטול הרשאה לאישור יציאות':'מתן הרשאה לאישור יציאות'}</button>
-        <small>אישור ישיר מעדכן את המנהל הראשי בהתראה.</small></form>`:''}
       <details${open}><summary class="org-action">העברה למסגרת אחרת</summary>${destinations.length?`<form method="post" action="/people/transfer-inline">
         <input type="hidden" name="accountId" value="${esc(p.id)}">
         <input type="hidden" name="previousTeam" value="${p.team_id}">
@@ -118,29 +114,35 @@ function renderDirectory(account,context,params){
         <button class="primary">אישור העברה</button>
       </form>`:'<p>יש ליצור צוות נוסף כדי להעביר אליו אנשים.</p>'}</details></div></details>`
   }
-  const authorityButton=(team,person,deputy=false)=>{
-    const enabled=deputy?workspace.canDeputyApprove(person.id):workspace.canApprove(person.id)
-    return `<form class="grant-row" method="post" action="/people/${deputy?'deputy-approval':'approval'}">
-      <input type="hidden" name="team" value="${team.id}"><input type="hidden" name="accountId" value="${esc(person.id)}">
-      <input type="hidden" name="panel" value="permissions">
-      <div><strong>${deputy?'סגן':'מנהל'} · ${displayName(person)}</strong><small>${enabled?'אישור ישיר פעיל':'ללא אישור ישיר'}</small></div>
-      <button class="${enabled?'revoke':'primary'}" name="enabled" value="${enabled?'0':'1'}">${enabled?'ביטול סמכות':'הענקת סמכות'}</button>
-    </form>`
+  const checklist=(team,person,leadRights,deputy=false)=>{
+    const selected=workspace.context(person.id).rights
+    const available=deputy?leadRights.filter(k=>k!=='delegate'):keys
+    const title=deputy?'סגן':'מנהל'
+    const active=params?.get('member')===person.id
+    return `<details class="rights-list"${active?' open':''}><summary>${title} · ${displayName(person)} <small>${selected.length} מתוך ${available.length}</small></summary>
+      <form method="post" action="/people/permissions">
+        <input type="hidden" name="team" value="${team.id}"><input type="hidden" name="accountId" value="${esc(person.id)}">
+        <input type="hidden" name="target" value="${deputy?'deputy':'manager'}">
+        <div class="controls"><button type="button" data-rights="all">בחירת הכול</button><button type="button" data-rights="none">ניקוי בחירה</button></div>
+        ${groups.map(([heading,items])=>`<fieldset><legend>${heading}</legend>${Object.entries(items).filter(([k])=>!deputy||k!=='delegate').map(([k,label])=>
+          `<label><input type="checkbox" name="right" value="${k}"${selected.includes(k)?' checked':''}${available.includes(k)?'':' disabled'}>${label}${available.includes(k)?'':' · חסום למנהל'}</label>`).join('')}</fieldset>`).join('')}
+        <button class="primary" type="submit">אישור ושמירת הרשאות</button>
+      </form></details>`
   }
   const permissions=isOwner||context.role==='manager'?`<div class="authority-bar">
     <button type="button" class="primary" data-open-access aria-haspopup="dialog" aria-controls="access-dialog">האצלת סמכויות</button>
-    <span>ניהול אישורי יציאה לפי מסגרת</span></div>
+    <span>ניהול הרשאות לפי מסגרת ותפקיד</span></div>
     <dialog id="access-dialog" aria-labelledby="access-title"${params?.get('panel')==='permissions'?' data-open':''}>
       <div class="access-heading"><h2 id="access-title">האצלת סמכויות</h2><button type="button" data-close-access>סגירה</button></div>
-      <p>אישור יציאה ישיר מעדכן את המנהל הראשי. ביטול הסמכות למנהל מסיר אותה גם מהסגן.</p>
+      <p>בחרו אדם וסמנו את הפעולות המותרות לו. ביטול הרשאה למנהל מסיר אותה גם מהסגן. השינויים ייכנסו לתוקף לאחר השמירה.</p>
       ${params?.get('saved')==='1'?'<p role="status">ההרשאות עודכנו</p>':''}
       ${teams.map(team=>{
         const manager=people.find(p=>p.team_id===team.id&&p.role==='manager')
         const deputy=people.find(p=>p.team_id===team.id&&p.deputy)
-        const allowed=manager&&workspace.canApprove(manager.id)
+        const allowed=manager?workspace.context(manager.id).rights:[]
         return `<section class="panel"><h3>${esc(team.name)}</h3>
-          ${!manager?'<p>טרם מונה מנהל</p>':isOwner?authorityButton(team,manager):`<p>${allowed?'יש לך סמכות לאישור יציאות':'נדרשת הרשאת אישור מהמנהל הראשי'}</p>`}
-          ${!deputy?'<p>טרם מונה סגן</p>':allowed?authorityButton(team,deputy,true):`<p>סגן · ${displayName(deputy)} · נדרשת סמכות למנהל תחילה</p>`}
+          ${!manager?'<p>טרם מונה מנהל</p>':isOwner?checklist(team,manager,allowed):`<p>הרשאות פעילות למנהל · ${allowed.length} מתוך ${keys.length}</p>`}
+          ${!deputy?'<p>טרם מונה סגן</p>':manager&&(isOwner||allowed.includes('delegate'))?checklist(team,deputy,allowed,true):'<p>נדרשת הרשאת האצלה מהמנהל הראשי.</p>'}
           ${isOwner?`<a href="/people?openTeam=${team.id}#team-${team.id}">ניהול מינויים במסגרת</a>`:''}</section>`
       }).join('')||'<p>אין מסגרות פעילות.</p>'}
     </dialog>`:''
@@ -209,7 +211,7 @@ function renderOverview(account,context){
   const pendingStaff=workspace.staffingQueue(context).length
   const shortcuts=[['/calendar','לוח זמנים','משימות צוות והיעדרויות'],['/people','כוח אדם','עץ צוות ופרופילים'],['/requests','בקשות ואישורים','הגשה ומעקב'],['/events','פעילויות חד־פעמיות',pendingStaff?pendingStaff+' פעילויות ממתינות לשיבוץ':'פעילויות הצוות']]
   return `${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
-    <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.filter(([href])=>href!=='/events'||context.role!=='employee').map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
+    <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.filter(([href])=>href!=='/events'||hasEvents(context)).map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
 }
 
 function renderWorkload(account,context,params){
@@ -289,7 +291,7 @@ function renderEvents(context,params){
     <p><bdi>${s.start_at.replace('T',' ')} – ${s.end_at.replace('T',' ')}</bdi> · נדרשים ${s.needed}</p>
     <a class="org-action" href="/events?draft=${s.id}">בחירת משתתפים</a>
     ${context.role==='owner'?`<form method="post" action="/events/dismiss"><button name="draft" value="${s.id}">ביטול הבקשה</button></form>`:''}</article>`).join('')
-  const editable=['owner','manager'].includes(context.role)
+  const editable=context.rights.includes(draft?'fillEvent':'createEvent')
   const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
   const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===params?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
   const employees=workspace.roster(context).filter(p=>p.role==='employee')
@@ -307,15 +309,15 @@ function renderEvents(context,params){
       <div class="rank"><meter min="0" max="100" value="0"></meter><span></span></div></div>`).join('')}
     </fieldset><p>הזימון יופיע בלוח האישי ובהתראות של המשתתפים בלבד.</p>`
   const form=editable&&teams.length?`<details class="panel"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}${audience}<button type="submit" class="primary" data-publish disabled>אישור ושליחת זימונים</button></form></details>`:''
-  const rows=workspace.events(context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong><p>משתתפים ${event.needed?'('+event.needed+')':''} · ${esc(event.participants||'כל הצוות')}</p>${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}<p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
-    ${editable?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button>אישור הסרת הפעילות</button></form></details>`:''}</article>`).join('')
+  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong><p>משתתפים ${event.needed?'('+event.needed+')':''} · ${esc(event.participants||'כל הצוות')}</p>${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}<p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
+    ${context.rights.includes('cancelEvent')?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button>אישור הסרת הפעילות</button></form></details>`:''}</article>`).join('')
   return form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
 
 function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
   if(view==='calendar')return renderWorkspaceCalendar(workspace,account,context,params)
-  if(view==='workload')return renderWorkload(account,context,params)
+  if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
   if(view==='events')return renderEvents(context,params)
   if(view==='people')return renderDirectory(account,context,params)
   if(view==='profile'){
@@ -323,7 +325,7 @@ function renderWorkspace(view,account,context,params) {
     return profile?renderPersonProfile(profile,account,context):'<p>הפרופיל אינו זמין.</p>'
   }
   if(view==='tasks'){
-    const editable=['owner','manager'].includes(context.role)
+    const editable=context.rights.includes(params?.has('edit')?'editTask':'createTask')
     const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
     const tasks=workspace.tasks(context)
     const editId=params?.get('edit'),task=editable&&tasks.find(row=>String(row.id)===editId)
@@ -345,7 +347,7 @@ function renderWorkspace(view,account,context,params) {
         <label>כיסוי לאורך התקופה<select name="mode"><option value="continuous">רציף מתאריך ושעת ההתחלה עד הסיום</option><option value="daily"${fields?.get('mode')==='daily'?' selected':''}>אותן שעות בכל יום בטווח</option></select></label>
         ${dateTimeFields(fields)}
       </fieldset>
-      <fieldset class="task-form-section task-attendance"><legend>כיסוי ושיבוץ</legend>
+      <fieldset class="task-form-section task-attendance"${task&&!context.rights.includes('staff')?' disabled':''}><legend>כיסוי ושיבוץ</legend>
         <label class="task-attendance-option"><input type="checkbox" name="allPresent" value="1"${fields?.get('allPresent')==='1'?' checked':''}> השתתפות חובה לכל הנוכחים בצוות</label>
         <p class="muted task-attendance-note">כל חברי הצוות ללא היעדרות מאושרת נדרשים להשתתף. חלון ההשתתפות יכול להימשך עד 8 שעות באותו יום. חפיפה או מנוחה חסרה יוצגו כחוסר בשיבוץ.</p>
         <div class="task-form-grid task-attendance-standard">
@@ -358,8 +360,8 @@ function renderWorkspace(view,account,context,params) {
       </div></fieldset>
       <output class="task-demand-summary" aria-live="polite">הזינו תאריכים ושעות כדי לראות את משך הכיסוי ואת סך שעות העבודה הנדרשות.</output>
       <button class="primary">${task?'שמירת שינויים':'יצירה ושיבוץ אוטומטי'}</button><a href="${closeUrl}">ביטול</a></form></dialog>`:''
-    const toolbar=editable&&teams.length?`<div class="task-list-toolbar"><a class="task-edit-link" href="/tasks?new=1#task-editor">יצירת משימה חדשה</a></div>`:''
-    return toolbar+(editId&&!task?'<p>המשימה אינה זמינה לעריכה.</p>':'')+form+`<div class="task-list">${renderTaskRows(tasks,editable,params?.get('confirm'))}</div>`
+    const toolbar=context.rights.includes('createTask')&&teams.length?`<div class="task-list-toolbar"><a class="task-edit-link" href="/tasks?new=1#task-editor">יצירת משימה חדשה</a></div>`:''
+    return toolbar+(editId&&!task?'<p>המשימה אינה זמינה לעריכה.</p>':'')+form+`<div class="task-list">${renderTaskRows(tasks,context.rights,params?.get('confirm'))}</div>`
   }
   if(view==='notifications'){
     const notices=workspace.notifications(account.id)
@@ -380,8 +382,14 @@ function renderWorkspace(view,account,context,params) {
     })
     const rows=visible.map(r=>{
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
-      const deputy=!r.cancelled&&r.account_id!==account.id&&r.status==='review'&&workspace.canDeputyApprove(account.id)
-      const controls=deputy?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><button class="primary" name="decision" value="approve">אישור יציאה ועדכון המנהלים</button></form>`:first||final?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls">${first&&workspace.canApprove(account.id)?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':''}<button name="decision" value="${first?'forward':'approve'}">${first?'העברה לאישור סופי':'אישור סופי'}</button><button name="decision" value="reject">דחייה</button></div></form>`:''
+      const deputy=!r.cancelled&&r.account_id!==account.id&&r.status==='review'&&context.role==='employee'
+      const buttons=[
+        (first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':'',
+        first?'<button name="decision" value="forward">העברה לאישור סופי</button>':'',
+        final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
+        (first||deputy||final)&&context.rights.includes('reject')?'<button name="decision" value="reject">דחייה</button>':''
+      ].join('')
+      const controls=buttons?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls">${buttons}</div></form>`:''
       const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>ביטול בקשה</button></form>`:''
       const history=workspace.history(r.id).map(h=>`<li>${h.action==='submitted'?'הוגשה':requestLabels[h.action]} · ${esc(h.first_name)} ${esc(h.last_name)} · ${esc(h.at)} UTC</li>`).join('')
       const status=r.cancelled?'cancelled':r.status
@@ -417,6 +425,7 @@ let attempts = 0, windowStart = now()
 const workspacePosts={
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
+  '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
   '/people/manager':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointManager(account.id,data)},
   '/people/deputy-approval':{view:'people',update:(account,context,data)=>workspace.setDeputyApproval(account.id,data)},
   '/people/deputy':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointDeputy(account.id,data)},
@@ -474,7 +483,7 @@ const server = http.createServer(async (req,res) => {
     if(path==='/')return redirect(res,account?'/overview':'/login')
     if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload'].includes(path)){
       if(!account)return redirect(res,'/login')
-      if(path==='/events'&&workspace.context(account.id).role==='employee')return redirect(res,'/calendar?scope=personal')
+      if(path==='/events'&&!hasEvents(workspace.context(account.id)))return redirect(res,'/calendar?scope=personal')
       if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
       if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
       return respond(res,200,path.slice(1),'',account,url.searchParams)
@@ -495,7 +504,7 @@ const server = http.createServer(async (req,res) => {
     if(!canPreview)return res.writeHead(403).end()
   }else if(operation){
     if(!account)return redirect(res,'/login')
-    if(path.startsWith('/events')&&context.role==='employee')return res.writeHead(403).end()
+    if(path.startsWith('/events')&&!hasEvents(context))return res.writeHead(403).end()
     if(operation.ownerOnly&&context.role!=='owner')return respond(res,403,'account','אין לך הרשאה לבצע את הפעולה.',account)
   }else{
     if(account)return redirect(res,'/overview')
@@ -522,7 +531,9 @@ const server = http.createServer(async (req,res) => {
       return redirect(res,'/people')
     }
     if(operation){
-      const error=await operation.update(account,context,data)
+      const fresh=workspace.context(account.id)
+      if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
+      const error=await operation.update(account,fresh,data)
       if(path==='/calendar/staffing'){
         const query=new URLSearchParams({mode:data.get('mode')||'day',date:parseDateInput(data.get('date'))||'',scope:data.get('scope')||''})
         for(const key of ['from','to'])if(data.has(key))query.set(key,data.get(key))
@@ -536,6 +547,7 @@ const server = http.createServer(async (req,res) => {
         const scope=context.role==='owner'?`team-${Number(data.get('team'))}`:'team'
         return redirect(res,`/calendar?mode=day&date=${date}&scope=${scope}`)
       }
+      if(!error&&path==='/people/permissions')return redirect(res,'/people?panel=permissions&saved=1&member='+encodeURIComponent(data.get('accountId')))
       if(!error&&['/people/approval','/people/deputy-approval'].includes(path)&&data.get('panel')==='permissions')
         return redirect(res,'/people?panel=permissions&saved=1')
       if(['/people/manager','/people/deputy','/people/approval'].includes(path)&&!error)return redirect(res,'/people?openTeam='+Number(data.get('team'))+'#team-'+Number(data.get('team')))

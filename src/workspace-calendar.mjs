@@ -155,7 +155,7 @@ export function scopedShifts(workspace,id,context,tasks,end,overrides=workspace.
 export function renderWorkspaceCalendar(workspace,account,context,params) {
   const {mode,start,end,previous,next,current,invalid}=calendarPeriod(params)
   const owner=context.role==='owner',requestedScope=params?.get('scope')
-  const canEditTask=owner||context.role==='manager'
+  const canEditTask=owner||context.rights?.includes('staff')
   const teams=owner?workspace.teams():[]
   const team=teams.find(item=>requestedScope===`team-${item.id}`)
   const personal=!owner&&requestedScope==='personal'

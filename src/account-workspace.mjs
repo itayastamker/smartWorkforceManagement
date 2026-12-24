@@ -1,3 +1,4 @@
+import { permissions } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { scopedShifts } from './workspace-calendar.mjs'
@@ -11,11 +12,7 @@ const photoMatches=(type,bytes)=>{
 
 export function accountWorkspace(db) {
   const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
-  const deputyGrant=db.prepare(`SELECT g.team_id FROM deputy_leave_grants g
-    JOIN team_deputies d ON d.team_id=g.team_id AND d.account_id=g.deputy_id
-    JOIN leave_approvers a ON a.account_id=g.manager_id AND a.team_id=g.team_id
-    JOIN account_memberships m ON m.account_id=g.manager_id AND m.role='manager' AND m.team_id=g.team_id
-    WHERE g.deputy_id=?`)
+  const rights=permissions(db)
   const membership = db.prepare(`
     SELECT m.team_id,m.role,t.name AS team_name FROM account_memberships m JOIN account_teams t ON t.id=m.team_id WHERE m.account_id=?
   `)
@@ -36,7 +33,6 @@ export function accountWorkspace(db) {
   function notify(recipients,actor,request,message) {
     for(const id of new Set(recipients))if(id&&id!==actor)publish.run(id,request,message)
   }
-  const permission=db.prepare("SELECT 1 FROM leave_approvers a JOIN account_memberships m USING(account_id,team_id) WHERE account_id=? AND m.role='manager'")
   function announce(event,cancelled=false){
     const message=(cancelled?'ביטול זימון':'זימון')+' · '+event.title+' · '+event.start_at.replace('T',' ')+' – '+event.end_at.replace('T',' ')
     db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id WHERE m.team_id=? AND m.role='employee' AND p.event_id=?").run(event.id,message,event.team_id,event.id)
@@ -75,17 +71,12 @@ export function accountWorkspace(db) {
         }
       })
     },
-    canDeputyApprove(id){return Boolean(deputyGrant.get(id))},
+    canDeputyApprove(id){return this.context(id).role==='employee'&&rights.read(id).includes('approve')},
+    setPermissions(actor,data){return atomic(()=>rights.update(actor,data))},
     setDeputyApproval(actor,data){
-      const team=Number(data.get('team')),id=data.get('accountId'),enabled=data.get('enabled')
-      return atomic(()=>{
-        const manager=managerFor.get(team)?.account_id
-        if(!manager||!permission.get(manager)||![manager,owner.get()?.account_id].includes(actor)||
-          !['0','1'].includes(enabled)||!id||db.prepare('SELECT account_id FROM team_deputies WHERE team_id=?').get(team)?.account_id!==id)
-          return 'אין סמכות לאישור יציאות או שמינוי הסגן השתנה.'
-        if(enabled==='1')db.prepare('INSERT OR IGNORE INTO deputy_leave_grants VALUES (?,?,?)').run(team,manager,id)
-        else db.prepare('DELETE FROM deputy_leave_grants WHERE team_id=?').run(team)
-      })
+      const fields=new URLSearchParams(data)
+      fields.set('target','deputy')
+      return atomic(()=>rights.update(actor,fields,'approve'))
     },
     appointDeputy(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
@@ -97,19 +88,15 @@ export function accountWorkspace(db) {
         db.prepare('INSERT INTO team_deputies VALUES (?,?) ON CONFLICT(team_id) DO UPDATE SET account_id=excluded.account_id').run(team,id)
       })
     },
-    canApprove(id){return Boolean(permission.get(id))},
+    canApprove(id){return this.context(id).role==='manager'&&rights.read(id).includes('approve')},
     setApproval(actor,data){
-      const id=data.get('accountId'),team=Number(data.get('team')),enabled=data.get('enabled')
-      return atomic(()=>{
-        if(owner.get()?.account_id!==actor||!['0','1'].includes(enabled)||managerFor.get(team)?.account_id!==id||!id)
-          return 'אין הרשאה או שמנהל הצוות השתנה.'
-        if(enabled==='1')db.prepare('INSERT OR IGNORE INTO leave_approvers VALUES (?,?)').run(id,team)
-        else db.prepare('DELETE FROM leave_approvers WHERE account_id=? AND team_id=?').run(id,team)
-      })
+      const fields=new URLSearchParams(data)
+      fields.set('target','manager')
+      return atomic(()=>rights.update(actor,fields,'approve'))
     },
     context(id) {
       const team = membership.get(id)
-      return {accountId:id,role:owner.get()?.account_id===id?'owner':team?.role||'employee',team}
+      return {accountId:id,rights:rights.read(id),role:owner.get()?.account_id===id?'owner':team?.role||'employee',team}
     },
     roster(context) {
       return db.prepare(`
@@ -229,7 +216,7 @@ export function accountWorkspace(db) {
     },
     requests(id,context) {
       const team=context.team?.team_id??null
-      return requests.all(id,context.role,team,this.canDeputyApprove(id)?'deputy':'',team,context.role)
+      return requests.all(id,context.role,team,rights.read(id).some(k=>k==='approve'||k==='reject')?'deputy':'',team,context.role)
     },
     unreadRequests(id,context) {
       const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
@@ -265,10 +252,20 @@ export function accountWorkspace(db) {
         ORDER BY q.start_date,COALESCE(substr(i.start_at,12),q.start_time),q.id`).all(end,start,start+'T00:00',context.role,context.team?.team_id??null)
     },
     saveTask(id,context,data,editId=null) {
-      if(!['owner','manager'].includes(context.role))return 'אין הרשאה להוסיף משימה.'
+      if(!rights.read(id).includes(editId===null?'createTask':'editTask'))return 'אין הרשאה להוסיף או לערוך משימה.'
       const title=data.get('title')?.trim(),start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end'))
       const fromTime=parseTimeInput(data.get('fromTime')),toTime=parseTimeInput(data.get('toTime')),team=Number(data.get('team'))
       const mode=data.get('mode')||'daily'
+      const locked=editId!==null&&!rights.read(id).includes('staff')
+      if(locked){
+        const existing=this.tasks(context).find(t=>t.id===editId)
+        if(!existing)return 'המשימה אינה זמינה.'
+        data=new URLSearchParams(data)
+        data.set('allPresent',existing.all_present?'1':'0')
+        data.set('headcount',existing.headcount||1)
+        data.set('durationMode',existing.max_shift_minutes?'preferred':'automatic')
+        data.set('shiftHours',(existing.max_shift_minutes||0)/60)
+      }
       const allPresent=data.get('allPresent')==='1'
       const staffing=data.get('headcount')?.trim()||'1'
       const headcount=Number(staffing)
@@ -280,7 +277,7 @@ export function accountWorkspace(db) {
         return 'יש להזין משך מועדף בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
       if(!title||title.length>100||!start||!end||start>end||!fromTime||!toTime||!['daily','continuous'].includes(mode)||!Number.isSafeInteger(team))
         return 'יש להזין שם, צוות וטווח תאריכים ושעות תקין.'
-      if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
+      if(context.role!=='owner'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
       const startAt=start+'T'+fromTime,endAt=end+'T'+toTime
       if(mode==='daily'&&fromTime>=toTime)return 'במשימה שחוזרת בכל יום, שעת הסיום צריכה להיות אחרי שעת ההתחלה. למשימה שחוצה חצות, בחרו ״טווח רציף״.'
       if(mode==='continuous'&&startAt>=endAt)return 'תאריך ושעת הסיום צריכים להיות אחרי תאריך ושעת ההתחלה.'
@@ -302,6 +299,7 @@ export function accountWorkspace(db) {
         if(mode==='continuous')db.prepare(`INSERT INTO account_task_intervals VALUES (?,?,?)
           ON CONFLICT(task_id) DO UPDATE SET start_at=excluded.start_at,end_at=excluded.end_at`).run(task.id,startAt,endAt)
         else if(editId!==null)db.prepare('DELETE FROM account_task_intervals WHERE task_id=?').run(task.id)
+        if(locked)return
         db.prepare(`INSERT INTO account_task_staffing VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(task.id,headcount)
         if(durationMode==='preferred')db.prepare(`INSERT INTO account_task_coverage(task_id,max_shift_minutes) VALUES (?,?)
@@ -323,7 +321,7 @@ export function accountWorkspace(db) {
     setTaskStaffing(context,data) {
       const id=Number(data.get('taskId')), staffing=data.get('headcount')?.trim()||''
       const headcount=Number(staffing)
-      if(!Number.isSafeInteger(id)||!['owner','manager'].includes(context.role))return 'אין הרשאה לעדכן את המשימה.'
+      if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('staff'))return 'אין הרשאה לעדכן את המשימה.'
       if(!/^\d+$/.test(staffing)||headcount<1||headcount>20)return 'יש לבחור בין 1 ל־20 עובדים למשמרת.'
       const result=db.prepare(`INSERT INTO account_task_staffing(task_id,headcount)
         SELECT id,? FROM account_tasks WHERE id=? AND cancelled_at IS NULL
@@ -338,7 +336,7 @@ export function accountWorkspace(db) {
         .map(row=>({...row,people:JSON.parse(row.people)}))
     },
     setShiftStaffing(actor,context,data) {
-      if(!['owner','manager'].includes(context.role))return 'אין הרשאה לערוך כוח אדם.'
+      if(!rights.read(actor).includes('staff'))return 'אין הרשאה לערוך כוח אדם.'
       const taskId=Number(data.get('staff')),starts=Number(data.get('starts')),stops=Number(data.get('stops'))
       const date=parseDateInput(data.get('shiftDate')||data.get('date'))
       if(!date||![taskId,starts,stops].every(Number.isSafeInteger)||taskId<1||stops<=starts)return 'המשבצת אינה זמינה.'
@@ -365,7 +363,7 @@ export function accountWorkspace(db) {
     },
     cancelTask(context,data) {
       const id=Number(data.get('taskId'))
-      if(!Number.isSafeInteger(id)||!['owner','manager'].includes(context.role))return 'אין הרשאה להסיר את המשימה.'
+      if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('deleteTask'))return 'אין הרשאה להסיר את המשימה.'
       const result=db.prepare(`UPDATE account_tasks SET cancelled_at=CURRENT_TIMESTAMP
         WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
       if(!result.changes)return 'המשימה כבר אינה פעילה או שאינה שייכת לצוות שלך.'
@@ -384,7 +382,7 @@ export function accountWorkspace(db) {
         ORDER BY e.start_at,e.id`).all(context.role,context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null)
     },
     staffingQueue(context){
-      if(context.role==='employee')return []
+      if(!context.rights?.includes('fillEvent'))return []
       return db.prepare("SELECT s.*,t.name AS team_name FROM staffing_requests s JOIN account_teams t ON t.id=s.team_id WHERE closed_at IS NULL AND (?='owner' OR s.team_id=?) ORDER BY start_at").all(context.role,context.team?.team_id??null)
     },
     dismissStaffing(actor,data){
@@ -392,7 +390,7 @@ export function accountWorkspace(db) {
       if(!db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=? AND closed_at IS NULL').run(Number(data.get('draft'))).changes)return 'הבקשה כבר נסגרה.'
     },
     createEvent(id,context,data) {
-      if(!['owner','manager'].includes(context.role))return 'אין הרשאה להוסיף פעילות.'
+      if(!rights.read(id).includes(data.get('draft')?'fillEvent':'createEvent'))return 'אין הרשאה להוסיף פעילות.'
       const title=data.get('title')?.trim(),team=Number(data.get('team'))
       const start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end')),from=parseTimeInput(data.get('fromTime')),to=parseTimeInput(data.get('toTime'))
       if(!title||title.length>100||!start||!end||!from||!to||!Number.isSafeInteger(team))return 'יש להזין שם, צוות ותאריכים ושעות תקינים.'
@@ -401,7 +399,7 @@ export function accountWorkspace(db) {
       if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
       return atomic(()=>{
         const current=this.context(id)
-        if(current.role!=='owner'&&!(current.role==='manager'&&current.team.team_id===team))return 'אין הרשאה לצוות הזה.'
+        if(current.role!=='owner'&&current.team?.team_id!==team)return 'אין הרשאה לצוות הזה.'
         const draft=data.get('draft')
         const needed=Number(data.get('needed'))
         if((draft||data.has('needed')||data.get('send'))&&(!Number.isSafeInteger(needed)||needed<1))return 'יש להזין מספר משתתפים חיובי.'
@@ -439,7 +437,7 @@ export function accountWorkspace(db) {
     },
     cancelEvent(context,data) {
       const id=Number(data.get('eventId'))
-      if(!Number.isSafeInteger(id)||!['owner','manager'].includes(context.role))return 'אין הרשאה להסיר את הפעילות.'
+      if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('cancelEvent'))return 'אין הרשאה להסיר את הפעילות.'
       return atomic(()=>{
         const result=db.prepare(`UPDATE account_events SET cancelled_at=CURRENT_TIMESTAMP
         WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?) RETURNING *`).get(id,context.role,context.team?.team_id??null)
@@ -482,12 +480,14 @@ export function accountWorkspace(db) {
     },
     decide(id,context,data) {
       const request=Number(data.get('requestId')),action=data.get('decision')
-      const deputy=context.role==='employee'&&action==='approve'&&deputyGrant.get(id)
-      const next=deputy?'approved':context.role==='manager'&&action==='forward'?'final':['owner','manager'].includes(context.role)&&action==='approve'?'approved':action==='reject'?(context.role==='manager'?'rejected_initial':'rejected'):null
+      const current=this.context(id)
+      if(current.role!=='owner'&&action!=='forward'&&!current.rights.includes(action))return 'אין הרשאה לפעולה זו.'
+      const deputy=current.role==='employee'&&['approve','reject'].includes(action)&&current.rights.includes(action)&&current.team
+      const next=deputy?(action==='approve'?'approved':'rejected_initial'):context.role==='manager'&&action==='forward'?'final':['owner','manager'].includes(context.role)&&action==='approve'?'approved':action==='reject'?(context.role==='manager'?'rejected_initial':'rejected'):null
       if(!next||!Number.isSafeInteger(request))return 'יש לבחור פעולה מותרת.'
       return atomic(()=>{
         const delegated=context.role==='manager'&&next==='approved'
-        if(delegated&&!permission.get(id))return 'אין הרשאה לאישור ישיר.'
+        if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור ישיר.'
         const updated=db.prepare(`
         UPDATE account_requests SET status=? WHERE id=? AND account_id<>?
         AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) AND (
@@ -500,7 +500,7 @@ export function accountWorkspace(db) {
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         log.run(request,id,next)
         notify([updated.account_id,managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.`)
-        if(delegated||deputy){
+        if(delegated||deputy&&next==='approved'){
           const name=key=>db.prepare("SELECT first_name || ' ' || last_name AS name FROM accounts WHERE id=?").get(key).name
           notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · ${deputy?'סגן':'מנהל'}: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
         }
