@@ -99,10 +99,15 @@ function renderDirectory(account,context,params){
   const card=(p,style='')=>{
     const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${roles[p.role||'employee']}</small></span>`
     if(!isOwner||p.team_id==null)return `<a class="org-person org-profile-link ${style}" href="${profileUrl(p.id)}">${content}<span class="org-profile-arrow" aria-hidden="true">←</span></a>`
+    const granted=p.role==='manager'&&workspace.canApprove(p.id)
     const destinations=teams.filter(team=>team.id!==p.team_id)
     const open=retryPerson===p.id?' open':''
     return `<details class="org-person-actions ${style}"${open}><summary class="org-person">${content}<span class="org-profile-arrow" aria-hidden="true">⋯</span></summary>
       <div class="org-person-options"><a class="org-action" href="${profileUrl(p.id)}">פרופיל</a>
+      ${p.role==='manager'?`<form method="post" action="/people/approval">
+        <input type="hidden" name="accountId" value="${esc(p.id)}"><input type="hidden" name="team" value="${p.team_id}">
+        <button name="enabled" value="${granted?'0':'1'}">${granted?'ביטול הרשאה לאישור יציאות':'מתן הרשאה לאישור יציאות'}</button>
+        <small>אישור ישיר מעדכן את המנהל הראשי בהתראה.</small></form>`:''}
       <details${open}><summary class="org-action">העברה למסגרת אחרת</summary>${destinations.length?`<form method="post" action="/people/transfer-inline">
         <input type="hidden" name="accountId" value="${esc(p.id)}">
         <input type="hidden" name="previousTeam" value="${p.team_id}">
@@ -158,7 +163,7 @@ function renderOverview(account,context){
   const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
   const shortcuts=[['/calendar','לוח זמנים','משימות צוות והיעדרויות'],['/people','כוח אדם','עץ צוות ופרופילים'],['/requests','בקשות ואישורים','הגשה ומעקב'],['/events','פעילויות חד־פעמיות','פעילויות הצוות']]
   return `${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
-    <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
+    <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.filter(([href])=>href!=='/events'||context.role!=='employee').map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
 }
 
 function renderWorkload(account,context,params){
@@ -233,8 +238,14 @@ function renderEvents(context,params){
   const editable=['owner','manager'].includes(context.role)
   const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
   const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===params?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
-  const form=editable&&teams.length?`<details class="panel"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}<button class="primary">הוספת פעילות</button></form></details>`:''
-  const rows=workspace.events(context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong><p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
+  const employees=workspace.roster(context).filter(p=>p.role==='employee')
+  const picked=params?.getAll('participant')||[]
+  const audience=`<label>משתתפים<select name="audience"><option value="all">כל עובדי הצוות</option><option value="selected"${params?.get('audience')==='selected'?' selected':''}>בחירה אישית</option></select></label>
+    <fieldset data-invitees hidden><legend>בחירת משתתפים</legend>
+    ${employees.map(p=>`<label data-team="${p.team_id}"><input type="checkbox" name="participant" value="${esc(p.id)}"${picked.includes(p.id)?' checked':''}> ${displayName(p)}</label>`).join('')}
+    <small aria-live="polite"></small></fieldset><p>הזימון יופיע בלוח האישי ובהתראות של המשתתפים בלבד.</p>`
+  const form=editable&&teams.length?`<details class="panel"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}${audience}<button class="primary">הוספת פעילות</button></form></details>`:''
+  const rows=workspace.events(context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong><p>משתתפים · ${esc(event.participants||'כל הצוות')}</p><p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
     ${editable?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button>אישור הסרת הפעילות</button></form></details>`:''}</article>`).join('')
   return form+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
@@ -291,7 +302,7 @@ function renderWorkspace(view,account,context,params) {
   if(view==='notifications'){
     const notices=workspace.notifications(account.id)
     return '<form method="post" action="/notifications/read"><button>סימון הכל כנקרא</button></form>'+
-      (notices.map(n=>`<article class="account-row"><p>${esc(n.message)}${n.read_at?'':' <strong>חדשה</strong>'}</p><small>${esc(n.created_at)} UTC</small></article>`).join('')||'<p>אין התראות בחשבון.</p>')
+      (notices.map(n=>`<article class="account-row"><p>${esc(n.message)}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small>${esc(n.created_at)} UTC</small></article>`).join('')||'<p>אין התראות בחשבון.</p>')
   }
   if(view==='requests'){
     const submit=context.role==='employee'&&context.team?`<details class="panel" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">${workspacePicker({name:'start',label:'מתאריך',kind:'date',value:params?.get('start'),next:'end'})}${workspacePicker({name:'end',label:'עד תאריך (כולל)',kind:'date',value:params?.get('end'),next:'reason'})}<label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
@@ -307,7 +318,7 @@ function renderWorkspace(view,account,context,params) {
     })
     const rows=visible.map(r=>{
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
-      const controls=first||final?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls"><button class="primary" name="decision" value="${first?'forward':'approve'}">${first?'העברה לאישור סופי':'אישור סופי'}</button><button name="decision" value="reject">דחייה</button></div></form>`:''
+      const controls=first||final?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls">${first&&workspace.canApprove(account.id)?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':''}<button name="decision" value="${first?'forward':'approve'}">${first?'העברה לאישור סופי':'אישור סופי'}</button><button name="decision" value="reject">דחייה</button></div></form>`:''
       const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>ביטול בקשה</button></form>`:''
       const history=workspace.history(r.id).map(h=>`<li>${h.action==='submitted'?'הוגשה':requestLabels[h.action]} · ${esc(h.first_name)} ${esc(h.last_name)} · ${esc(h.at)} UTC</li>`).join('')
       const status=r.cancelled?'cancelled':r.status
@@ -343,6 +354,7 @@ let attempts = 0, windowStart = now()
 const workspacePosts={
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
+  '/people/approval':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.setApproval(account.id,data)},
   '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data)},
   '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.renameTeam(data)},
   '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.archiveTeam(account.id,data)},
@@ -391,6 +403,7 @@ const server = http.createServer(async (req,res) => {
     if(path==='/')return redirect(res,account?'/overview':'/login')
     if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload'].includes(path)){
       if(!account)return redirect(res,'/login')
+      if(path==='/events'&&workspace.context(account.id).role==='employee')return redirect(res,'/calendar?scope=personal')
       if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
       if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
       return respond(res,200,path.slice(1),'',account,url.searchParams)
@@ -411,6 +424,7 @@ const server = http.createServer(async (req,res) => {
     if(!canPreview)return res.writeHead(403).end()
   }else if(operation){
     if(!account)return redirect(res,'/login')
+    if(path.startsWith('/events')&&context.role==='employee')return res.writeHead(403).end()
     if(operation.ownerOnly&&context.role!=='owner')return respond(res,403,'account','אין לך הרשאה לבצע את הפעולה.',account)
   }else{
     if(account)return redirect(res,'/overview')
@@ -451,6 +465,7 @@ const server = http.createServer(async (req,res) => {
         const scope=context.role==='owner'?`team-${Number(data.get('team'))}`:'team'
         return redirect(res,`/calendar?mode=day&date=${date}&scope=${scope}`)
       }
+      if(path==='/people/approval'&&!error)return redirect(res,'/people?openTeam='+Number(data.get('team'))+'#team-'+Number(data.get('team')))
       let query=null
       if(path==='/tasks/edit'){
         data.set('edit',data.get('taskId')||'')

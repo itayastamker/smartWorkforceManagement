@@ -167,3 +167,25 @@ if(taskForm){
   updateDemand()
 }
 document.addEventListener('pointerdown',event=>{if(active&&!active.field.contains(event.target))active.close()})
+
+const invitees=document.querySelector('[data-invitees]')
+if(invitees){
+  const form=invitees.closest('form')
+  const updateInvitees=()=>{
+    const selected=form.elements.audience.value==='selected'
+    invitees.hidden=!selected
+    let count=0,total=0
+    for(const label of invitees.querySelectorAll('[data-team]')){
+      const input=label.querySelector('input')
+      label.hidden=label.dataset.team!==form.elements.team.value
+      if(label.hidden)input.checked=false
+      input.disabled=!selected||label.hidden
+      if(!label.hidden)total++
+      if(input.checked)count++
+    }
+    invitees.querySelector('small').textContent=total?'נבחרו '+count+' מתוך '+total:'אין עובדים בצוות הזה'
+    form.querySelector('button[type="submit"],button.primary').disabled=!total||selected&&!count
+  }
+  form.addEventListener('change',updateInvitees)
+  updateInvitees()
+}

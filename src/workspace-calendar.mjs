@@ -196,7 +196,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
       `<label><input type="checkbox" name="person" value="${escape(p.id)}"${selected.people.some(member=>member.id===p.id)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
     <button class="primary">שמירת כוח אדם</button>${selected.pinned?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
     </form></details>`:''}</dialog>`:''
-  const events=personal?[]:workspace.events(context,startKey,endKey).filter(belongs)
+  const events=personal&&context.role!=='employee'?[]:workspace.events(context,startKey,endKey).filter(belongs)
   const absences=workspace.approvedAbsences(account.id,personal?{role:'employee'}:context,startKey,endKey).filter(belongs)
   const href=day=>`/calendar?mode=${mode}&amp;scope=${scope}&amp;date=${dateKey(day)}`
   const periods={day:'יומי',week:'שבועי',month:'חודשי',range:'טווח נבחר'}
@@ -216,7 +216,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
       const link=shift?`${calendarLink}&amp;staff=${task.id}&amp;starts=${shift.start}&amp;stops=${shift.stop}#shift-editor`:''
       return `<li class="workspace-event${link?' workspace-shift-card':''}">${link?`<a class="workspace-shift-link" href="${link}">${content}</a>`:content}</li>`
     }).join('')+
-      events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off"><small>פעילות חד־פעמית</small><strong>${escape(event.title)}</strong>${teamLabel(event)}</li>`).join('')+
+      events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off"><small>${context.role==='employee'?'זימון':'פעילות חד־פעמית'}</small><bdi>${escape(event.start_at.replace('T',' '))} – ${escape(event.end_at.replace('T',' '))}</bdi><strong>${escape(event.title)}</strong>${teamLabel(event)}</li>`).join('')+
       absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small><strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`).join('')
     const dayHeading=`${weekday.format(day)} <small>${labels.format(day)}</small>`
     days.push(`<section class="workspace-day"${date===dateKey(current)?' aria-current="date"':''}><h3>${mode==='day'?dayHeading:`<a href="/calendar?mode=day&amp;scope=${scope}&amp;date=${date}">${dayHeading}</a>`}</h3>${items?`<ul>${items}</ul>`:''}</section>`)

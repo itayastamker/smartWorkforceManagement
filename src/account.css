@@ -158,3 +158,7 @@
   .workspace-sidebar nav a, .workspace-sidebar nav button { min-height: 42px; }
   .workspace-main { padding: 14px 12px; }
 }
+
+[data-invitees] [hidden], fieldset[data-invitees][hidden] { display:none !important }
+[data-invitees] label[data-team]:not([hidden]) { display:flex; align-items:center; gap:.6rem; padding:.45rem }
+[data-invitees] input[type=checkbox] { width:auto; margin:0 }

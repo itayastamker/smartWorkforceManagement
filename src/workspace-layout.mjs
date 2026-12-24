@@ -8,7 +8,7 @@ const links = [
 ]
 
 export function renderWorkspaceLayout({view,title,content,account,context,accountAvatar,unread,unreadRequests}) {
-  const navigation=links.map(([id,icon,label])=>`<a href="/${id}"${view===id||id==='people'&&view==='profile'?' aria-current="page"':''}><span aria-hidden="true">${icon}</span>${label}${id==='requests'&&unreadRequests?` <em>${unreadRequests}</em>`:''}</a>`).join('')
+  const navigation=links.filter(([id])=>id!=='events'||context.role!=='employee').map(([id,icon,label])=>`<a href="/${id}"${view===id||id==='people'&&view==='profile'?' aria-current="page"':''}><span aria-hidden="true">${icon}</span>${label}${id==='requests'&&unreadRequests?` <em>${unreadRequests}</em>`:''}</a>`).join('')
   const name=`${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}`
   const accountMenu=account.switchable?`<details class="workspace-account-switch"><summary><span class="workspace-account-name">${accountAvatar}${name}${account.preview?' · בדיקה':''}</span></summary>
     <div class="panel"><form method="post" action="/people/preview"><label>מעבר לחשבון בדיקה<select name="accountId">

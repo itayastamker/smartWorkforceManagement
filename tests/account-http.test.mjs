@@ -39,7 +39,7 @@ test('the directory links to profiles and only the owner can transfer a member i
   }
   const ownerCookie=await register('Owner')
   const workerCookie=await register('Worker')
-  await register('Manager')
+  const managerCookie=await register('Manager')
   const db=openAccountDatabase(database)
   let worker
   try{
@@ -151,4 +151,21 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.match(await (await request(rangeUrl,ownerCookie)).text(),/2090-04-05 – 2090-04-06/)
   assert.match(await (await request(rangeUrl+'&to=2090-04-05',ownerCookie)).text(),/2090-04-05 – 2090-04-05/)
   assert.match(await (await request('/workload?mode=range',ownerCookie)).text(),/יש לבחור תאריך התחלה תקין/)
+
+  const overview=await (await request('/overview',workerCookie)).text()
+  assert.doesNotMatch(overview,/href="\/events"/)
+  assert.equal((await request('/events',workerCookie)).headers.get('location'),'/calendar?scope=personal')
+  assert.equal((await request('/events',workerCookie,{})).status,403)
+  assert.match(await (await request('/events',managerCookie)).text(),/name="participant"/)
+  const event={team:2,title:'Invitation',start:'2090-04-07',end:'2090-04-07',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:worker}
+  assert.equal((await request('/events',managerCookie,event)).status,303)
+  assert.match(await (await request('/calendar?date=2090-04-07&scope=personal',workerCookie)).text(),/Invitation/)
+  assert.match(await (await request('/notifications',workerCookie)).text(),/זימון.*Invitation/)
+  const managerId=/<option value="(W-[A-F0-9]+)">Manager Synthetic/.exec(directoryPage)[1]
+  const grant={team:2,accountId:managerId,enabled:1}
+  assert.equal((await request('/people/approval',managerCookie,grant)).status,403)
+  assert.equal((await request('/people/approval',ownerCookie,grant)).status,303)
+  assert.match(await (await request('/requests',managerCookie)).text(),/אישור ישיר/)
+  assert.equal((await request('/requests/review',managerCookie,{requestId:1,decision:'approve'})).status,303)
+  assert.match(await (await request('/notifications',ownerCookie)).text(),/אישור ישיר.*Manager Synthetic/)
 })

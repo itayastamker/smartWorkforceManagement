@@ -96,6 +96,29 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES accounts(id),
       cancelled_at TEXT, CHECK(start_at<end_at)
     );
+    CREATE TABLE IF NOT EXISTS leave_approvers (
+      account_id TEXT PRIMARY KEY REFERENCES account_memberships(account_id) ON DELETE CASCADE,
+      team_id INTEGER NOT NULL REFERENCES account_teams(id)
+    );
+    CREATE TRIGGER IF NOT EXISTS revoke_leave_on_transfer AFTER UPDATE OF team_id,role ON account_memberships
+      WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role
+      BEGIN DELETE FROM leave_approvers WHERE account_id=OLD.account_id; END;
+    CREATE TABLE IF NOT EXISTS event_participants (
+      event_id INTEGER NOT NULL REFERENCES account_events(id), account_id TEXT NOT NULL REFERENCES accounts(id),
+      PRIMARY KEY(event_id,account_id)
+    );
+    CREATE TABLE IF NOT EXISTS event_notices (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+      event_id INTEGER NOT NULL REFERENCES account_events(id), message TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, read_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS event_notices_recipient ON event_notices(account_id,read_at);
+    CREATE VIEW IF NOT EXISTS workspace_notices AS
+      SELECT account_id,message,created_at,read_at,id,NULL AS event_date FROM account_notifications
+      UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,
+        CASE WHEN e.cancelled_at IS NULL THEN substr(e.start_at,1,10) END
+        FROM event_notices n JOIN account_events e ON e.id=n.event_id
+        JOIN account_memberships m ON m.account_id=n.account_id AND m.team_id=e.team_id AND m.role='employee';
     CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
   `)
   return db
