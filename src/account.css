@@ -174,3 +174,43 @@
 .candidate.blocked .rank {color:#ffadad}
 .candidate:has(input:checked) {background:#173331}
 [data-count] {font-weight:600;color:#b5dadf}
+
+/* Shared actions and expandable controls */
+body :is(a[href],button,summary,select,input[type=checkbox],input[type=radio],input[type=file]) {cursor:pointer}
+body :is(a[href],button,summary,select,input):focus-visible {outline:3px solid #77d9f4;outline-offset:3px}
+body :is(button,select):disabled {opacity:.55;cursor:not-allowed}
+body :is(.workspace-main,header,.auth-main) :is(a[href],summary):not(.workspace-shift-link,.org-person,.org-team-head,.org-profile-link,.task-editor-close,.workspace-shortcuts a) {
+  display:inline-flex;align-items:center;justify-content:center;gap:.55rem;min-height:38px;max-width:100%;padding:7px 13px;border:1px solid #49617c;border-radius:9px;
+  background:#1d2c40;color:#ecf3ff;text-decoration:none;list-style:none;line-height:1.4;font-weight:600;box-sizing:border-box
+}
+body summary::-webkit-details-marker {display:none}
+body summary:not(.org-person,.org-team-head)::after {content:"⌄";line-height:1;color:#aad1ff;font-size:1.1rem;transform:translateY(-2px)}
+body details[open]>summary:not(.org-person,.org-team-head)::after {transform:rotate(180deg) translateY(-2px)}
+body .workspace-main details[open]>summary:not(.org-person,.org-team-head) {border-color:#58bc9a;background:#173a33;color:#bdffdf;margin-bottom:10px}
+body .workspace-main :is(.org-team-head,.org-person,.workspace-shortcuts a,.workspace-shift-link) {border:1px solid #435971;background-color:#192639;border-radius:10px;text-decoration:none}
+body .workspace-main .org-team-head {align-items:center;padding:12px;gap:8px}
+body .workspace-main .org-team-head::after {color:#badeff}
+body .workspace-main .org-person {width:100%;box-sizing:border-box}
+body .workspace-main .org-command .org-lead {margin-bottom:0}
+.org-command .org-lead::after {display:none}
+.org-command :is(.lead-control,.deputy-control)>summary {width:100%}
+body .workspace-main .org-command .lead-control>summary {background:#204336;color:#bdf9db;border-color:#3f896d}
+.org-command form {display:grid;gap:10px}
+.org-command select {width:100%;min-width:0}
+body .workspace-sidebar nav :is(a,button):not([aria-current]) {border-color:#33455b;background:#162233}
+body .workspace-sidebar nav [aria-current] {border-color:#35765d}
+body .workspace-main :is(.filters,.controls) a[aria-current] {background:#174136;color:#c2ffe2;border-color:#50b991}
+body :is(.workspace-main,.workspace-sidebar,header,.auth-main) :is(a[href],summary,button:enabled):hover {outline:1px solid #7fa5ce;outline-offset:1px;filter:brightness(1.14)}
+body :is(a[href],summary,button:enabled):active {filter:brightness(.9)}
+body .workspace-main button:not(.primary,[aria-pressed=true],[aria-current],.danger,.revoke) {border:1px solid #49617c}
+.authority-bar,.access-heading,.grant-row {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.authority-bar {margin:4px 0 18px;color:#bbcadb}
+#access-dialog {box-sizing:border-box;width:min(640px,94vw);max-height:86dvh;overflow:auto;background:#101925;color:#edf4ff;border:1px solid #405871;border-radius:18px;padding:0 22px 18px}
+#access-dialog::backdrop {background:rgb(2 8 16 / .78)}
+.access-heading {justify-content:space-between;position:sticky;top:0;background:#101925;z-index:2;padding:15px 0;border-bottom:1px solid #344456}
+.access-heading h2,#access-dialog h3 {margin:0}
+#access-dialog .panel {margin-block:14px}
+#access-dialog form.grant-row {display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid #33455b;margin:10px 0}
+.grant-row small {display:block;color:#bed0e3;margin-top:4px}
+#access-dialog .revoke {background:#422630;border:1px solid #aa5864;color:#ffd8dc}
+#access-dialog [role=status] {color:#91efc3}

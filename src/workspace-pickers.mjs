@@ -267,3 +267,15 @@ if(invitees){
   }
   refresh()
 }
+
+const accessDialog=document.querySelector('#access-dialog')
+if(accessDialog){
+  const openAccess=document.querySelector('[data-open-access]')
+  openAccess.onclick=()=>accessDialog.showModal()
+  accessDialog.querySelector('[data-close-access]').onclick=()=>accessDialog.close()
+  accessDialog.addEventListener('close',()=>{
+    if(accessDialog.hasAttribute('data-open'))history.replaceState(null,'','/people')
+    openAccess.focus()
+  })
+  if(accessDialog.hasAttribute('data-open'))accessDialog.showModal()
+}

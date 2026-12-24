@@ -110,6 +110,14 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     CREATE TRIGGER IF NOT EXISTS clear_deputy AFTER UPDATE OF team_id,role ON account_memberships
       WHEN NEW.team_id<>OLD.team_id OR NEW.role<>OLD.role
       BEGIN DELETE FROM team_deputies WHERE account_id=OLD.account_id; END;
+    CREATE TABLE IF NOT EXISTS deputy_leave_grants (
+      team_id INTEGER PRIMARY KEY REFERENCES team_deputies(team_id) ON DELETE CASCADE,
+      manager_id TEXT NOT NULL REFERENCES leave_approvers(account_id) ON DELETE CASCADE,
+      deputy_id TEXT NOT NULL REFERENCES accounts(id)
+    );
+    CREATE TRIGGER IF NOT EXISTS clear_deputy_grant AFTER UPDATE OF account_id ON team_deputies
+      WHEN NEW.account_id<>OLD.account_id
+      BEGIN DELETE FROM deputy_leave_grants WHERE team_id=OLD.team_id; END;
     CREATE TABLE IF NOT EXISTS staffing_requests (
       id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES account_teams(id),
       title TEXT NOT NULL,start_at TEXT NOT NULL,end_at TEXT NOT NULL,needed INTEGER NOT NULL CHECK(needed>0),

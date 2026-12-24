@@ -11,6 +11,11 @@ const photoMatches=(type,bytes)=>{
 
 export function accountWorkspace(db) {
   const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
+  const deputyGrant=db.prepare(`SELECT g.team_id FROM deputy_leave_grants g
+    JOIN team_deputies d ON d.team_id=g.team_id AND d.account_id=g.deputy_id
+    JOIN leave_approvers a ON a.account_id=g.manager_id AND a.team_id=g.team_id
+    JOIN account_memberships m ON m.account_id=g.manager_id AND m.role='manager' AND m.team_id=g.team_id
+    WHERE g.deputy_id=?`)
   const membership = db.prepare(`
     SELECT m.team_id,m.role,t.name AS team_name FROM account_memberships m JOIN account_teams t ON t.id=m.team_id WHERE m.account_id=?
   `)
@@ -19,7 +24,8 @@ export function accountWorkspace(db) {
       JOIN accounts a ON a.id=r.account_id JOIN account_teams t ON t.id=r.team_id
       LEFT JOIN account_memberships current ON current.account_id=r.account_id
       LEFT JOIN account_request_cancellations c ON c.request_id=r.id
-    WHERE r.account_id=? OR (?='manager' AND r.team_id=? AND current.team_id=r.team_id) OR (?='owner' AND r.status IN ('final','approved','rejected'))
+    WHERE r.account_id=? OR (?='manager' AND r.team_id=? AND current.team_id=r.team_id) OR (?='deputy' AND r.status='review' AND c.request_id IS NULL AND r.team_id=? AND current.team_id=r.team_id AND current.role='employee')
+      OR (?='owner' AND r.status IN ('final','approved','rejected'))
     ORDER BY r.id DESC
   `)
   const managerFor = db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
@@ -41,6 +47,46 @@ export function accountWorkspace(db) {
     catch(error){db.exec('ROLLBACK');throw error}
   }
   return {
+    appointManager(actor,data){
+      const team=Number(data.get('team')),id=data.get('accountId')
+      return atomic(()=>{
+        if(owner.get()?.account_id!==actor||!activeTeam.get(team)||id===null)return 'אין הרשאה למנות מנהל.'
+        const prior=managerFor.get(team)?.account_id||''
+        if(prior!==data.get('previousManager'))return 'מנהל המסגרת השתנה. יש לרענן את הדף.'
+        if(prior===id)return
+        const member=id&&membership.get(id)
+        if(id&&(member?member.team_id!==team||member.role!=='employee':
+          !db.prepare('SELECT 1 FROM accounts WHERE id=? AND id NOT IN (SELECT account_id FROM workspace_owner)').get(id)))
+          return 'יש לבחור אדם מתוך המסגרת או חשבון ללא שיוך.'
+        if(prior){
+          db.prepare("UPDATE account_memberships SET role='employee' WHERE account_id=?").run(prior)
+          membershipLog.run(prior,actor,team,team,'manager','employee')
+        }
+        if(id){
+          if(member)db.prepare("UPDATE account_memberships SET role='manager' WHERE account_id=?").run(id)
+          else db.prepare("INSERT INTO account_memberships VALUES (?,?,'manager')").run(id,team)
+          membershipLog.run(id,actor,member?team:null,team,member?'employee':null,'manager')
+          const moved=db.prepare(`UPDATE account_requests SET status='final' WHERE account_id=? AND status='review'
+            AND NOT EXISTS(SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) RETURNING id`).all(id)
+          for(const r of moved){
+            log.run(r.id,actor,'final')
+            notify([id],actor,r.id,'בקשת היציאה שלך הועברה למנהל הראשי בעקבות המינוי.')
+          }
+        }
+      })
+    },
+    canDeputyApprove(id){return Boolean(deputyGrant.get(id))},
+    setDeputyApproval(actor,data){
+      const team=Number(data.get('team')),id=data.get('accountId'),enabled=data.get('enabled')
+      return atomic(()=>{
+        const manager=managerFor.get(team)?.account_id
+        if(!manager||!permission.get(manager)||![manager,owner.get()?.account_id].includes(actor)||
+          !['0','1'].includes(enabled)||!id||db.prepare('SELECT account_id FROM team_deputies WHERE team_id=?').get(team)?.account_id!==id)
+          return 'אין סמכות לאישור יציאות או שמינוי הסגן השתנה.'
+        if(enabled==='1')db.prepare('INSERT OR IGNORE INTO deputy_leave_grants VALUES (?,?,?)').run(team,manager,id)
+        else db.prepare('DELETE FROM deputy_leave_grants WHERE team_id=?').run(team)
+      })
+    },
     appointDeputy(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
       return atomic(()=>{
@@ -182,17 +228,18 @@ export function accountWorkspace(db) {
       })
     },
     requests(id,context) {
-      return requests.all(id,context.role,context.team?.team_id??null,context.role)
+      const team=context.team?.team_id??null
+      return requests.all(id,context.role,team,this.canDeputyApprove(id)?'deputy':'',team,context.role)
     },
     unreadRequests(id,context) {
       const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
-      return requests.all(id,context.role,context.team?.team_id??null,context.role).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
+      return this.requests(id,context).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
     },
     readRequests(id,context) {
       const remember=db.prepare(`INSERT INTO account_request_views VALUES (?,?,?)
         ON CONFLICT(account_id,request_id) DO UPDATE SET status=excluded.status WHERE status<>excluded.status`)
       atomic(()=>{
-        for(const r of requests.all(id,context.role,context.team?.team_id??null,context.role))remember.run(id,r.id,r.cancelled?'cancelled':r.status)
+        for(const r of this.requests(id,context))remember.run(id,r.id,r.cancelled?'cancelled':r.status)
       })
     },
     approvedAbsences(id,context,start,end) {
@@ -435,7 +482,8 @@ export function accountWorkspace(db) {
     },
     decide(id,context,data) {
       const request=Number(data.get('requestId')),action=data.get('decision')
-      const next=context.role==='manager'&&action==='forward'?'final':['owner','manager'].includes(context.role)&&action==='approve'?'approved':action==='reject'?(context.role==='manager'?'rejected_initial':'rejected'):null
+      const deputy=context.role==='employee'&&action==='approve'&&deputyGrant.get(id)
+      const next=deputy?'approved':context.role==='manager'&&action==='forward'?'final':['owner','manager'].includes(context.role)&&action==='approve'?'approved':action==='reject'?(context.role==='manager'?'rejected_initial':'rejected'):null
       if(!next||!Number.isSafeInteger(request))return 'יש לבחור פעולה מותרת.'
       return atomic(()=>{
         const delegated=context.role==='manager'&&next==='approved'
@@ -444,15 +492,17 @@ export function accountWorkspace(db) {
         UPDATE account_requests SET status=? WHERE id=? AND account_id<>?
         AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) AND (
           (status='review' AND EXISTS (SELECT 1 FROM account_memberships m WHERE m.account_id=? AND m.team_id=account_requests.team_id AND m.role='manager')) OR
+          (status='review' AND team_id=? AND EXISTS (SELECT 1 FROM account_memberships m
+            WHERE m.account_id=account_requests.account_id AND m.team_id=account_requests.team_id AND m.role='employee')) OR
           (status='final' AND EXISTS (SELECT 1 FROM workspace_owner WHERE account_id=?))
         ) RETURNING account_id,team_id,start_date,end_date
-      `).get(next,request,id,context.role==='manager'?id:null,context.role==='owner'?id:null)
+      `).get(next,request,id,context.role==='manager'?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         log.run(request,id,next)
         notify([updated.account_id,managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.`)
-        if(delegated){
+        if(delegated||deputy){
           const name=key=>db.prepare("SELECT first_name || ' ' || last_name AS name FROM accounts WHERE id=?").get(key).name
-          notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · מנהל: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
+          notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · ${deputy?'סגן':'מנהל'}: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
         }
         if(next==='final')notify([owner.get()?.account_id],id,request,'בקשת היעדרות ממתינה לאישור סופי.')
       })
