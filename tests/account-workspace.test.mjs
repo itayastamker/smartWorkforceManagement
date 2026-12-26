@@ -280,6 +280,23 @@ test('profile photo and private fields are persisted separately and survive a na
   assert.equal(w.profilePhoto('employee'),undefined)
 })
 
+test('a photo is saved and removed without touching the name or private fields',async t=>{
+  const {workspace:w}=fixture(t)
+  const png=content=>{const form=new FormData();form.set('photo',new Blob([content],{type:'image/png'}),'sample.png');return form}
+  const valid=()=>png(Buffer.from('89504e470d0a1a0a','hex'))
+  assert.equal(await w.savePhoto('employee',valid()),undefined)
+  assert.equal(await w.saveProfile('employee',data({firstName:'Dana',lastName:'Example',identityNumber:'DEMO-ID',personalNumber:'DEMO'})),undefined)
+  assert.equal(await w.savePhoto('employee',valid()),undefined)
+  assert.equal(w.profileDetails('employee').identity_number,'DEMO-ID')
+  assert.ok(await w.savePhoto('employee',png('not an image')))
+  assert.ok(await w.savePhoto('employee',png(Buffer.alloc(256*1024+1))))
+  assert.ok(await w.savePhoto('employee',new FormData()))
+  assert.equal(w.profilePhoto('employee').photo_type,'image/png')
+  assert.equal(await w.savePhoto('employee',data({removePhoto:'1'})),undefined)
+  assert.equal(w.profilePhoto('employee'),undefined)
+  assert.equal(w.visibleProfile('employee','employee',w.context('employee')).first_name,'Dana')
+})
+
 test('week, month and custom calendar ranges keep correct boundaries',()=>{
   const iso=day=>day.toISOString().slice(0,10)
   const day=calendarPeriod(data({mode:'day',date:'2026-12-31'}))

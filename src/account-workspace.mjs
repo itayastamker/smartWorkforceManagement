@@ -270,6 +270,18 @@ export function accountWorkspace(db,clock=Date.now) {
     profilePhoto(id) {
       return db.prepare('SELECT photo_type,photo FROM account_profile_details WHERE account_id=? AND photo IS NOT NULL').get(id)
     },
+    async savePhoto(id,data) {
+      const remove=data.has('removePhoto'),file=data.get('photo')
+      if(!remove&&!file?.size)return 'יש לבחור תמונה.'
+      let photo=null,type=null
+      if(!remove){
+        if(file.size>256*1024||!['image/png','image/jpeg','image/webp'].includes(file.type))return 'יש לבחור תמונת PNG, JPEG או WebP עד 256 ק״ב.'
+        photo=Buffer.from(await file.arrayBuffer());type=file.type
+        if(!photoMatches(type,photo))return 'תוכן הקובץ אינו תואם לסוג התמונה.'
+      }
+      db.prepare(`INSERT INTO account_profile_details(account_id,identity_number,personal_number,photo_type,photo) VALUES (?,'','',?,?)
+        ON CONFLICT(account_id) DO UPDATE SET photo_type=excluded.photo_type,photo=excluded.photo`).run(id,type,photo)
+    },
     async saveProfile(id,data) {
       const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim()
       if(!first||!last||first.length>60||last.length>60)return 'יש להזין שם פרטי ושם משפחה באורך תקין.'

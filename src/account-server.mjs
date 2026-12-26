@@ -14,7 +14,7 @@ import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
 import { openPilot, validEmail } from './pilot.mjs'
 import { openMailer, messages } from './mailer.mjs'
-import { pilotForm, pilotTitles, pilotAccount, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
+import { pilotForm, pilotIntro, pilotTabs, pilotTitles, pilotAccount, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
 
 import { accountConfig } from './account-config.mjs'
 
@@ -99,8 +99,8 @@ function render(view, error = '', account = null, params = null) {
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
   const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
-    <section class="panel account-form${pilot?' pilot-auth':''}"><p class="muted">${pilot?'סביבת ניסיון':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
-    ${pilot&&['login','register','join'].includes(view)?'<p>תכנון משמרות, מעקב אחר עומסים ואישור בקשות בצוות. אין להזין מידע רגיש.</p>':''}${content}</section></main>`
+    <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
+    ${pilot&&pilotIntro(view)?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="preload" href="/fonts/plex-hebrew-400.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/account.css?v=workspace"><script src="/theme.mjs"></script>${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
 
@@ -625,15 +625,19 @@ function renderWorkspace(view,account,context,params) {
     }).join('')
     return `${submit}<nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
   }
-  if(pilot)return pilotAccount(account,pilot.login(account.id),`<dt>תפקיד</dt><dd>${displayRole(context)}</dd>
-    ${context.team?`<dt>צוות</dt><dd>${esc(context.team.team_name)}</dd>`:''}`,Boolean(mailer),params?.get('saved'),context.role==='owner')
   const details=workspace.profileDetails(account.id)
-  return `<section class="panel profile-details"><div class="profile-heading">${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<h2>${esc(account.first_name)} ${esc(account.last_name)}</h2></div><dl><dt>תפקיד</dt><dd>${displayRole(context)}</dd>
+  const photoForm=`<form class="photo-form" method="post" action="/account/photo" enctype="multipart/form-data" data-photo-form>
+    <div class="photo-form-row"><label>תמונת פרופיל<input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>
+    <button class="primary">שמירת תמונה</button>${details?.has_photo?'<button name="removePhoto" value="1">הסרת תמונה</button>':''}</div>
+    <p class="muted">התמונה מוצגת למנהל הראשי ולחברי הצוות.</p></form>`
+  if(pilot)return pilotAccount(account,pilot.login(account.id),`<dt>תפקיד</dt><dd>${displayRole(context)}</dd>
+    ${context.team?`<dt>צוות</dt><dd>${esc(context.team.team_name)}</dd>`:''}`,Boolean(mailer),params?.get('saved'),context.role==='owner',
+    `<div class="profile-heading">${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<h2>${displayName(account)}</h2></div>${photoForm}`)
+  return `<section class="panel profile-details"><div class="profile-heading">${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<h2>${esc(account.first_name)} ${esc(account.last_name)}</h2></div>${photoForm}<dl><dt>תפקיד</dt><dd>${displayRole(context)}</dd>
     <dt>צוות</dt><dd>${context.team?esc(context.team.team_name):'ללא שיוך לצוות'}</dd><dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd><dt>אימייל</dt><dd><bdi>${esc(account.email)}</bdi></dd></dl>
     <form method="post" action="/logout"><button>התנתקות</button></form></section>
     <section class="panel"><h2>עריכת פרופיל</h2><form class="profile-form" method="post" action="/account/profile" enctype="multipart/form-data"><label>שם פרטי<input name="firstName" maxlength="60" value="${esc(account.first_name)}" required></label><label>שם משפחה<input name="lastName" maxlength="60" value="${esc(account.last_name)}" required></label>
     <label>תעודת זהות לדוגמה<input name="identityNumber" maxlength="30" value="${esc(details?.identity_number||'')}"></label><label>מספר אישי לדוגמה<input name="personalNumber" maxlength="30" value="${esc(details?.personal_number||'')}"></label>
-    <label>תמונת פרופיל<input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>${details?.has_photo?'<label class="profile-photo-remove"><input type="checkbox" name="removePhoto"> הסרת תמונה</label>':''}
     <p class="muted">יש להשתמש בפרטי זיהוי ותמונות לדוגמה בסביבה המקומית.</p><button class="primary">שמירת פרופיל</button></form></section>`
 }
 
@@ -703,6 +707,7 @@ const workspacePosts={
     }}
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
+  '/account/photo':{view:'account',update:(account,context,data)=>workspace.savePhoto(account.id,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
   '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
   '/people/manager':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointManager(account.id,data)},
@@ -801,7 +806,7 @@ return async function handle(req,res,url,sessionHash,session) {
     if(account)return redirect(res,'/overview')
   }
   const contentType=req.headers['content-type']||''
-  const multipart=path==='/account/profile'&&contentType.startsWith('multipart/form-data;')
+  const multipart=['/account/profile','/account/photo'].includes(path)&&contentType.startsWith('multipart/form-data;')
   if(!multipart&&!contentType.startsWith('application/x-www-form-urlencoded'))return res.writeHead(415).end()
   try{
     const chunks=[]

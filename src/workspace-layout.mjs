@@ -22,11 +22,11 @@ export function renderWorkspaceLayout({view,title,content,account,context,accoun
     <option value="">${escapeHtml(account.ownerName)} · מנהל ראשי</option>${account.switchable.map(person=>`<option value="${escapeHtml(person.id)}"${person.id===account.id?' selected':''}>${escapeHtml(person.first_name)} ${escapeHtml(person.last_name)}</option>`).join('')}</select></label><button>מעבר לחשבון</button></form><a href="/account">החשבון שלי</a></div></details>`:
     `<a class="workspace-account" href="/account">${person}</a>`
   const bell=`<a class="header-bell" href="/notifications" aria-label="התראות${unread?` · ${unread} חדשות`:''}">${icon('notifications')}${unread?`<em>${unread}</em>`:''}</a>`
-  return `<header>${brand}<div class="header-tools">${bell}${accountMenu}</div></header>
+  const theme=`<button type="button" class="header-theme" data-theme-toggle hidden aria-label="מצב כהה" title="מצב כהה">${icon('theme')}${icon('sun')}</button>`
+  return `<header>${brand}<div class="header-tools">${bell}${theme}${accountMenu}</div></header>
     <div class="shell workspace-layout"><aside class="workspace-sidebar" id="appNavigation">
       <nav aria-label="ניווט ראשי">${mainLinks.map(link).join('')}
         <button type="button" class="nav-more" popovertarget="nav-more">${icon('more')}<span>עוד</span></button>
-        <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>id!=='events'||hasEvents(context)).map(link).join('')}
-          <button type="button" class="nav-theme" data-theme-toggle hidden>${icon('theme')}<span>מצב כהה</span></button></div></nav>
+        <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>id!=='events'||hasEvents(context)).map(link).join('')}</div></nav>
     </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1></div>${content}</main></div>`
 }

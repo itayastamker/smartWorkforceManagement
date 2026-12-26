@@ -196,7 +196,7 @@ test('pilot opens from login, creates a private sample roster and persists acros
   assert.doesNotMatch(people,/people\/preview/)
   assert.match((await request('/calendar',owner)).html,/משמרת קבלה/)
   const account=(await request('/account',owner)).html
-  assert.doesNotMatch(account,/identityNumber|personalNumber|type="file"/)
+  assert.doesNotMatch(account,/identityNumber|personalNumber/)
   const id=account.match(/W-[0-9A-F]{16}/)[0]
   assert.equal((await request('/people/preview',owner,{accountId:id})).status,403)
   assert.equal((await request('/account/profile',owner,{identityNumber:'test'})).status,403)
