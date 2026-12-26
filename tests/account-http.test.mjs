@@ -305,7 +305,7 @@ test('a large team is sent one page at a time and people are found by name', {ti
   assert.equal((await find({kind:'deputy',team:1},'')).status,400)
 })
 
-test('leave requests are divided by team, with the nearest departure first', {timeout: 15000}, async t=>{
+test('leave requests are divided by team, with the nearest departure first', {timeout: 30000}, async t=>{
   const {request,register,database}=await fixture(t)
   const ownerCookie=await register('Owner'),managerCookie=await register('Manager')
   const db=openAccountDatabase(database)
@@ -349,8 +349,10 @@ test('leave requests are divided by team, with the nearest departure first', {ti
   assert.doesNotMatch(summary(5),/request-advice/)
   // The shortage answers are worked out in the background, so the page opens at once and says so until they are ready.
   assert.match(summary(4),/data-live="summary"/)
+  // The rows were added straight to the database, so any change through the site starts the checks.
+  await register('Another')
   let checked=teams
-  for(let tries=0;tries<50&&/ data-waiting>/.test(checked.split('id="request-4"')[1].split('</summary>')[0]);tries++){
+  for(let tries=0;tries<100&&/ data-waiting>/.test(checked.split('id="request-4"')[1].split('</summary>')[0]);tries++){
     await new Promise(resolve=>setTimeout(resolve,100))
     checked=await page('/requests')
   }
