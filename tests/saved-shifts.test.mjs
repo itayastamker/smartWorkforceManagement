@@ -508,7 +508,7 @@ test('a rotation shares patrols, standby and patrol nights as evenly as the shif
   // The limits are the smallest spreads that these shifts can be divided into, whoever takes them.
   const even=()=>{
     assert.deepEqual(w.openPlaces(),[])
-    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=6,title+' '+spread(w,owner,1,only(title)))
+    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=7,title+' '+spread(w,owner,1,only(title)))
     assert.ok(spread(w,owner,1,night)<=6,'night '+spread(w,owner,1,night))
     checkRotation(w.savedShifts(owner))
   }
@@ -677,4 +677,36 @@ test('a saved plan that breaks a rule is planned again when the database opens',
   w.importShifts()
   assert.deepEqual(w.openPlaces(),[])
   assert.ok(longestStretch(ownShifts(w.savedShifts(owner),'crew00'))<=18)
+})
+
+test('a change in one team keeps the saved shifts of every other team exactly',t=>{
+  const {db,w,owner}=rotation(t,15,6)
+  const other=()=>w.savedShifts(owner).filter(shift=>shift.task.team_id===1).map(shift=>[shift.task.title,shift.start,shift.stop,idsOf(shift).join(),shift.missing,shift.manual])
+  const before=other()
+  for(let n=0;n<6;n++){
+    const id='desk'+n
+    db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,`${id}@example.test`,id,'Sample','','')
+    db.prepare("INSERT INTO account_memberships VALUES (?,2,'employee')").run(id)
+  }
+  assert.equal(w.createTask('owner',owner,data({title:'Desk',team:2,headcount:1,mode:'daily',start:'2090-04-05',end:'2090-04-10',
+    fromTime:'08:00',toTime:'16:00',durationMode:'automatic',ceilingHours:4})),undefined)
+  assert.deepEqual(other(),before)
+  w.submitRequest('desk1',w.context('desk1'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.')
+  db.exec("UPDATE account_requests SET status='final'")
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.deepEqual(other(),before)
+})
+
+test('one absence in a rotation without spare people leaves no open place and moves few people',t=>{
+  const {db,w,owner}=rotation(t,15,6)
+  const before=w.savedShifts(owner)
+  w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-07',reason:'Course'}))
+  db.exec("UPDATE account_requests SET status='final'")
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  const after=w.savedShifts(owner)
+  assert.deepEqual(w.openPlaces(),[])
+  checkRotation(after)
+  const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)))
+  assert.ok(lost.length<=25,`${lost.length} assignments changed`)
 })

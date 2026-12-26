@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { stretchesOf } from './duty-stretch.mjs'
 import { checkPlan, PlanRefused } from './plan-check.mjs'
 import { openCost, planShifts } from './shift-optimizer.mjs'
@@ -71,7 +72,41 @@ export function savedShifts(db,workspace,clock) {
   // With "fresh", the shifts of that team are planned as if nobody had seen them yet.
   function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null) {
     const inputs=planInputs(overrides,released,fresh)
-    return inputs?planShifts(...inputs):[]
+    if(!inputs)return []
+    // A team whose tasks, people, leave, activities and manual choices are the same keeps its saved shifts exactly.
+    const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
+    const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&saved.get(team)===digest).map(([team])=>team))
+    const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
+    return [...changed.length?planShifts(changed,people,...rest):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
+      .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+  }
+  const savedDigests=db.prepare('SELECT * FROM team_plan_inputs')
+  function digestsOf([tasks,people,absences,,overrides,events]) {
+    const digests=new Map()
+    for(const team of new Set(tasks.map(task=>task.team_id))){
+      const own=tasks.filter(task=>task.team_id===team),ids=new Set(own.map(task=>task.id))
+      const members=people.filter(person=>person.team_id===team),mine=new Set(members.map(person=>person.id))
+      const pick=(rows,...keys)=>rows.map(row=>keys.map(key=>row[key]??null)).map(row=>JSON.stringify(row)).sort()
+      digests.set(team,createHash('sha256').update(JSON.stringify([
+        pick(own,'id','start_date','end_date','start_time','end_time','start_at','end_at','headcount','max_shift_minutes','ceiling_minutes',
+          'standby','sleep','follows_task_id','all_present','stretch_minutes','off_minutes'),
+        pick(members,'id','role','joined'),
+        pick(absences.filter(row=>mine.has(row.account_id)),'account_id','start_date','end_date','starts','stops'),
+        pick(overrides.filter(row=>ids.has(row.task_id)),'task_id','starts','stops','people'),
+        pick(events.filter(row=>mine.has(row.id)),'id','start_at','end_at')])).digest('hex'))
+    }
+    return digests
+  }
+  function keptShifts(tasks,people) {
+    const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
+    return db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(now()).map(parse).filter(row=>byTask.has(row.task_id)).map(row=>({
+      task:byTask.get(row.task_id),date:row.date,start:row.starts,stop:row.stops,night:nightMs(row.starts,row.stops),required:row.required,
+      missing:row.missing,excused:row.excused,pinned:row.manual?row.people.filter(id=>byId.has(id)):false,people:row.people.map(id=>byId.get(id)).filter(Boolean)}))
+  }
+  function rememberInputs() {
+    db.exec('DELETE FROM team_plan_inputs')
+    const inputs=planInputs(workspace.shiftOverrides(everything)),save=db.prepare('INSERT INTO team_plan_inputs VALUES (?,?)')
+    if(inputs)for(const row of digestsOf(inputs))save.run(...row)
   }
   function planInputs(overrides,released=null,fresh=null) {
     const moment=now()
@@ -247,6 +282,7 @@ export function savedShifts(db,workspace,clock) {
       const after=current.get(keyOf(row))
       if(!after||!sameList(row.people,after))log(actor,action,row,after)
     }
+    rememberInputs()
     // The first stored plan of an existing database is not a change anyone made.
     if(notify)announce(changesByPerson(previous,planned.map(shift=>({task_id:shift.task.id,title:shift.task.title,
       starts:shift.start,stops:shift.stop,people:shift.people.map(person=>person.id)}))))
@@ -299,6 +335,8 @@ export function savedShifts(db,workspace,clock) {
     log(actor,'correction',{team_id:shift.task.team_id,task_id:shift.task.id,starts:shift.start,stops:shift.stop,people:before},people)
     const recorded={task_id:shift.task.id,title:shift.task.title,starts:shift.start,stops:shift.stop}
     announce(changesByPerson([{...recorded,people:before}],[{...recorded,people}]))
+    // Who worked before changes the load and the rest that the next shifts are planned from.
+    db.prepare('DELETE FROM team_plan_inputs WHERE team_id=?').run(shift.task.team_id)
     sync(actor,'correction')
   }
 
@@ -313,5 +351,7 @@ export function savedShifts(db,workspace,clock) {
 
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
-  return {outdated,stretches,passedLimits,effect,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  // A database from before this was kept: its saved plan counts as made from what is there now.
+  const inputsKnown=()=>Boolean(db.prepare('SELECT 1 FROM team_plan_inputs LIMIT 1').get())
+  return {rememberInputs,inputsKnown,outdated,stretches,passedLimits,effect,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }

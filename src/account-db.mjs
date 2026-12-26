@@ -92,6 +92,8 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     CREATE TABLE IF NOT EXISTS account_task_sleep (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
     );
+    -- What the saved plan of a team was made from. The same input keeps the same plan.
+    CREATE TABLE IF NOT EXISTS team_plan_inputs (team_id INTEGER PRIMARY KEY, digest TEXT NOT NULL);
     -- How long people may stay on duty through a rotation, standby included, and how long they are fully off after it.
     -- Kept with the first task of the rotation. Without a value the default limit applies.
     CREATE TABLE IF NOT EXISTS account_task_stretch (

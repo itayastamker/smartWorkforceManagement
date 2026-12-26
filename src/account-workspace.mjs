@@ -113,6 +113,7 @@ export function accountWorkspace(db,clock=Date.now) {
         else if(capped)shifts.sync(null,'ceiling',undefined,true)
         // A plan saved by an older version may break a rule that was added since.
         else if(shifts.outdated())shifts.sync(null,'rules',undefined,true)
+        else if(!shifts.inputsKnown())shifts.rememberInputs()
       })
     },
     appointManager(actor,data){
