@@ -671,3 +671,15 @@ test('leave for part of a day keeps the person free only in those hours',t=>{
   assert.ok(plan.some(row=>row.people.length))
   assert.ok(plan.every(row=>!row.people.length||row.stop<=away.start||row.start>=away.stop))
 })
+
+test('a saved plan that breaks a rule is planned again when the database opens',t=>{
+  const {db,w,owner}=rotation(t,15,6)
+  const before=summary(w.savedShifts(owner))
+  w.importShifts()
+  assert.deepEqual(summary(w.savedShifts(owner)),before)
+  // One person stays on duty for the whole week, as an older version could leave it.
+  db.exec(`UPDATE saved_shifts SET people='["crew00","crew01","crew02","crew03"]',missing=0 WHERE task_id=3`)
+  w.importShifts()
+  assert.deepEqual(w.openPlaces(),[])
+  assert.ok(longestStretch(ownShifts(w.savedShifts(owner),'crew00'))<=18)
+})
