@@ -1,0 +1,6 @@
+*
+!Dockerfile
+!src/
+src/*
+!src/*.mjs
+!src/*.css

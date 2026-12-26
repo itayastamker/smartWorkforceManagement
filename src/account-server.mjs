@@ -9,11 +9,15 @@ import { accountWorkspace, requestLabels } from './account-workspace.mjs'
 import { escapeHtml as esc, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { calendarPeriod, renderWorkspaceCalendar, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
-import { parseDateInput } from './date-time-input.mjs'
+import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
-const port = Number(process.env.ACCOUNT_PORT || 3014)
-const db = openAccountDatabase()
-const workspace = accountWorkspace(db)
+import { openPilot } from './pilot.mjs'
+import { pilotForm, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
+
+import { accountConfig } from './account-config.mjs'
+
+const {origin, pilotDir, port, host}=accountConfig(process.env)
+const pilot = pilotDir ? openPilot(pilotDir, Number(process.env.ACCOUNT_PILOT_LIMIT || 50)) : null
 const derive = promisify(scrypt)
 const css = await readFile(new URL('./planner.css', import.meta.url))
 const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
@@ -24,11 +28,24 @@ const tokenHash = token => createHash('sha256').update(token).digest('hex')
 
 const dummySalt = randomBytes(16).toString('hex')
 const now = () => Math.floor(Date.now() / 1000)
-const accountFor = db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
-const sessionFor = db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
-const cookie = (token, age) => `workforce_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`
+const cookie = (token, age) => `workforce_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${origin?'; Secure':''}`
 const previewCookie = (id, age) => `workforce_preview=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}`
-const testAccounts = db.prepare(`SELECT id,email,first_name,last_name FROM accounts
+const attempts = new Map()
+let windowStart = now(), totalAttempts = 0
+function rateLimited(key) {
+  if (now()-windowStart >= 60) { attempts.clear(); windowStart = now(); totalAttempts = 0 }
+  if (++totalAttempts > (pilot ? 120 : 20)) return true
+  const count = (attempts.get(key) || 0) + 1
+  attempts.set(key,count)
+  return count > 12
+}
+
+// The handler closes over one workspace only. Anonymous pilot pages have no database.
+function createHandler(db) {
+const workspace = db && accountWorkspace(db)
+const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
+const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
+const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts
   WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>? ORDER BY first_name,last_name,id`)
 
 function actionAlerts(account,context){
@@ -40,8 +57,9 @@ function actionAlerts(account,context){
 function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
   const context = account && workspace.context(account.id)
-  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים'}[view] || 'החשבון שלי') : signup ? 'יצירת חשבון' : 'התחברות'
-  const form = account ? renderWorkspace(view,account,context,params) :
+  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים'}[view] || 'החשבון שלי') :
+    view==='join'?'הצטרפות לצוות':signup?(pilot?'פתיחת סביבת ניסיון':'יצירת חשבון'):'התחברות'
+  const form = account ? renderWorkspace(view,account,context,params) : pilot ? pilotForm(view,params) :
     `<form method="post" action="/${view}">
       ${signup ? '<label>שם פרטי<input name="firstName" autocomplete="given-name" maxlength="60" required></label><label>שם משפחה<input name="lastName" autocomplete="family-name" maxlength="60" required></label><label>אימייל לדוגמה<input name="email" type="email" autocomplete="email" maxlength="254" required dir="ltr"></label>' : '<label>אימייל או מזהה אישי<input name="identifier" autocomplete="username" maxlength="254" required dir="ltr"></label>'}
       <label>סיסמה<input type="password" name="password" autocomplete="${signup?'new-password':'current-password'}" ${signup?'minlength="12" aria-describedby="password-help"':''} maxlength="128" required dir="ltr"></label>
@@ -51,7 +69,8 @@ function render(view, error = '', account = null, params = null) {
   const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
   const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
-    `<header><strong>מערכת ניהול כוח אדם</strong></header><main class="auth-main"><section class="panel account-form"><p class="muted">סביבה מקומית · נתוני דוגמה בלבד</p><h1>${title}</h1>${content}</section></main>`
+    `<header><strong>מערכת ניהול כוח אדם</strong></header><main class="auth-main"><section class="panel account-form${pilot?' pilot-auth':''}"><p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
+    ${pilot?'<p>תכנון משמרות, מעקב אחר עומסים ואישור בקשות בצוות. אין להזין פרטים אישיים או מידע רגיש.</p>':''}${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="stylesheet" href="/planner.css?v=workspace"><link rel="stylesheet" href="/account.css?v=workspace">${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
 
@@ -183,13 +202,14 @@ function renderDirectory(account,context,params){
   if(!isOwner)return permissions+search+tree
   const pending=people.filter(p=>p.team_id==null&&matches(p)).map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
   const archives=workspace.archivedTeams().map(team=>`<article class="account-row"><strong>${esc(team.name)}</strong><form method="post" action="/people/teams/restore"><input type="hidden" name="teamId" value="${team.id}"><button>שחזור צוות</button></form></article>`).join('')
-  return `${permissions}${search}<div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>${tree}
+  const invitations=pilot?pilotInvitations(teams,pilot.pending(account.space),account.issued):''
+  return `${invitations}${permissions}${search}<div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>${tree}
     <details class="panel"${query?' open':''}><summary>ניהול צוותים ושיוכים</summary><form method="post" action="/people/teams"><label>שם צוות חדש<input name="name" maxlength="80" required></label><button>יצירת צוות</button></form>
     <h2>חשבונות ללא שיוך</h2>${pending||'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}`
 }
 
 function renderPersonProfile(p,viewer,context) {
-  const registration=workspace.registrationDetails(viewer.id,p.id)
+  const registration=!pilot&&workspace.registrationDetails(viewer.id,p.id)
   const value=input=>input?`<bdi>${esc(input)}</bdi>`:'<span class="muted">לא הוזן</span>'
   const privateDetails=registration?`<section class="panel profile-details"><h2>פרטי רישום</h2><dl><dt>אימייל</dt><dd>${value(registration.email)}</dd>
     <dt>תעודת זהות לדוגמה</dt><dd>${value(registration.identity_number)}</dd><dt>מספר אישי לדוגמה</dt><dd>${value(registration.personal_number)}</dd></dl></section>`:''
@@ -198,7 +218,7 @@ function renderPersonProfile(p,viewer,context) {
   return `<p><a href="/people">חזרה לעץ כוח האדם</a></p><section class="panel profile-details">${avatar(p,'profile-photo-large')}<h2>${displayName(p)}</h2><dl>
     <dt>תפקיד</dt><dd>${displayRole(p)}</dd><dt>צוות</dt><dd>${esc(p.team_name||'ללא שיוך לצוות')}</dd>
     ${p.manager_id&&p.manager_id!==p.id?`<dt>מנהל ישיר</dt><dd><a href="${profileUrl(p.manager_id)}">${esc(p.manager_first_name)} ${esc(p.manager_last_name)}</a></dd>`:''}
-    </dl>${p.id===viewer.id?'<p><a href="/account">עריכת החשבון שלי</a></p>':''}</section>${management}${privateDetails}`
+    </dl>${p.id===viewer.id?'<p><a href="/account">החשבון שלי</a></p>':''}</section>${management}${privateDetails}`
 }
 
 function activeRequests(account,context){
@@ -215,7 +235,8 @@ function deputyCanReview(context,r){
 
 function renderOverview(account,context){
   const people=workspace.roster(context),requests=activeRequests(account,context)
-  const absenceOwners=new Set(requests.filter(r=>r.status==='approved').map(r=>r.account_id))
+  const today=calendarPeriod().current.toISOString().slice(0,10)
+  const absenceOwners=new Set(requests.filter(r=>r.status==='approved'&&r.start_date<=today).map(r=>r.account_id))
   const absent=people.filter(p=>absenceOwners.has(p.id)).length
   const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
     context.role==='owner'?r.status==='final':deputyCanReview(context,r)).length
@@ -223,70 +244,139 @@ function renderOverview(account,context){
   const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
   const pendingStaff=workspace.staffingQueue(context).length
   const shortcuts=[['/calendar','לוח זמנים','משימות צוות והיעדרויות'],['/people','כוח אדם','עץ צוות ופרופילים'],['/requests','בקשות ואישורים','הגשה ומעקב'],['/events','פעילויות חד־פעמיות',pendingStaff?pendingStaff+' פעילויות ממתינות לשיבוץ':'פעילויות הצוות']]
-  return `${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
+  const welcome=pilot?pilotWelcome(context.role==='owner',workspace.tasks(context).length>0):''
+  return `${welcome}${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
     <div class="dashboard-metrics">${tiles}</div><div class="home-columns workspace-shortcuts">${shortcuts.filter(([href])=>href!=='/events'||hasEvents(context)).map(([href,title,sub])=>`<a class="panel" href="${href}"><strong>${title}</strong><small>${sub}</small></a>`).join('')}</div>`
+}
+
+const range=new Intl.DateTimeFormat('he-IL',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'})
+const monthName=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
+const dayName=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'})
+const hours=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
+function workloadControls(params,period,teams,scope,first,last,invalid){
+  const {start,end,previous,next,current}=period
+  const key=date=>date.toISOString().slice(0,10)
+  const mode=params?.get('mode')==='range'?'range':period.mode
+  const currentKey=key(current)
+  const reference=parseDateInput(params?.get('date')||params?.get('week'))
+  const anchor=reference&&reference>=first&&reference<=last?reference:
+    currentKey>=first&&currentKey<=last?currentKey:first
+  const month=anchor.slice(0,7)
+  const title=invalid?'בחירת טווח תאריכים':mode==='month'?monthName.format(start):
+    mode==='day'?dayName.format(start):range.formatRange(new Date(first+'T12:00Z'),new Date(last+'T12:00Z'))
+  const url=(kind,date)=>`/workload?mode=${kind}&amp;scope=${scope}&amp;${kind==='range'?'from='+first+'&amp;to='+last:kind==='month'?'month='+date.slice(0,7):'date='+date}`
+  const modes=[['day','יומי'],['week','שבועי'],['month','חודשי'],['range','טווח תאריכים']]
+  const labels={day:['היום הקודם','היום','היום הבא'],week:['השבוע הקודם','השבוע הנוכחי','השבוע הבא'],month:['החודש הקודם','החודש הנוכחי','החודש הבא']}[mode]
+  const step=(date,label,side)=>`<a class="wl-step ${side}" href="${url(mode,key(date))}" aria-label="${label}" title="${label}"></a>`
+  const dates=mode==='range'?
+    workspacePicker({name:'from',label:'מתאריך',kind:'date',value:params.get('from')||'',next:'to'})+
+    workspacePicker({name:'to',label:'עד תאריך (אופציונלי)',kind:'date',value:params.get('to')||'',required:false}):
+    mode==='day'?workspacePicker({name:'date',label:'יום לתצוגה',kind:'date',value:first}):
+    `<label>חודש ושנה<input type="month" name="month" value="${month}" required${mode==='week'?' data-week-month':''}></label>`+
+    (mode==='week'?`<label>שבוע בחודש<select name="date">${weeksInMonth(month).map(item=>
+      `<option value="${item.date}"${item.date>=key(start)&&item.date<=key(end)?' selected':''}>${item.label}</option>`).join('')}</select></label>`:'')
+  return `<section class="panel wl-filters" aria-label="בחירת תקופה וצוות">
+    <div class="wl-toolbar">
+      <nav class="wl-modes" aria-label="תקופת הדוח">${modes.map(([kind,label])=>
+        `<a href="${url(kind,anchor)}"${mode===kind?' aria-current="page"':''}>${label}</a>`).join('')}</nav>
+      <nav class="wl-period" aria-label="דפדוף בעומסים">
+        ${labels?step(previous,labels[0],'prev'):''}<strong>${title}</strong>${labels?step(next,labels[2],'next'):''}
+        ${labels&&(currentKey<first||currentKey>last)?`<a class="wl-current" href="${url(mode,currentKey)}">${labels[1]}</a>`:''}
+      </nav>
+    </div>
+    <form class="wl-form" method="get" action="/workload">
+      <input type="hidden" name="mode" value="${mode}">
+      ${teams.length?`<label>צוות<select name="scope"><option value="all">כל הצוותים</option>${teams.map(item=>
+        `<option value="team-${item.id}"${scope==='team-'+item.id?' selected':''}>${esc(item.name)}</option>`).join('')}</select></label>`:''}
+      ${dates}
+      <button class="primary" type="submit">הצגה</button>
+    </form>
+    ${mode==='range'?'<p>ללא תאריך סיום יוצגו כל השיבוצים מתאריך ההתחלה ואילך.</p>':''}
+  </section>`
 }
 
 function renderWorkload(account,context,params){
   const custom=params?.get('mode')==='range'
-  const {mode,start,end,previous,next,current}=calendarPeriod(custom?null:params)
-  const dateKey=date=>date.toISOString().slice(0,10)
+  const period=calendarPeriod(custom?null:params)
   const teams=context.role==='owner'?workspace.teams():[]
   const team=teams.find(item=>`team-${item.id}`===params?.get('scope'))
   const scope=team?`team-${team.id}`:'all'
-  const tasks=workspace.tasks(context).filter(task=>!team||team.id===task.team_id)
+  const personal=context.role==='employee'
   const from=parseDateInput(params?.get('from')),to=parseDateInput(params?.get('to'))
   const invalid=custom&&(!from||params.get('to')?.trim()&&!to||to&&to<from)
-  const first=custom&&!invalid?from:dateKey(start)
-  const last=custom&&!invalid?(to||tasks.reduce((latest,task)=>task.end_date>latest?task.end_date:latest,first)):dateKey(end)
-  const link=date=>`/workload?mode=${mode}&amp;date=${dateKey(date)}&amp;scope=${scope}`
-  const periodOptions=[['day','יומי'],['week','שבועי'],['month','חודשי']]
-  const controls=`<section class="panel"><form class="workspace-calendar-filter" method="get" action="/workload">
-    <label>טווח<select name="mode">${periodOptions.map(([key,label])=>`<option value="${key}"${mode===key?' selected':''}>${label}</option>`).join('')}</select></label>
-    ${teams.length?`<label>צוות<select name="scope"><option value="all">כל הצוותים</option>${teams.map(item=>
-      `<option value="team-${item.id}"${item===team?' selected':''}>${esc(item.name)}</option>`).join('')}</select></label>`:''}
-    ${workspacePicker({name:'date',label:'תאריך לתצוגה',kind:'date',value:parseDateInput(params?.get('date'))||first})}
-    <button>הצגה</button></form>
-    ${!custom&&previous?`<nav class="controls" aria-label="דפדוף בעומסים"><a href="${link(previous)}">הקודם</a><a href="${link(current)}">היום</a><a href="${link(next)}">הבא</a></nav>`:''}
-    <details${custom?' open':''}><summary>טווח תאריכים</summary>
-    <form class="workspace-calendar-filter" method="get" action="/workload">
-      <input type="hidden" name="mode" value="range"><input type="hidden" name="scope" value="${scope}">
-      ${workspacePicker({name:'from',label:'מתאריך',kind:'date',value:params?.get('from')||'',next:'to'})}
-      ${workspacePicker({name:'to',label:'עד תאריך (אופציונלי)',kind:'date',value:params?.get('to')||'',required:false})}
-      <button>הצגת הטווח</button></form><p class="muted">בלי תאריך סיום, התצוגה נמשכת עד סוף המשימות הקיימות בצוותים שנבחרו.</p>
-    </details></section>`
+  const first=custom&&!invalid?from:period.start.toISOString().slice(0,10)
+  let last=custom&&!invalid?to:period.end.toISOString().slice(0,10)
+  const inScope=item=>!team||item.team_id===team.id
+  if(!last){
+    last=first
+    for(const task of workspace.tasks(context,first).filter(inScope))if(task.end_date>last)last=task.end_date
+    for(const event of workspace.eventAssignments(context,first,'9999-12-31').filter(inScope)){
+      if(personal&&event.id!==account.id)continue
+      const finish=new Date(Date.parse(event.end_at+'Z')-1).toISOString().slice(0,10)
+      if(finish>last)last=finish
+    }
+  }
+  const controls=workloadControls(params,period,teams,scope,first,last,invalid)
   if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
-  const hours=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
   const {entries,maximum,totalHours,teamsWithoutStaff,covered,needed}=workloadTotals(workspace,account,context,first,last,team)
-  const track=(day,night,max)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i></span>`
+  const track=(day,night,extra,max)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i></span>`
   const byTeam=new Map()
   for(const total of entries){
     const id=total.person.team_id
-    if(!byTeam.has(id))byTeam.set(id,[])
-    byTeam.get(id).push(total)
+    if(!byTeam.has(id))byTeam.set(id,{name:total.person.team_name,members:[],hours:0,night:0,extra:0})
+    const group=byTeam.get(id)
+    group.members.push(total)
+    group.hours+=total.hours
+    group.night+=total.night-total.eventNight
+    group.extra+=total.eventHours
   }
-  const assigned=[...byTeam.values()].map(members=>`<section class="panel">
-    <h3>${esc(members[0].person.team_name)}</h3><div class="workspace-week-scroll"><table class="workspace-hours">
-    <thead><tr><th scope="col">עובד</th><th scope="col">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה</th></tr></thead>
-    <tbody>${members.map(total=>`<tr><th scope="row">${displayName(total.person)}</th>
-    <td class="workload-graphic">${track(Math.max(0,total.hours-total.night),total.night,maximum)}</td>
-    <td>${hours.format(total.hours)}</td><td>${hours.format(total.night)}</td></tr>`).join('')}</tbody></table></div></section>`).join('')
-  const planned=workspace.tasks(context,first,last).filter(task=>!team||team.id===task.team_id)
+  const groups=[...byTeam.values()]
+  const largest=groups.reduce((max,group)=>Math.max(max,group.hours),1)
+  const hasEvents=groups.some(group=>group.extra>0)
+  const split=(total,night,extra,max)=>track(Math.max(0,total-night-extra),night,extra,max)
+  const teamIcon=`<svg class="wl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 15q3.5 1 3.5 5"/></svg>`
+  const assigned=groups.map(group=>{
+    const {name,members,hours:sum,night,extra}=group
+    const count=members.length===1?'אדם אחד':members.length+' אנשים'
+    return `<details class="workload-team"${team||personal?' open':''}>
+      <summary class="wl-disclosure">
+        <span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
+        ${totalHours?`${split(sum,night,extra,largest)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:''}
+        <span class="wl-toggle" aria-hidden="true"></span>
+      </summary>
+      <div class="wl-table"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
+        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה</th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}</tr></thead>
+        <tbody>${members.map(total=>`<tr><th scope="row">${displayName(total.person)}</th>
+          <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum)}</td>
+          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}</tr>`).join('')}</tbody>
+      </table></div>
+    </details>`
+  }).join('')
+  const planned=workspace.tasks(context,first,last).filter(inScope)
     .map(task=>({task,hours:taskMinutesInPeriod(task,first,last)/60}))
   const plannedMaximum=planned.reduce((max,item)=>Math.max(max,item.hours),1)
-  const rows=planned.map(({task,hours:duration})=>{
-    return `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="workload-graphic">${track(duration,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`
-  }).join('')
-  const assignedCount=entries.filter(total=>total.hours>0).length
-  const summary=context.role==='employee'?[]:[
-    ['שעות משובצות',hours.format(totalHours)],['ממוצע לעובד ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],['מקומות שאוישו',`${covered} / ${needed}`]]
-  return `${controls}${summary.length?`<div class="workload-stats account-workload-stats">${summary.map(([label,value])=>
-    `<div class="panel"><small>${label}</small><strong><bdi>${value}</bdi></strong></div>`).join('')}</div>`:''}
-    <section class="panel"><h2>שעות שיבוץ לפי עובד</h2><p><bdi>${first} – ${last}</bdi></p>
-    ${context.role!=='employee'&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}
-    ${!totalHours?'<p>אין שיבוצים בטווח.</p>':''}
-    ${assigned?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span></div>${assigned}`:''}</section>
-    <section class="panel"><h2>שעות משימות מתוכננות</h2>${rows?`<div class="workspace-week-scroll"><table class="workspace-hours"><thead><tr><th scope="col">משימה</th><th scope="col">צוות</th><th scope="col">חלוקת שעות</th><th scope="col">שעות מתוכננות</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p>אין משימות בטווח.</p>'}</section>`
+  const rows=planned.map(({task,hours:duration})=>
+    `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="wl-bars">${track(duration,0,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`).join('')
+  const assignedCount=new Set(entries.filter(total=>total.hours>0).map(total=>total.person.id)).size
+  const summary=personal||!totalHours&&!needed?[]:[
+    ['שעות משובצות',hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
+    needed?['איוש משמרות',`${covered} / ${needed}`]:['משתתפים',assignedCount]]
+  return `<div class="wl-report">
+    ${controls}
+    ${summary.length?`<dl class="wl-stats">${summary.map(([label,value])=>
+      `<div><dt>${label}</dt><dd><bdi dir="ltr">${value}</bdi></dd></div>`).join('')}</dl>`:''}
+    <section class="wl-results">
+      <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>
+        ${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}</div>`:
+          '<p class="wl-empty">אין שיבוצים בתקופה שנבחרה</p>'}
+      </div>
+      ${!personal&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}
+      ${assigned}
+    </section>
+    ${rows?`<details class="wl-planned">
+      <summary class="wl-disclosure"><strong>שעות משימות מתוכננות</strong><span class="wl-toggle" aria-hidden="true"></span></summary>
+      <div class="wl-table"><table class="workspace-hours"><thead><tr><th scope="col">משימה</th><th scope="col">צוות</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">שעות מתוכננות</th></tr></thead><tbody>${rows}</tbody></table></div></details>`:''}
+  </div>`
 }
 
 function dateTimeFields(params){
@@ -428,6 +518,12 @@ function renderWorkspace(view,account,context,params) {
     }).join('')
     return `${submit}<nav class="filters workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
   }
+  if(pilot)return `<section class="panel"><h2>חשבון ניסיון</h2><dl>
+    <dt>שם משתמש</dt><dd><bdi>${esc(account.first_name)}</bdi></dd>
+    <dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd>
+    <dt>תפקיד</dt><dd>${displayRole(context)}</dd>
+    ${context.team?`<dt>צוות</dt><dd>${esc(context.team.team_name)}</dd>`:''}</dl>
+    <form method="post" action="/logout"><button>התנתקות</button></form></section>`
   const details=workspace.profileDetails(account.id)
   return `${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<p>מחובר/ת בתור <strong>${esc(account.first_name)} ${esc(account.last_name)}</strong></p><dl><dt>תפקיד</dt><dd>${displayRole(context)}</dd>
     <dt>צוות</dt><dd>${context.team?esc(context.team.team_name):'ללא שיוך לצוות'}</dd><dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd><dt>אימייל</dt><dd><bdi>${esc(account.email)}</bdi></dd></dl>
@@ -439,21 +535,41 @@ function renderWorkspace(view,account,context,params) {
 }
 
 function respond(res, status, view, error, account, params) {
-  res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'}).end(render(view,error,account,params))
+  // Read the whole page from a single SQLite snapshot, after any writes have committed.
+  let html
+  if(account){
+    db.exec('BEGIN')
+    try{html=render(view,error,account,params)}
+    finally{db.exec('ROLLBACK')}
+  }else html=render(view,error,account,params)
+  res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'}).end(html)
 }
 function redirect(res, location) {
   res.writeHead(303, {Location:location}).end()
 }
 function createSession(res, id) {
   const token = randomBytes(32).toString('base64url')
-  db.prepare('DELETE FROM account_sessions WHERE expires_at<=?').run(now())
-  db.prepare('INSERT INTO account_sessions VALUES (?,?,?)').run(tokenHash(token),id,now()+lifetime)
-  res.setHeader('Set-Cookie',[cookie(token,lifetime),previewCookie('',0)])
+  if(pilot){
+    pilot.startSession(tokenHash(token),id,now()+lifetime)
+    res.setHeader('Set-Cookie',cookie(token,lifetime))
+  }else{
+    db.prepare('DELETE FROM account_sessions WHERE expires_at<=?').run(now())
+    db.prepare('INSERT INTO account_sessions VALUES (?,?,?)').run(tokenHash(token),id,now()+lifetime)
+    res.setHeader('Set-Cookie',[cookie(token,lifetime),previewCookie('',0)])
+  }
   redirect(res,'/overview')
 }
 
-let attempts = 0, windowStart = now()
 const workspacePosts={
+  ...(pilot?{
+    '/people/invite':{view:'people',ownerOnly:true,update:(account,context,data)=>{
+      const team=Number(data.get('team'))
+      const code=pilot.invite(account.space,account.id,team)
+      if(!code)return 'יש לבחור צוות פעיל.'
+      account.issued={team,code}
+    }},
+    '/people/revoke':{view:'people',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
+  }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
   '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
@@ -484,17 +600,10 @@ const workspacePosts={
   '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)},
   '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}
 }
-const server = http.createServer(async (req,res) => {
-  const listeningPort=server.address().port
-  if(![`127.0.0.1:${listeningPort}`,`localhost:${listeningPort}`].includes(req.headers.host))return res.writeHead(403).end()
-  res.setHeader('Cache-Control','no-store')
-  res.setHeader('X-Content-Type-Options','nosniff')
-  res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-  const url = new URL(req.url,'http://localhost'),path=url.pathname
-  const token = /(?:^|;\s*)workforce_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
-  const sessionHash = token && tokenHash(token)
-  const signedIn = sessionHash && sessionFor.get(sessionHash,now())
-  const canPreview=Boolean(signedIn&&workspace.context(signedIn.id).role==='owner')
+return async function handle(req,res,url,sessionHash,session) {
+  const path=url.pathname
+  const signedIn = pilot ? session && {...session.user,space:session.space} : sessionHash && sessionFor.get(sessionHash,now())
+  const canPreview=Boolean(!pilot&&signedIn&&workspace.context(signedIn.id).role==='owner')
   const previewId=/(?:^|;\s*)workforce_preview=(W-[A-F0-9]{16})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
   const switchable=canPreview?testAccounts.all(signedIn.id):null
   const target=switchable?.find(person=>person.id===previewId)
@@ -524,15 +633,17 @@ const server = http.createServer(async (req,res) => {
       if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
       return respond(res,200,path.slice(1),'',account,url.searchParams)
     }
-    if(path==='/login'||path==='/register')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
+    if(path==='/login'||path==='/register'||pilot&&path==='/join')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
   }
   const operation=Object.hasOwn(workspacePosts,path)?workspacePosts[path]:null
   const previewAction=path==='/people/preview'
-  if(req.method!=='POST'||(!operation&&!previewAction&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
-  if(req.headers.origin!==`http://${req.headers.host}`)return res.writeHead(403).end()
+  if(req.method!=='POST'||(!operation&&!previewAction&&!(pilot&&path==='/join')&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
+  if(req.headers.origin!==(origin?.origin||`http://${req.headers.host}`))return res.writeHead(403).end()
+  if(pilot&&(previewAction||path==='/account/profile'))return res.writeHead(403).end()
   if(path==='/logout'){
-    if(sessionHash)db.prepare('DELETE FROM account_sessions WHERE token_hash=?').run(sessionHash)
-    res.setHeader('Set-Cookie',[cookie('',0),previewCookie('',0)]);return redirect(res,'/login')
+    if(pilot && sessionHash)pilot.logout(sessionHash)
+    else if(sessionHash)db.prepare('DELETE FROM account_sessions WHERE token_hash=?').run(sessionHash)
+    res.setHeader('Set-Cookie',pilot?cookie('',0):[cookie('',0),previewCookie('',0)]);return redirect(res,'/login')
   }
   const view=operation?.view||path.slice(1)
   const context=account&&workspace.context(account.id)
@@ -544,8 +655,6 @@ const server = http.createServer(async (req,res) => {
     if(operation.ownerOnly&&context.role!=='owner')return respond(res,403,'account','אין לך הרשאה לבצע את הפעולה.',account)
   }else{
     if(account)return redirect(res,'/overview')
-    if(now()-windowStart>=60){windowStart=now();attempts=0}
-    if(++attempts>20)return respond(res,429,view,'בוצעו יותר מדי ניסיונות. נסו שוב בעוד דקה.')
   }
   const contentType=req.headers['content-type']||''
   const multipart=path==='/account/profile'&&contentType.startsWith('multipart/form-data;')
@@ -556,6 +665,7 @@ const server = http.createServer(async (req,res) => {
     for await(const chunk of req){size+=chunk.length;if(size>(multipart?280*1024:8192))return res.writeHead(413).end();chunks.push(chunk)}
     const body=Buffer.concat(chunks)
     const data=multipart?await new Response(body,{headers:{'content-type':contentType}}).formData():new URLSearchParams(body.toString('utf8'))
+    if(pilot&&account&&pilot.session(sessionHash)?.user.id!==account.id)return redirect(res,'/login')
     if(previewAction){
       const id=data.get('accountId')||''
       if(!id){
@@ -570,6 +680,8 @@ const server = http.createServer(async (req,res) => {
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
       const error=await operation.update(account,fresh,data)
+      if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
+      if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
       if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))
       if(path==='/calendar/staffing'){
         const query=new URLSearchParams({mode:data.get('mode')||'day',date:parseDateInput(data.get('date'))||'',scope:data.get('scope')||''})
@@ -602,6 +714,25 @@ const server = http.createServer(async (req,res) => {
         redirect(res,'/'+view+(query?'?'+query:''))
     }
     const password=data.get('password')||''
+    const key=(data.get(path==='/login'?'identifier':pilot?'username':'email')||'').trim().toLowerCase()
+    // Preserve only non-secret fields, never the password or invitation code.
+    const retry=pilot && path!=='/login' ? {
+      username:/^[a-z][a-z0-9_.-]{2,31}$/.test(key)?key:'',
+      teamName:(data.get('teamName')||'').slice(0,80), samples:data.has('samples')
+    } : null
+    if(rateLimited(key)){
+      res.setHeader('Retry-After','60')
+      return respond(res,429,view,'בוצעו יותר מדי ניסיונות. נסו שוב בעוד דקה.',null,retry)
+    }
+    if(pilot&&(path==='/register'||path==='/join')){
+      if(password.length<12||password.length>128)return respond(res,400,view,'הסיסמה צריכה לכלול 12 עד 128 תווים.',null,retry)
+      const salt=randomBytes(16).toString('hex'),verifier=(await derive(password,salt,64)).toString('hex')
+      const result=pilot.register({username:key,salt,verifier,teamName:data.get('teamName')?.trim(),
+        code:path==='/join'?data.get('code')||'':null,samples:data.has('samples'),
+        today:calendarPeriod().current.toISOString().slice(0,10)})
+      if(result.error)return respond(res,400,view,result.error,null,retry)
+      return createSession(res,result.id)
+    }
     if(path==='/register'){
       const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim(),email=data.get('email')?.trim().toLowerCase()
       if(!first||!last||first.length>60||last.length>60||!email||email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<12||password.length>128)
@@ -613,14 +744,48 @@ const server = http.createServer(async (req,res) => {
       return createSession(res,id)
     }
     const identifier=data.get('identifier')?.trim()||''
-    const candidate=identifier.length<=254&&accountFor.get(identifier.toLowerCase(),identifier.toUpperCase())
+    const candidate=identifier.length<=254&&(pilot?pilot.lookup(identifier):accountFor.get(identifier.toLowerCase(),identifier.toUpperCase()))
     const validLength=password.length>0&&password.length<=128
     const actual=await derive(validLength?password:'',candidate?.salt||dummySalt,64)
     const expected=candidate?Buffer.from(candidate.verifier,'hex'):Buffer.alloc(64)
     if(!timingSafeEqual(actual,expected)||!candidate||!validLength)return respond(res,401,view,'פרטי ההתחברות שגויים.')
     return createSession(res,candidate.id)
-  }catch{
-    if(!res.headersSent)respond(res,500,view,'אירעה תקלה. נסו שוב.',account)
+  }catch(error){
+    if(multipart&&error instanceof TypeError)return res.writeHead(400).end()
+    throw error
+  }
+}
+}
+
+const defaultHandler=createHandler(pilot?null:openAccountDatabase())
+const handlers=new WeakMap()
+const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
+export const server=http.createServer(async(req,res)=>{
+  try{
+    res.setHeader('Cache-Control','no-store')
+    res.setHeader('X-Content-Type-Options','nosniff')
+    res.setHeader('Referrer-Policy','no-referrer')
+    res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    if(origin)res.setHeader('Strict-Transport-Security','max-age=31536000')
+    if(req.method==='GET'&&req.url==='/healthz')return res.writeHead(200,{'Content-Type':'text/plain'}).end('ok')
+    const listeningPort=server.address().port
+    const hosts=origin?[origin.host]:[`${localAuthority}:${listeningPort}`]
+    if(host==='127.0.0.1')hosts.push(`localhost:${listeningPort}`)
+    if(!hosts.includes(req.headers.host))return res.writeHead(403).end()
+    if(!req.url.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\'))return res.writeHead(400).end()
+    const url=new URL(req.url,'http://localhost')
+    const token=/(?:^|;\s*)workforce_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
+    const hash=token&&tokenHash(token)
+    const session=pilot?.session(hash)
+    if(session&&!handlers.has(session.db))handlers.set(session.db,createHandler(session.db))
+    const handler=session?handlers.get(session.db):defaultHandler
+    await handler(req,res,url,hash,session)
+  }catch(error){
+    console.error('Request failed',error.code||error.name)
+    if(!res.headersSent)res.writeHead(500,{'Content-Type':'text/plain; charset=utf-8'})
+    res.end('אירעה תקלה. נסו שוב.')
   }
 })
-server.listen(port,'127.0.0.1',()=>console.log(`Workforce accounts: http://127.0.0.1:${server.address().port}/`))
+server.listen(port,host,()=>{
+  console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
+})

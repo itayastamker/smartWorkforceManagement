@@ -10,3 +10,18 @@ The default database is `workforce-accounts.sqlite`. Set `ACCOUNT_DB` consistent
 
 Run `node --test tests/*.test.mjs` for the workspace and HTTP tests.
 The server handles authentication, team access, requests, shifts and workload reports. It requires a Node.js runtime and persistent SQLite storage. GitHub Pages cannot run it.
+
+## Isolated pilot
+
+See the [release review and trial checklist](docs/PILOT_READINESS.md). The pilot uses the same server and pages. It creates a fresh directory and separate workspaces with synthetic data. It never imports the existing account database.
+
+With port 3014 free, open a new PowerShell session in the project and run
+
+```powershell
+$env:ACCOUNT_PILOT_DIR = Join-Path $env:LOCALAPPDATA 'SmartWorkforce\pilot-data'
+node src/account-server.mjs
+```
+
+Start at http://127.0.0.1:3014/login. Create a workspace with a fictitious username, unique test password and team name. The optional sample roster adds four employees and five days of shifts. A colleague can use a one-time invitation from People to create a separate employee login. To return to local single-workspace mode, stop the pilot and start the original command in a fresh shell without pilot variables.
+
+Run `node scripts/pilot-load.mjs` separately for the synthetic read benchmark. It creates a temporary pilot, issues 100 concurrent local requests per round for three rounds and removes only its own temporary directory.

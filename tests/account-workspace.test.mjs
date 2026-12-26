@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
-import { workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
+import { workloadTotals, calendarPeriod, planCivilianShifts, scopedShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
 function fixture(t) {
@@ -20,6 +20,53 @@ function fixture(t) {
 
 const data=values=>new URLSearchParams(values)
 const absence=data({start:'2090-04-05',end:'2090-04-06',reason:'Synthetic course'})
+
+test('confirmed event reserves rest and shift hours for both automatic and manual staffing until cancelled',t=>{
+  const {workspace:w}=fixture(t)
+  const owner=w.context('owner'),manager=w.context('manager')
+  const day='2090-04-05'
+  const fields={team:1,start:day,end:day,title:'Visitor workshop',fromTime:'10:00',toTime:'12:00'}
+  assert.equal(w.createEvent('manager',manager,data(fields)),undefined)
+  assert.equal(w.replyToInvite('employee',data({eventId:1,answer:'accepted'})),undefined)
+  for(const [fromTime,toTime] of [['10:00','12:00'],['18:00','19:00'],['20:00','21:00']])
+    assert.equal(w.createTask('owner',owner,data({...fields,title:'Desk',fromTime,toTime})),undefined)
+  const shifts=()=>scopedShifts(w,'owner',owner,w.tasks(owner),day)
+  assert.deepEqual(shifts().map(shift=>shift.missing),[1,1,0])
+  const [shift]=shifts()
+  const manual=data({staff:shift.task.id,date:day,starts:shift.start,stops:shift.stop,person:'employee'})
+  assert.ok(w.setShiftStaffing('owner',owner,manual))
+  assert.equal(workloadTotals(w,{id:'owner'},owner,day,day).totalHours,3)
+  assert.equal(w.cancelEvent(manager,data({eventId:1})),undefined)
+  assert.equal(w.setShiftStaffing('owner',owner,manual),undefined)
+  assert.equal(shifts()[0].missing,0)
+})
+
+test('an approved absence after an invitation prevents accepting it but permits declining it',t=>{
+  const {workspace:w}=fixture(t)
+  const manager=w.context('manager')
+  const event=data({team:1,start:'2090-04-05',end:'2090-04-05',title:'Training',fromTime:'10:00',toTime:'12:00'})
+  assert.equal(w.createEvent('manager',manager,event),undefined)
+  assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
+  assert.equal(w.decide('owner',w.context('owner'),data({requestId:1,decision:'approve'})),undefined)
+  assert.ok(w.replyToInvite('employee',data({eventId:1,answer:'accepted'})))
+  assert.equal(w.replyToInvite('employee',data({eventId:1,answer:'declined'})),undefined)
+})
+
+test('leave approval preserves a conflicting event until an authorized cancellation',t=>{
+  const {workspace:w}=fixture(t)
+  const manager=w.context('manager'),owner=w.context('owner')
+  const event=data({team:1,start:'2090-04-04',end:'2090-04-05',title:'Training',fromTime:'23:00',toTime:'00:30'})
+  assert.equal(w.createEvent('owner',owner,event),undefined)
+  assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
+  const approve=()=>w.decide('owner',owner,data({requestId:1,decision:'approve'}))
+  assert.match(approve(),/פעילות מאושרת/)
+  assert.equal(w.requests('owner',owner)[0].status,'final')
+  assert.equal(w.events(owner).length,1)
+  assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
+  assert.equal(approve(),undefined)
+})
 
 test('full attendance requires all present team members and excludes approved absence',t=>{
   const {workspace:w}=fixture(t)

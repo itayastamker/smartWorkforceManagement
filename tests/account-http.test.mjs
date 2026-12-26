@@ -113,11 +113,14 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal((await request('/calendar/staffing',ownerCookie,selection)).status,303)
   assert.match(await (await request(calendar,ownerCookie)).text(),/חסרים לשיבוץ: 2/)
   const loadUrl='/workload?mode=day&date=2090-04-05&scope=team-2'
-  assert.match(await (await request(loadUrl,ownerCookie)).text(),/אין שיבוצים בטווח/)
+  const emptyReport=await (await request(loadUrl,ownerCookie)).text()
+  assert.match(emptyReport,/אין שיבוצים בתקופה שנבחרה/)
+  assert.match(emptyReport,/איוש משמרות<\/dt><dd><bdi dir="ltr">0 \/ 2/)
   assert.equal((await request('/calendar/staffing',ownerCookie,{...selection,person:worker})).status,303)
   const workload=await (await request(loadUrl,ownerCookie)).text()
-  assert.match(workload,/תאריך לתצוגה/)
-  assert.match(workload,/Worker Synthetic<\/th>\s*<td class="workload-graphic"><span class="workload-track"[^\n]*\s*<td>8<\/td>/)
+  assert.match(workload,/יום לתצוגה/)
+  assert.match(workload,/Worker Synthetic<\/th>\s*<td class="wl-bars"><span class="workload-track"[^\n]*\s*<td><bdi>8<\/bdi><\/td>/)
+  assert.match(workload,/איוש משמרות<\/dt><dd><bdi dir="ltr">1 \/ 2/)
   assert.equal((await request('/calendar/staffing',ownerCookie,{...selection,reset:'1'})).status,303)
   assert.match(await (await request(calendar+'&scope=personal',workerCookie)).text(),/Synthetic office coverage/)
   const defaultTask=await request('/tasks',ownerCookie,{title:'Default staffing',team:'2',mode:'daily',
@@ -136,9 +139,9 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.match(revised,/09:00–11:00.*Updated office coverage/)
   assert.doesNotMatch(revised,/Synthetic office coverage|חסרים לשיבוץ/)
   assert.equal((await request('/people/transfer-inline',ownerCookie,{...transfer,previousTeam:2,team:1})).status,303)
-  assert.match(await (await request(loadUrl,ownerCookie)).text(),/Manager Synthetic<\/th>[\s\S]*?<td>2<\/td>/)
+  assert.match(await (await request(loadUrl,ownerCookie)).text(),/Manager Synthetic<\/th>[^]*?<td><bdi>2<\/bdi><\/td>/)
   assert.equal((await request('/tasks/edit',ownerCookie,{...edits,team:1})).status,303)
-  assert.match(await (await request(loadUrl.replace('team-2','team-1'),ownerCookie)).text(),/Worker Synthetic<\/th>[\s\S]*?<td>2<\/td>/)
+  assert.match(await (await request(loadUrl.replace('team-2','team-1'),ownerCookie)).text(),/Worker Synthetic<\/th>[^]*?<td><bdi>2<\/bdi><\/td>/)
   await register('Replacement')
   const seed=openAccountDatabase(database)
   try{
@@ -150,11 +153,12 @@ test('the directory links to profiles and only the owner can transfer a member i
   const afterTransfer=await (await request(calendar,ownerCookie)).text()
   assert.match(afterTransfer,/Updated office coverage.*Replacement Synthetic/)
   const allLoads=await (await request('/workload?mode=day&date=2090-04-05',ownerCookie)).text()
-  assert.match(allLoads,/<h3>Source<\/h3>[\s\S]*?Replacement Synthetic<\/th>[\s\S]*?<td>2<\/td>/)
-  assert.match(allLoads,/<h3>Destination<\/h3>[\s\S]*?Worker Synthetic<\/th>[\s\S]*?<td>0<\/td>/)
+  const teamTable=name=>allLoads.split('aria-label="פירוט שעות · '+name+'"')[1]?.split('</table>')[0]
+  assert.match(teamTable('Source'),/Replacement Synthetic<\/th>[^]*?<td><bdi>2<\/bdi><\/td>/)
+  assert.match(teamTable('Destination'),/Worker Synthetic<\/th>[^]*?<td><bdi>0<\/bdi><\/td>/)
   const rangeUrl='/workload?mode=range&from=2090-04-05&scope=team-2'
-  assert.match(await (await request(rangeUrl,ownerCookie)).text(),/2090-04-05 – 2090-04-06/)
-  assert.match(await (await request(rangeUrl+'&to=2090-04-05',ownerCookie)).text(),/2090-04-05 – 2090-04-05/)
+  assert.match(await (await request(rangeUrl,ownerCookie)).text(),/from=2090-04-05&amp;to=2090-04-06/)
+  assert.match(await (await request(rangeUrl+'&to=2090-04-05',ownerCookie)).text(),/from=2090-04-05&amp;to=2090-04-05/)
   assert.match(await (await request('/workload?mode=range',ownerCookie)).text(),/יש לבחור תאריך התחלה תקין/)
 
   const overview=await (await request('/overview',workerCookie)).text()

@@ -2,3 +2,10 @@
 *.sqlite-journal
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite-*
+*.db
+*.db-*
+.env
+.env.*
+pilot-data/
+pilot-backups/

@@ -102,7 +102,7 @@ export function accountWorkspace(db) {
     context(id) {
       const team = membership.get(id)
       const deputy=team?.role==='employee' && Boolean(deputySeat.get(team.team_id,id))
-      return {accountId:id,deputy,rights:rights.read(id),role:owner.get()?.account_id===id?'owner':team?.role||'employee',team}
+      return {accountId:id,rights:rights.read(id),role:owner.get()?.account_id===id?'owner':team?.role||'employee',team,deputy}
     },
     roster(context) {
       return db.prepare(`
@@ -116,8 +116,8 @@ export function accountWorkspace(db) {
     visibleProfile(viewer,target,context) {
       return db.prepare(`
         SELECT a.id,a.first_name,a.last_name,m.team_id,t.name AS team_name,
-          EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.account_id=a.id AND dep.team_id=m.team_id) AS deputy,
           CASE WHEN o.account_id IS NOT NULL THEN 'owner' ELSE COALESCE(m.role,'employee') END AS role,
+          EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.team_id=m.team_id AND dep.account_id=a.id) AS deputy,
           manager.id AS manager_id,manager.first_name AS manager_first_name,manager.last_name AS manager_last_name,
           d.photo IS NOT NULL AS has_photo
         FROM accounts a LEFT JOIN account_memberships m ON m.account_id=a.id
@@ -230,10 +230,12 @@ export function accountWorkspace(db) {
       return this.requests(id,context).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
     },
     readRequests(id,context) {
+      const visible=this.requests(id,context)
+      if(!visible.length)return
       const remember=db.prepare(`INSERT INTO account_request_views VALUES (?,?,?)
         ON CONFLICT(account_id,request_id) DO UPDATE SET status=excluded.status WHERE status<>excluded.status`)
       atomic(()=>{
-        for(const r of this.requests(id,context))remember.run(id,r.id,r.cancelled?'cancelled':r.status)
+        for(const r of visible)remember.run(id,r.id,r.cancelled?'cancelled':r.status)
       })
     },
     approvedAbsences(id,context,start,end) {
@@ -389,6 +391,12 @@ export function accountWorkspace(db) {
       return atomic(()=>{
         const event=this.pendingInvites(id).find(e=>e.id===eventId)
         if(!event)return 'הזימון כבר נענה או בוטל.'
+        if(answer==='accepted'){
+          const first=event.start_at.slice(0,10)
+          const last=new Date(Date.parse(event.end_at+'Z')-1).toISOString().slice(0,10)
+          if(this.approvedAbsences(id,{role:'employee'},first,last).length)
+            return 'לא ניתן לאשר השתתפות בזמן היעדרות מאושרת.'
+        }
         if(answer==='accepted'&&db.prepare(`SELECT 1 FROM event_participants p JOIN account_events e ON e.id=p.event_id
           LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
           WHERE p.account_id=? AND e.id<>? AND e.cancelled_at IS NULL AND e.start_at<? AND e.end_at>?
@@ -404,6 +412,17 @@ export function accountWorkspace(db) {
     eventResponses(eventId){
       return db.prepare(`SELECT a.first_name,a.last_name,r.status FROM event_replies r
         JOIN accounts a ON a.id=r.account_id WHERE r.event_id=? ORDER BY a.first_name,a.last_name`).all(eventId)
+    },
+    eventAssignments(context,start,end){
+      return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.team_id,t.name AS team_name,e.start_at,e.end_at
+        FROM event_participants p JOIN account_events e ON e.id=p.event_id
+        JOIN accounts a ON a.id=p.account_id JOIN account_teams t ON t.id=e.team_id
+        LEFT JOIN account_memberships m ON m.account_id=a.id AND m.team_id=e.team_id
+        LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
+        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
+          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
+          AND COALESCE(r.status,'accepted')='accepted'
+        ORDER BY e.start_at,a.first_name,a.last_name`).all(end,start+'T00:00',context.role,context.team?.team_id??null)
     },
     events(context,start='0001-01-01',end='9999-12-31') {
       return db.prepare(`SELECT e.*,t.name AS team_name,
@@ -541,6 +560,13 @@ export function accountWorkspace(db) {
       return atomic(()=>{
         const delegated=context.role==='manager'&&next==='approved'
         if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור ישיר.'
+          if(next==='approved'){
+            const pending=this.requests(id,current).find(r=>r.id===request&&!r.cancelled&&r.account_id!==id&&
+              r.status===(current.role==='owner'?'final':'review'))
+            if(pending&&this.eventAssignments({role:'owner'},pending.start_date,pending.end_date)
+              .some(item=>item.id===pending.account_id))
+              return 'קיימת פעילות מאושרת שחופפת להיעדרות. יש להסדיר את השיבוץ לפני האישור.'
+          }
         const updated=db.prepare(`
         UPDATE account_requests SET status=? WHERE id=? AND account_id<>?
         AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) AND (

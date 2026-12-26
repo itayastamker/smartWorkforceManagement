@@ -14,7 +14,9 @@ const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'short',timeZone:'UTC'})
 
 export function calendarPeriod(params) {
   const mode=['day','month','range'].includes(params?.get('mode'))?params.get('mode'):'week'
-  const current=today(),anchor=asDate(params?.get('date')||params?.get('week'))||current
+  const current=today(),monthValue=params?.get('month')
+  const monthAnchor=mode==='month'&&/^\d{4}-\d{2}$/.test(monthValue||'')?asDate(monthValue+'-01'):null
+  const anchor=monthAnchor||asDate(params?.get('date')||params?.get('week'))||current
   const first=sunday(anchor)
   if(mode==='day')return {mode,start:anchor,end:anchor,previous:plus(anchor,-1),next:plus(anchor,1),current}
   if(mode==='month'){
@@ -59,7 +61,7 @@ export function staffingPool(people){
   return people.filter(person=>person.role==='employee'||person.role==='manager'&&!employeeTeams.has(person.team_id))
 }
 
-export function planCivilianShifts(tasks,people,absences,end,overrides=[]) {
+export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[]) {
   const shifts=[]
   const hour=3600000
   const candidates=new Map()
@@ -108,6 +110,11 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[]) {
   const reservations=new Map()
   const rest=8*hour
   const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest
+  for(const event of events){
+    const booked=reservations.get(event.id)||[]
+    booked.push({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
+    reservations.set(event.id,booked)
+  }
   for(const shift of shifts){
     const selected=overridesByKey.get(shiftKey(shift.task.id,shift.start,shift.stop))
     if(!selected||shift.task.all_present)continue
@@ -148,8 +155,10 @@ export function scopedShifts(workspace,id,context,tasks,end,overrides=workspace.
   if(!staffed.length)return []
   const nextDay=plus(asDate(end),1)
   const horizon=nextDay.getUTCFullYear()<=9999?dateKey(nextDay):end
+  const before=dateKey(plus(asDate(staffed[0].start_date),-1))
+  const reservations=workspace.eventAssignments(context,before,horizon)
   return planCivilianShifts(staffed,workspace.roster(context),
-    workspace.approvedAbsences(id,{role:'owner'},staffed[0].start_date,horizon),horizon,overrides).filter(shift=>shift.date<=end)
+    workspace.approvedAbsences(id,{role:'owner'},staffed[0].start_date,horizon),horizon,overrides,reservations).filter(shift=>shift.date<=end)
 }
 
 export function renderWorkspaceCalendar(workspace,account,context,params) {
@@ -229,8 +238,15 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
 
 export function workloadTotals(workspace,account,context,first,last,team){
   const roster=staffingPool(workspace.roster(context))
-  const totals=new Map(roster.filter(person=>(!team||person.team_id===team.id)&&
-    (context.role!=='employee'||person.id===account.id)).map(person=>[person.id,{person,hours:0,night:0}]))
+  const totals=new Map()
+  function forPerson(person){
+    const key=person.team_id+':'+person.id
+    if(!totals.has(key))totals.set(key,{person,hours:0,night:0,eventHours:0,eventNight:0})
+    return totals.get(key)
+  }
+  for(const person of roster){
+    if((!team||person.team_id===team.id)&&(context.role!=='employee'||person.id===account.id))forPerson(person)
+  }
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
   let covered=0,needed=0
@@ -241,11 +257,29 @@ export function workloadTotals(workspace,account,context,first,last,team){
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
     for(const person of shift.people){
       if(context.role==='employee'&&person.id!==account.id)continue
-      const total=totals.get(person.id)||{person,hours:0,night:0}
+      const total=forPerson(person)
       total.hours+=(shift.stop-shift.start)/3600000
       total.night+=shift.night/3600000
-      totals.set(person.id,total)
     }
+  }
+  for(const assignment of workspace.eventAssignments(context,first,last)){
+    if(context.role==='employee'&&assignment.id!==account.id||team&&team.id!==assignment.team_id)continue
+    const from=Math.max(Date.parse(assignment.start_at+'Z'),Date.parse(first+'T00:00Z'))
+    const until=Math.min(Date.parse(assignment.end_at+'Z'),Date.parse(last+'T24:00Z'))
+    if(until<=from)continue
+    const person={id:assignment.id,first_name:assignment.first_name,last_name:assignment.last_name,team_id:assignment.team_id,team_name:assignment.team_name,role:assignment.role}
+    const total=forPerson(person)
+    total.eventHours+=(until-from)/3600000
+    total.hours+=(until-from)/3600000
+    let nightMs=0
+    for(let cursor=from;cursor<until;){
+      const dayStart=Math.floor(cursor/millisPerDay)*millisPerDay
+      const dayEnd=dayStart+millisPerDay
+      nightMs+=Math.max(0,Math.min(until,dayStart+6*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+22*3600000))
+      cursor=Math.min(until,dayEnd)
+    }
+    total.night+=nightMs/3600000
+    total.eventNight+=nightMs/3600000
   }
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)

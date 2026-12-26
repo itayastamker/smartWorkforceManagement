@@ -1,4 +1,4 @@
-import { addTypedSeparator, fitsTypedInput, formatDateInput, parseDateInput, parseTimeInput } from './date-time-input.mjs'
+import { addTypedSeparator, fitsTypedInput, formatDateInput, parseDateInput, parseTimeInput, weeksInMonth } from './date-time-input.mjs'
 
 const labels=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
 const days=new Intl.DateTimeFormat('he-IL',{weekday:'short',timeZone:'UTC'})
@@ -118,6 +118,17 @@ function init(field) {
 }
 
 document.querySelectorAll('[data-picker]').forEach(init)
+const weekMonth=document.querySelector('[data-week-month]')
+if(weekMonth){
+  const week=weekMonth.form.elements.namedItem('date')
+  weekMonth.addEventListener('change',()=>{
+    const options=weeksInMonth(weekMonth.value)
+    if(!options.length)return
+    week.replaceChildren(...options.map(item=>new Option(item.label,item.date)))
+    const current=today()
+    if(current.startsWith(weekMonth.value))week.value=options.filter(item=>item.date<=current).at(-1).date
+  })
+}
 const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
@@ -296,6 +307,20 @@ document.querySelectorAll('.rights-list form').forEach(form=>{
 document.querySelector('#access-dialog .rights-list[open]')?.scrollIntoView({block:'nearest'})
 
 const actionAlerts=document.getElementById('action-alerts')
+const codeField=document.querySelector('[data-invite-code]')
+const copyCode=document.querySelector('[data-copy-code]')
+if(codeField&&copyCode){
+  copyCode.hidden=false
+  copyCode.onclick=async()=>{
+    codeField.select()
+    try{
+      await navigator.clipboard.writeText(codeField.value)
+      copyCode.textContent='הקוד הועתק'
+    }catch{
+      copyCode.textContent='הקוד מסומן להעתקה ידנית'
+    }
+  }
+}
 if(actionAlerts){
   let lastAlerts=actionAlerts.innerHTML
   async function refreshAlerts(){
