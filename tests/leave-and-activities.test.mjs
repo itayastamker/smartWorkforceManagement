@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace } from '../src/account-workspace.mjs'
+import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
 import { workloadTotals } from '../src/workspace-calendar.mjs'
 
 const data=values=>new URLSearchParams(values)
@@ -182,7 +182,7 @@ test('the main manager sees only what a team manager passed on',t=>{
   assert.equal(w.unreadRequests('owner',owner),0)
   assert.equal(w.unread('owner'),0)
   for(const decision of ['approve','reject'])assert.ok(decideAsOwner(decision))
-  assert.match(messages('manager'),/anna Sample \(13\/04\/2090\)/)
+  assert.match(messages('manager'),/anna Sample \(יציאה 13\/04\/2090 00:00, חזרה 14\/04\/2090 00:00\)/)
   assert.equal(decide('reject'),undefined)
   assert.deepEqual(seen(),[])
   assert.equal(w.unread('owner'),0)
@@ -260,7 +260,7 @@ test('a request keeps its exact hours, and only those hours are off limits',t=>{
   assert.equal(leave('anna',{fromTime:'08:00',toTime:'12:00'}),undefined)
   assert.match(leave('anna',{fromTime:'11:00',toTime:'14:00'}),/חופפת/)
   assert.equal(leave('anna',{fromTime:'12:00',toTime:'14:00'}),undefined)
-  assert.match(messages('manager'),/anna Sample \(13\/04\/2090, 08:00 עד 12:00\)/)
+  assert.match(messages('manager'),/anna Sample \(יציאה 13\/04\/2090 08:00, חזרה 13\/04\/2090 12:00\)/)
   // An activity right after the leave is fine, one inside it is not.
   const after=activity({participant:'anna',start:'2090-04-13',end:'2090-04-13',fromTime:'14:00',toTime:'15:00'})
   const planned=w.createEvent('owner',owner,after)
@@ -269,19 +269,20 @@ test('a request keeps its exact hours, and only those hours are off limits',t=>{
     assert.equal(w.createEvent('owner',owner,after),undefined)
   }else assert.equal(planned,undefined)
   assert.equal(decide(),undefined)
-  assert.match(messages('anna'),/13\/04\/2090, 12:00 עד 14:00/)
+  assert.match(messages('anna'),/יציאה 13\/04\/2090 12:00, חזרה 13\/04\/2090 14:00/)
   assert.match(w.createEvent('owner',owner,activity({participant:'anna',start:'2090-04-13',end:'2090-04-13',fromTime:'13:00',toTime:'13:30'})),/היעדרות/)
   const [absence]=w.approvedAbsences('owner',owner,'2090-04-13','2090-04-13')
   assert.deepEqual([absence.starts,absence.stops],['2090-04-13T12:00Z','2090-04-13T14:00Z'].map(Date.parse))
   // A return at midnight belongs to the day that ends then.
   assert.equal(leave('ben',{fromTime:'20:00',end:'2090-04-14',toTime:'00:00'}),undefined)
   assert.deepEqual({...db.prepare('SELECT start_date,end_date FROM account_requests WHERE id=?').get(last())},{start_date:'2090-04-13',end_date:'2090-04-13'})
-  assert.match(messages('manager'),/13\/04\/2090, 20:00 עד 24:00/)
+  assert.match(messages('manager'),/יציאה 13\/04\/2090 20:00, חזרה 14\/04\/2090 00:00/)
   // A request from before the exact times existed still covers whole days.
   assert.equal(ask('carl','2090-04-14'),undefined)
   db.prepare('DELETE FROM account_request_times WHERE request_id=?').run(last())
   const [old]=w.requests('carl',w.context('carl'))
   assert.deepEqual([old.leaves_at,old.returns_at],['2090-04-14T00:00','2090-04-14T24:00'])
+  assert.match(requestSteps(w.history(last()))[0].text,/יציאה 14\/04\/2090 00:00, חזרה 15\/04\/2090 00:00/)
   clock.now=Date.parse('2090-04-14T09:00Z')
   assert.equal(decide(),undefined)
   assert.equal(w.requests('carl',w.context('carl'))[0].leaves_at,'2090-04-14T12:00')
@@ -296,12 +297,12 @@ test('the main manager is told who approved, for whom and when, both for a final
   assert.equal(latest().length,0)
   assert.equal(decide('approve'),undefined)
   assert.equal(latest().length,1)
-  assert.match(latest()[0].message,/anna Sample \(Workshops, 13\/04\/2090 14:00 עד 14\/04\/2090 09:30\) אושרה סופית על ידי manager Sample/)
+  assert.match(latest()[0].message,/anna Sample \(Workshops, יציאה 13\/04\/2090 14:00, חזרה 14\/04\/2090 09:30\) אושרה סופית על ידי manager Sample/)
   assert.equal(leave('ben'),undefined)
   assert.equal(decide('forward'),undefined)
   assert.equal(latest().length,2)
   assert.equal(latest()[0].request_id,last())
-  assert.match(latest()[0].message,/ben Sample \(Workshops, 13\/04\/2090 14:00 עד 14\/04\/2090 09:30\) הומלצה לאישור על ידי manager Sample וממתינה לאישור הסופי שלך\. סיבת הבקשה: Family/)
+  assert.match(latest()[0].message,/ben Sample \(Workshops, יציאה 13\/04\/2090 14:00, חזרה 14\/04\/2090 09:30\) הומלצה לאישור על ידי manager Sample וממתינה לאישור הסופי שלך\. סיבת הבקשה: Family/)
 })
 
 test('a delegated approval tells the main manager who fills in, and never waits for them',t=>{

@@ -4,7 +4,7 @@ import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { localNow, savedShifts } from './saved-shifts.mjs'
 import { createHash } from 'node:crypto'
-import { clockStamp, wholeDays } from './workspace-ui.mjs'
+import { clockStamp } from './workspace-ui.mjs'
 export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',shortened:'החזרה הוקדמה',reassigned:'הועברה לבדיקה בצוות החדש'}
 const photoMatches=(type,bytes)=>{
   if(type==='image/png')return bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
@@ -14,12 +14,9 @@ const photoMatches=(type,bytes)=>{
 }
 
 const readableDate=date=>date.split('-').reverse().join('/')
-const datesOf=(start,end)=>start===end?readableDate(start):readableDate(start)+' עד '+readableDate(end)
-
 const readableStamp=stamp=>readableDate(clockStamp(stamp).slice(0,10))+' '+clockStamp(stamp).slice(11)
-const timesOf=(leaves_at,returns_at)=>wholeDays({leaves_at,returns_at})?datesOf(leaves_at.slice(0,10),returns_at.slice(0,10)):
-  leaves_at.slice(0,10)===returns_at.slice(0,10)?`${readableDate(leaves_at.slice(0,10))}, ${leaves_at.slice(11)} עד ${returns_at.slice(11)}`:
-  `${readableStamp(leaves_at)} עד ${readableStamp(returns_at)}`
+const timesOf=(start_at,end_at)=>`${readableStamp(start_at)} עד ${readableStamp(end_at)}`
+const leaveOf=(leaves_at,returns_at)=>`יציאה ${readableStamp(leaves_at)}, חזרה ${readableStamp(returns_at)}`
 // Midnight closes the day before it, so the last day of a request is always the date of its return.
 const closing=stamp=>stamp.endsWith('T00:00')?new Date(Date.parse(stamp+'Z')-86400000).toISOString().slice(0,10)+'T24:00':stamp
 // The times of request r, whose own row of times is x. Requests without one cover whole days.
@@ -34,7 +31,7 @@ export function requestSteps(history) {
     if(step.action==='final')forwarded=true
     if(step.action==='reassigned')forwarded=false
     const text={
-      submitted:`הוגשה ${by}${step.asked_from?` · ${timesOf(step.asked_from,step.asked_until)}`:''}`,
+      submitted:`הוגשה ${by} · ${leaveOf(step.asked_from,step.asked_until)}`,
       final:step.by_owner?`הועברה לאישור סופי ${by}, בעקבות שינוי תפקיד`:`הומלצה לאישור ${by} והועברה לאישור סופי`,
       approved:early?`אושרה סופית ${by}`:step.by_owner?`אושרה ${by}`:`אושרה סופית ${by}, בסמכות שהואצלה מהמנהל הראשי`,
       rejected:early?`נדחתה ${by} בשלב האישור הסופי`:`נדחתה ${by}`,
@@ -829,8 +826,8 @@ export function accountWorkspace(db,clock=Date.now) {
       db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
     },
     history(id) {
-      return db.prepare(`SELECT h.action,h.at,x.asked_from,x.asked_until,a.first_name,a.last_name,o.account_id IS NOT NULL AS by_owner FROM account_request_history h
-        LEFT JOIN account_request_times x ON x.request_id=h.request_id
+      return db.prepare(`SELECT h.action,h.at,COALESCE(x.asked_from,r.start_date||'T00:00') AS asked_from,COALESCE(x.asked_until,r.end_date||'T24:00') AS asked_until,a.first_name,a.last_name,o.account_id IS NOT NULL AS by_owner FROM account_request_history h
+        JOIN account_requests r ON r.id=h.request_id LEFT JOIN account_request_times x ON x.request_id=h.request_id
         LEFT JOIN workspace_owner o ON o.account_id=h.actor_id JOIN accounts a ON a.id=h.actor_id WHERE h.request_id=? ORDER BY h.id`).all(id)
     },
     // The people an open request waits for now. It is empty when the team has no manager.
@@ -870,7 +867,7 @@ export function accountWorkspace(db,clock=Date.now) {
         db.prepare('INSERT INTO account_request_times VALUES (?,?,?,?,?)').run(added.id,leaves,returns,leaves,returns)
         log.run(added.id,id,'submitted')
         notify([managerFor.get(added.team_id)?.account_id],id,added.id,
-          `בקשת היעדרות חדשה של ${nameOf(id)} (${timesOf(leaves,returns)}) ממתינה להחלטה שלך.`)
+          `בקשת היעדרות חדשה של ${nameOf(id)} (${leaveOf(leaves,returns)}) ממתינה להחלטה שלך.`)
       })
     },
     decide(id,context,data) {
@@ -911,7 +908,7 @@ export function accountWorkspace(db,clock=Date.now) {
         log.run(request,id,next)
         if(why)db.prepare('INSERT INTO account_request_rejections VALUES (?,?)').run(request,why)
         const later=why?` סיבה: ${why}`:late?` היא חלה מ־${readableStamp(from)}, כי הזמן שלפני כן כבר עבר.`:''
-        const dates=timesOf(from,pending.returns_at),step=requestSteps(this.history(request)).at(-1).text
+        const dates=leaveOf(from,pending.returns_at),step=requestSteps(this.history(request)).at(-1).text
         notify([updated.account_id],id,request,`בקשת ההיעדרות שלך (${dates}) ${step}.${later}`)
         notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${later}`)
@@ -945,7 +942,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!row||!db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?) ON CONFLICT DO NOTHING').run(request).changes)
           return 'הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
         log.run(request,id,'cancelled')
-        notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id],id,request,`${nameOf(id)}: בקשת ההיעדרות (${timesOf(row.leaves_at,row.returns_at)}) בוטלה.`)
+        notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id],id,request,`${nameOf(id)}: בקשת ההיעדרות (${leaveOf(row.leaves_at,row.returns_at)}) בוטלה.`)
       })
     }
   }

@@ -1,7 +1,7 @@
 import { escapeHtml as escape } from './workspace-layout.mjs'
 import { parseDateInput } from './date-time-input.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
-import { absenceHours, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
+import { absenceTimes, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
 
 const millisPerDay=86400000
 const dateKey=day=>day.toISOString().slice(0,10)
@@ -459,7 +459,7 @@ function renderDayLine({date,rows,eventsOn,absencesOn,shiftHref,todayKey,selecte
     ${extra('פעילויות',events.map(event=>{
       const waiting=event.my_reply==='pending',sameDay=event.start_at.slice(0,10)===event.end_at.slice(0,10)
       return `<li class="line-chip workspace-one-off ${teamTone(event.team_id)}">${sameDay?`<bdi dir="ltr">${event.start_at.slice(11)}–${event.end_at.slice(11)}</bdi>`:timeSpan(event.start_at,event.end_at)} <strong>${escape(event.title)}</strong>${waiting?' <a href="/notifications">מענה לזימון</a>':''}</li>`
-    }))}${extra('היעדרויות',absences.map(item=>`<li class="line-chip workspace-absence">${absenceHours(item,date)} ${escape(item.first_name+' '+item.last_name)}</li>`))}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
+    }))}${extra('היעדרויות',absences.map(item=>`<li class="line-chip workspace-absence">${escape(item.first_name+' '+item.last_name)} · ${absenceTimes(item)}</li>`))}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
 }
 
 export function renderWorkspaceCalendar(workspace,account,context,params) {
@@ -542,7 +542,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const days=[],strip=[]
   for(let day=start;day<=end;day=plus(day,1)){
     const date=dateKey(day),after=dateKey(plus(day,1))+'T00:00'
-    const away=absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small>${absenceHours(r,date)?`<span class="event-when">${absenceHours(r,date)}</span>`:''}<strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`)
+    const away=absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small><span class="event-when">${absenceTimes(r)}</span><strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`)
     const planned=itemsFor(date).map(({task,window,shift})=>{
       const names=shift&&!personal&&shift.people.length?`<small class="event-people">${shift.people.map(p=>escape(p.first_name)+' '+escape(p.last_name)).join(', ')}</small>`:''
       const gap=shift&&!personal&&shift.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${shift.missing}</strong>`:
