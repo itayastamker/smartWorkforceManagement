@@ -959,7 +959,8 @@ export function accountWorkspace(db,clock=Date.now) {
       return this.savedShifts({role:'owner'},{person:request.account_id}).find(shift=>shift.locked&&shift.stop>now&&shift.start<stops&&shift.stop>starts)
     },
     // What approving a request would do to the schedule. The token stands for its warnings and is empty when there are none.
-    leaveEffect(id,context,request) {
+    // Requests of a team for the same time add up to the same result, so "remember" may keep it for the next one.
+    leaveEffect(id,context,request,remember=(key,work)=>work()) {
       if(!mayDecide(context,request)||request.returns_at<=moment())return null
       const blocked=activityDuring(request)
       if(blocked)return {blocked}
@@ -973,7 +974,8 @@ export function accountWorkspace(db,clock=Date.now) {
       const others=this.requests(id,context).filter(r=>r.id!==request.id&&r.team_id===request.team_id&&!r.cancelled&&['review','final'].includes(r.status)&&
         r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
       // Each request may be fine alone and still not fit together with the others.
-      const together=others.length?tryLeaves(id,[request,...others],()=>compared().gaps):[]
+      const all=[request,...others].sort((a,b)=>a.id-b.id)
+      const together=others.length?remember(all.map(r=>r.id).join(),()=>tryLeaves(id,all,()=>compared().gaps)):[]
       return {...effect,others:others.length,together}
     },
     submitRequest(id,context,data) {

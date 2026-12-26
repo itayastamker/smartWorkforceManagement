@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace, effectWarnings, requestSteps } from '../src/account-workspace.mjs'
+import { checkLeave } from '../src/leave-check.mjs'
 import { workloadTotals } from '../src/workspace-calendar.mjs'
 
 const data=values=>new URLSearchParams(values)
@@ -9,8 +13,8 @@ const people=['anna','ben','carl','dana','eli','fay']
 
 // 9 to 15 April 2090 is a Sunday to Saturday. Israel is on UTC+3, so 09:00Z is noon.
 // Most tests let the team manager approve alone, which the main manager has to allow first.
-function fixture(t,now='2090-04-11T09:00Z',delegated=true) {
-  const db=openAccountDatabase(':memory:')
+function fixture(t,now='2090-04-11T09:00Z',delegated=true,path=':memory:') {
+  const db=openAccountDatabase(path)
   t.after(()=>db.close())
   const add=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)')
   for(const id of ['owner','manager',...people])add.run(id,`${id}@example.test`,id,'Sample','','')
@@ -343,4 +347,23 @@ test('an approval that leaves places open is warned about first and needs a seco
   assert.equal(approve(second,warned.token),undefined)
   assert.deepEqual(rows().filter(shift=>shift.missing).map(shift=>shift.missing),[1])
   assert.match(messages('owner'),/ben Sample .*אושרה סופית/)
+})
+
+test('the check in a thread of its own gives the same answer, changes nothing and notices a new schedule',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'leave-check-'))
+  const {db,w,manager,clock,ask,last,rows}=fixture(t,undefined,true,join(directory,'a.sqlite'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  assert.equal(ask('anna','2090-04-13'),undefined)
+  const id=last(),here=()=>w.leaveEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===id))
+  const check=(account='manager',request=id)=>checkLeave(db.location(),account,request,clock.now)
+  const saved=JSON.stringify(rows())
+  assert.deepEqual(await check(),here())
+  assert.deepEqual(await check(),here())
+  assert.equal(ask('ben','2090-04-13'),undefined)
+  assert.equal((await check()).others,1)
+  assert.equal(await check('anna'),null)
+  assert.equal(await check('manager',999),null)
+  assert.equal(JSON.stringify(rows()),saved)
+  await assert.rejects(checkLeave('/nowhere/a.sqlite','manager',id,0))
+  assert.equal((await check()).others,1)
 })
