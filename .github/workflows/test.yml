@@ -12,8 +12,19 @@ jobs:
         with:
           node-version: '24'
       - run: node --test tests/*.test.mjs
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --no-package-lock playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: node --test tests/browser/*.test.mjs
   retire-pages:
-    needs: test
+    needs: [test, browser]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:

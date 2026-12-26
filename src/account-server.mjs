@@ -764,7 +764,8 @@ export const server=http.createServer(async(req,res)=>{
   try{
     res.setHeader('Cache-Control','no-store')
     res.setHeader('X-Content-Type-Options','nosniff')
-    res.setHeader('Referrer-Policy','no-referrer')
+    // With no-referrer, browsers send Origin: null on form posts and the origin check rejects them.
+    res.setHeader('Referrer-Policy','same-origin')
     res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     if(origin)res.setHeader('Strict-Transport-Security','max-age=31536000')
     if(req.method==='GET'&&req.url==='/healthz')return res.writeHead(200,{'Content-Type':'text/plain'}).end('ok')

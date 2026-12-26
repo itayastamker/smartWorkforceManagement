@@ -9,3 +9,4 @@
 .env.*
 pilot-data/
 pilot-backups/
+node_modules/

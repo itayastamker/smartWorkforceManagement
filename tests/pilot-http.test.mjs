@@ -177,6 +177,7 @@ test('pilot opens from login, creates a private sample roster and persists acros
   assert.match(login.html,/href="\/join"/)
   assert.match(login.headers.get('content-security-policy'),/frame-ancestors 'none'/)
   assert.equal(login.headers.get('cache-control'),'no-store')
+  assert.equal(login.headers.get('referrer-policy'),'same-origin')
   assert.equal((await request('/healthz')).html,'ok')
   for(const path of ['/src/account-server.mjs','/directory.sqlite','/workforce-accounts.sqlite','/.git/config','/README.md'])
     assert.equal((await request(path)).status,404)
