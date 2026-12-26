@@ -228,7 +228,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
 
 const minuteOfDay=time=>Number(time.slice(0,2))*60+Number(time.slice(3))
 // Share of the day's width that a shift needs to be readable, and how many shifts fit side by side.
-const readableWidth=28,mostShiftsInDay=6
+const readableWidth=33,mostShiftsInDay=6
 const boardListLimit=2
 
 // Places one task's shifts along a day by their hours. Short shifts are widened into the free time around them.
@@ -265,7 +265,7 @@ function renderWeekBoard({days,itemsFor,events,absences,shiftHref,dayUrl,todayKe
     const label=escape([task.title,window.join('–'),names||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · '))
     const [hour,minutes]=window[0].split(':')
     return `<li class="workspace-shift-card${shift.missing?' has-gap':''}" style="${position}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${label}" aria-label="${label}"${shift===selected?' aria-current="true"':''}>`+
-      `<bdi dir="ltr">${hour}<span class="at-minutes">:${minutes}</span><span class="at-end">–${window[1]}</span></bdi><b dir="ltr">${shift.people.length}/${shift.required}</b></a></li>`
+      `<bdi dir="ltr"${minutes==='00'?'':' class="off-hour"'}>${hour}<span class="at-minutes">:${minutes}</span><span class="at-end">–${window[1]}</span></bdi><b dir="ltr"${shift.required>9?' class="is-long"':''}>${shift.people.length}<span class="at-required">/${shift.required}</span></b></a></li>`
   }
   const lane=(task,date,items)=>{
     if(!items)return ''

@@ -271,10 +271,10 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .board-key{margin:0 0 10px;color:var(--muted);font-size:.88rem}
 .board-key .workspace-staffing-gap,.week-board .workspace-staffing-gap{display:inline-block;padding:0 8px;border-radius:10px;background:var(--bad);color:#fff;font-size:.78rem;font-weight:600;line-height:1.55;white-space:nowrap}
 [data-theme=dark] :is(.board-key,.week-board) .workspace-staffing-gap{color:#3a0b13}
-.week-board{--label:140px;--day:max(122px,(100% - var(--label))/var(--days));max-height:max(380px,calc(100dvh - 48px));overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);scroll-padding-inline-start:var(--label)}
+.week-board{--label:clamp(104px,11vw,140px);--day:max(86px,(100% - var(--label))/var(--days));max-height:max(380px,calc(100dvh - 48px));overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);scroll-padding-inline-start:var(--label)}
 .week-board+.week-board{margin-top:14px}
 .week-board table{table-layout:fixed;border-collapse:separate;border-spacing:0;width:calc(var(--label) + var(--days)*var(--day))}
-.week-board :is(th,td){padding:5px 4px;border-bottom:1px solid var(--line);border-inline-end:1px solid var(--line);font-weight:400;vertical-align:middle}
+.week-board :is(th,td){padding:5px 2px;border-bottom:1px solid var(--line);border-inline-end:1px solid var(--line);font-weight:400;vertical-align:middle}
 .week-board :is(th,td):last-child{border-inline-end:0}
 .week-board tbody tr:last-child>*{border-bottom:0}
 .week-board thead>tr>*{position:sticky;top:0;z-index:2;padding-block:8px;background:var(--surface);text-align:center;vertical-align:top}
@@ -302,8 +302,13 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .day-lane .workspace-shift-link:is(:hover,[aria-current]){box-shadow:inset 0 0 0 2px var(--tone)}
 .day-lane .has-gap .workspace-shift-link:is(:hover,[aria-current]){box-shadow:inset 0 0 0 2px var(--ink)}
 .day-lane small{border:1px dashed var(--tone)}
-.day-lane :is(.at-minutes,.at-end){display:none}
-@container (min-width:30px){.day-lane .at-minutes{display:inline}}
+.day-lane :is(.at-minutes,.at-end,.at-required){display:none}
+@container (min-width:20px){.day-lane :not(.is-long)>.at-required{display:inline}}
+@container (min-width:27px){.day-lane .at-minutes{display:inline}}
+@container (min-width:36px){.day-lane .at-required{display:inline}}
+@container (max-width:30px){.day-lane .workspace-shift-link bdi{font-size:.62rem}}
+/* A start such as 14:30 keeps its minutes even when round hours are shortened. */
+@container (min-width:25px) and (max-width:27px){.day-lane .workspace-shift-link .off-hour{font-size:.58rem}.day-lane .off-hour .at-minutes{display:inline}}
 @container (min-width:76px){.day-lane .at-end{display:inline}}
 .board-extra ul{display:grid;gap:3px}
 .board-extra li{overflow:hidden;border-radius:5px;padding:1px 6px;font-size:.8rem;text-overflow:ellipsis;white-space:nowrap}

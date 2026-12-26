@@ -97,7 +97,7 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
     const day=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10)
     const statuses=[]
     for(let i=0;i<12;i++){
-      const hourly=i===11?{durationMode:'preferred',shiftHours:'1'}:{durationMode:'automatic'}
+      const hourly=i>9?{durationMode:'preferred',shiftHours:i===11?'1':'4'}:{durationMode:'automatic'}
       statuses.push((await fetch('/tasks',{method:'POST',body:new URLSearchParams({title:'עמדה '+i,team,mode:'continuous',
         start:day(0),end:day(9),fromTime:'00:00',toTime:'23:00',headcount:'2',...hourly})})).status)
     }
@@ -105,13 +105,24 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   })
   assert.ok(added.every(status=>status===200),String(added))
   const nextWeek=new Date(Date.now()+7*86400000).toISOString().slice(0,10)
-  for(const [width,height] of [[1280,800],[390,800]]){
+  for(const [width,height] of [[1280,800],[1024,800],[390,800]]){
     await page.setViewportSize({width,height})
     await page.goto(`${origin}/calendar?date=${nextWeek}`)
     const board=await page.locator('.week-board').boundingBox()
     assert.ok(board.height<=height,`the weekly board is ${board.height}px tall at ${width}px`)
     assert.equal(await page.locator('.week-board tbody th',{hasText:'עמדה'}).count(),12)
     const [label,day]=await Promise.all(['.board-corner','[data-board-focus]'].map(part=>page.locator(part).boundingBox()))
+    if(width>390)assert.equal(await page.locator('.week-board').evaluate(element=>element.scrollWidth-element.clientWidth),0,`the week should fit at ${width}px`)
+    const clipped=await page.locator('.day-lane .workspace-shift-link').evaluateAll(links=>links.filter(link=>{
+      const box=link.getBoundingClientRect()
+      return [...link.children].some(part=>{
+        const text=document.createRange()
+        text.selectNodeContents(part)
+        const {left,right}=text.getBoundingClientRect()
+        return left<box.left-.5||right>box.right+.5
+      })
+    }).length)
+    assert.equal(clipped,0,`text is cut off in ${clipped} shifts at ${width}px`)
     if(width===390)assert.ok(Math.abs(day.x+day.width-label.x)<2,'the chosen day should open beside the task names')
   }
   await page.setViewportSize({width:1280,height:800})
