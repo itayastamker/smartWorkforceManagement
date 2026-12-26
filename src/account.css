@@ -296,7 +296,9 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .task-form-grid,.task-date-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .task-date-pair>legend{padding:0;margin-bottom:6px;font-weight:600;color:var(--muted)}
 .task-duration-choice{display:grid;gap:14px;align-content:start}
+.task-attendance-standard>label{align-content:start}
 .task-duration-choice:not(:has(option[value=preferred]:checked)) .task-duration-hours{display:none}
+.task-duration-choice:not(:has(option[value=automatic]:checked)) .task-duration-ceiling{display:none}
 .task-attendance:not(:has(input[name=allPresent]:checked)) .task-attendance-note,.task-attendance:has(input[name=allPresent]:checked) .task-attendance-standard{display:none}
 .task-demand-summary{display:block;padding:13px 16px;border-radius:var(--radius-s);background:var(--accent-soft);color:var(--accent-ink);font-weight:500}
 

@@ -103,6 +103,41 @@ test('automatic duration uses available staff while a preferred duration is save
   assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[8])
 })
 
+test('an automatic schedule never exceeds the ceiling set for one person',t=>{
+  const {db,workspace:w}=fixture(t)
+  const add=id=>db.exec(`INSERT INTO accounts VALUES ('${id}','${id}@example.test','${id}','Sample','',''); INSERT INTO account_memberships VALUES ('${id}',1,'employee')`)
+  for(const id of ['b','c'])add(id)
+  const owner=w.context('owner')
+  const guard={title:'Guard',team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-08',fromTime:'00:00',toTime:'00:00',headcount:1,durationMode:'automatic'}
+  const longest=()=>Math.max(...w.savedShifts(owner).map(shift=>(shift.stop-shift.start)/3600000))
+  assert.equal(w.createTask('owner',owner,data(guard)),undefined)
+  assert.equal(longest(),8)
+  for(const ceilingHours of ['0.5','8.5','3.2','x'])assert.match(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours})),/תקרה/)
+  const capped=data({...guard,taskId:1,ceilingHours:5})
+  assert.equal(w.editTask('owner',owner,capped),undefined)
+  // Five shifts of 4.8 hours a day fit three people with 8 hours of rest.
+  const shifts=w.savedShifts(owner)
+  assert.ok(longest()<=5)
+  assert.ok(shifts.every(shift=>!shift.missing))
+  const lastEnd=new Map()
+  for(const shift of shifts)for(const {id} of shift.people){
+    assert.ok(shift.start-(lastEnd.get(id)??-Infinity)>=8*3600000)
+    lastEnd.set(id,shift.stop)
+  }
+  // Three-hour shifts do not. The shortage is shown and the ceiling still holds.
+  assert.equal(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours:3})),undefined)
+  assert.equal(longest(),3)
+  assert.ok(w.savedShifts(owner).some(shift=>shift.missing))
+  // An editor without the staffing right cannot drop the ceiling.
+  assert.equal(w.setPermissions('owner',data({team:1,accountId:'manager',target:'manager',right:'editTask'})),undefined)
+  assert.equal(w.editTask('manager',w.context('manager'),data({...guard,taskId:1})),undefined)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,180)
+  // Choosing the shift length replaces the ceiling.
+  assert.equal(w.editTask('owner',owner,data({...guard,taskId:1,durationMode:'preferred',shiftHours:6,ceilingHours:5})),undefined)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,null)
+  assert.equal(longest(),6)
+})
+
 test('two continuous civilian services and office coverage respect capacity across a week boundary',()=>{
   const people=Array.from({length:10},(_,i)=>({id:String(i),role:'employee',team_id:1}))
   const common={team_id:1,start_date:'2090-04-08',end_date:'2090-04-15',headcount:1}

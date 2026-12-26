@@ -153,6 +153,7 @@ if(taskForm){
   const number=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
   const durationMode=taskForm.elements.namedItem('durationMode')
   const shiftHours=taskForm.elements.namedItem('shiftHours')
+  const ceilingHours=taskForm.elements.namedItem('ceilingHours')
   const allPresent=taskForm.elements.namedItem('allPresent')
   const headcount=taskForm.elements.namedItem('headcount')
   function updateDuration(){
@@ -160,6 +161,7 @@ if(taskForm){
     headcount.disabled=allPresent.checked
     shiftHours.required=!allPresent.checked&&durationMode.value==='preferred'
     shiftHours.disabled=!shiftHours.required
+    ceilingHours.disabled=allPresent.checked||durationMode.value!=='automatic'
   }
   durationMode.addEventListener('change',updateDuration)
   allPresent.addEventListener('change',()=>{updateDuration();updateDemand()})

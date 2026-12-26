@@ -80,6 +80,10 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       rotation_target INTEGER CHECK(rotation_target BETWEEN 1 AND 100),
       max_shift_minutes INTEGER NOT NULL CHECK(max_shift_minutes BETWEEN 60 AND 480)
     );
+    CREATE TABLE IF NOT EXISTS account_task_ceilings (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      minutes INTEGER NOT NULL CHECK(minutes BETWEEN 60 AND 480)
+    );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
     );

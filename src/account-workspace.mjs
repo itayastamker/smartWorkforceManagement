@@ -299,10 +299,11 @@ export function accountWorkspace(db,clock=Date.now) {
       `).all(end,start,id,context.role,context.team?.team_id??null,context.role)
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
+      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
         LEFT JOIN account_task_intervals i ON i.task_id=q.id
         LEFT JOIN account_task_staffing s ON s.task_id=q.id
         LEFT JOIN account_task_coverage c ON c.task_id=q.id
+        LEFT JOIN account_task_ceilings l ON l.task_id=q.id
         LEFT JOIN account_task_full_attendance f ON f.task_id=q.id
         WHERE q.cancelled_at IS NULL AND q.team_id NOT IN (SELECT team_id FROM account_team_archives)
           AND q.start_date<=? AND q.end_date>=? AND (i.end_at IS NULL OR i.end_at>?) AND (?='owner' OR q.team_id=?)
@@ -322,6 +323,7 @@ export function accountWorkspace(db,clock=Date.now) {
         data.set('headcount',existing.headcount||1)
         data.set('durationMode',existing.max_shift_minutes?'preferred':'automatic')
         data.set('shiftHours',(existing.max_shift_minutes||0)/60)
+        data.set('ceilingHours',existing.ceiling_minutes?existing.ceiling_minutes/60:'')
       }
       const allPresent=data.get('allPresent')==='1'
       const staffing=data.get('headcount')?.trim()||'1'
@@ -332,6 +334,10 @@ export function accountWorkspace(db,clock=Date.now) {
       if(!['automatic','preferred'].includes(durationMode))return 'יש לבחור איך לקבוע את משך השיבוץ.'
       if(durationMode==='preferred'&&(!Number.isInteger(shiftHours*2)||shiftHours<1||shiftHours>8))
         return 'יש להזין משך מועדף בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
+      const ceiling=durationMode==='automatic'&&!allPresent?data.get('ceilingHours')?.trim()||'':''
+      const ceilingHours=Number(ceiling)
+      if(ceiling&&(!Number.isInteger(ceilingHours*2)||ceilingHours<1||ceilingHours>8))
+        return 'יש להזין תקרה בין שעה ל־8 שעות, בקפיצות של חצי שעה, או להשאיר ריק.'
       if(!title||title.length>100||!start||!end||start>end||!fromTime||!toTime||!['daily','continuous'].includes(mode)||!Number.isSafeInteger(team))
         return 'יש להזין שם, צוות וטווח תאריכים ושעות תקין.'
       if(context.role!=='owner'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
@@ -362,6 +368,9 @@ export function accountWorkspace(db,clock=Date.now) {
         if(durationMode==='preferred')db.prepare(`INSERT INTO account_task_coverage(task_id,max_shift_minutes) VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET max_shift_minutes=excluded.max_shift_minutes`).run(task.id,shiftHours*60)
         else if(editId!==null)db.prepare('DELETE FROM account_task_coverage WHERE task_id=?').run(task.id)
+        if(ceiling)db.prepare(`INSERT INTO account_task_ceilings VALUES (?,?)
+          ON CONFLICT(task_id) DO UPDATE SET minutes=excluded.minutes`).run(task.id,ceilingHours*60)
+        else if(editId!==null)db.prepare('DELETE FROM account_task_ceilings WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('INSERT OR IGNORE INTO account_task_full_attendance VALUES (?)').run(task.id)
         else if(editId!==null)db.prepare('DELETE FROM account_task_full_attendance WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=?').run(task.id)

@@ -130,7 +130,9 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       const teamMembers=candidates.get(task.team_id)||[]
       const present=teamMembers.filter(({person})=>!isAbsent(person,date))
       const available=present.filter(({person})=>normalPool.has(person.id)).length
-      const minimumSegments=Math.ceil((finish-begin)/(8*hour))
+      // The rest rule keeps one person off consecutive shifts, so limiting the shift limits the person.
+      const longest=task.ceiling_minutes?task.ceiling_minutes*60000:8*hour
+      const minimumSegments=Math.ceil((finish-begin)/longest)
       const rotations=available>=2*concurrent&&finish-begin>=4*hour?2:1
       const automaticMinutes=Math.ceil((finish-begin)/60000/Math.max(minimumSegments,rotations))
       const shiftDuration=task.all_present?finish-begin:(task.max_shift_minutes||automaticMinutes)*60000
