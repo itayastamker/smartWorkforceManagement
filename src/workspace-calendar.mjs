@@ -1,6 +1,6 @@
 import { escapeHtml as escape } from './workspace-layout.mjs'
 import { parseDateInput } from './date-time-input.mjs'
-import { pageSize } from './people-lists.mjs'
+import { pageSize, searchFrom } from './people-lists.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { absenceTimes, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
 
@@ -573,7 +573,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     <input type="hidden" name="starts" value="${selected.start}"><input type="hidden" name="stops" value="${selected.stop}">
     <input type="hidden" name="shiftDate" value="${selected.date}">
     ${[...viewParams].map(([name,value])=>`<input type="hidden" name="${name}" value="${escape(value)}">`).join('')}
-    <fieldset${staffChoices.length>pageSize?` data-filter-list="${pageSize}"`:''}><legend>בחירת עובדים למשבצת</legend>${staffChoices.length>pageSize?'<label class="filter-search" hidden>חיפוש לפי שם<input type="search" maxlength="100" autocomplete="off"></label><p class="list-count" role="status"></p>':''}${staffChoices.map(p=>
+    <fieldset${staffChoices.length>searchFrom?` data-filter-list="${pageSize}"`:''}><legend>בחירת עובדים למשבצת</legend>${staffChoices.length>searchFrom?'<label class="filter-search" hidden>חיפוש לפי שם<input type="search" maxlength="100" autocomplete="off"></label><p class="list-count" role="status"></p>':''}${staffChoices.map(p=>
       `<label><input type="checkbox" name="person" value="${escape(p.id)}"${inShift(p)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
     <button class="primary">שמירת כוח אדם</button>${selected.manual&&!selected.locked?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
     </form></details>`:''}${changeLog}</dialog>`:''

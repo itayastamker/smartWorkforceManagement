@@ -2,6 +2,8 @@
 import { escapeHtml as esc } from './workspace-layout.mjs'
 
 export const pageSize=20
+// Lists longer than this can be searched by name, also when they fit on one page.
+export const searchFrom=10
 
 export const matchesName=(person,text)=>{
   const name=`${person.first_name} ${person.last_name}`.toLocaleLowerCase('he-IL')

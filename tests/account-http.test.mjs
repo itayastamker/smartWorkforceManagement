@@ -260,11 +260,19 @@ test('a large team is sent one page at a time and people are found by name', {ti
       INSERT INTO account_memberships SELECT id,1,'manager' FROM accounts WHERE email='manager@example.test';`)
     const row=db.prepare("SELECT * FROM accounts WHERE email='manager@example.test'").get(),columns=Object.keys(row)
     const insert=db.prepare(`INSERT INTO accounts(${columns}) VALUES (${columns.map(()=>'?')})`)
+    // One commit for all of them. A commit for each person takes too long on a slow disk.
+    db.exec('BEGIN')
     for(let index=1;index<=1000;index++){
       const id='W-'+String(index).padStart(16,'0')
       insert.run(...columns.map(key=>({...row,id,first_name:'Person',last_name:String(index).padStart(4,'0'),email:id+'@example.test'})[key]))
       db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
     }
+    // A team that fits on one page can be searched from its eleventh person.
+    for(const [index,{id}] of db.prepare("SELECT id FROM accounts WHERE id LIKE 'W-%' ORDER BY id LIMIT 11").all().entries()){
+      insert.run(...columns.map(key=>({...row,id:id+'-small',first_name:'Small',last_name:String(index),email:id+'-small@example.test'})[key]))
+      db.prepare("INSERT INTO account_memberships VALUES (?,2,'employee')").run(id+'-small')
+    }
+    db.exec('COMMIT')
   }finally{db.close()}
   const page=async(path,cookie=ownerCookie)=>(await request(path,cookie)).text()
   const names=html=>[...html.split('class="org-members')[1].split('</ul>')[0].matchAll(/<strong>([^<]+)/g)].map(match=>match[1])
@@ -280,6 +288,10 @@ test('a large team is sent one page at a time and people are found by name', {ti
   assert.deepEqual(names(await page('/people?openTeam=1&page=51')),['Person 1000'])
   assert.deepEqual(names(await page('/people?openTeam=1&member=0777')),['Person 0777'])
   assert.deepEqual(names(await page('/people?q=0777')),['Person 0777'])
+  const small=await page('/people?openTeam=2')
+  assert.equal(names(small).length,11)
+  assert.match(small,/type="search" name="member"/)
+  assert.doesNotMatch(small,/עמוד 1 מתוך/)
   assert.match(await page('/people?openTeam=1&member=nobody'),/לא נמצאו אנשים/)
 
   const report=await page('/workload?open=1&order=most&page=2')
