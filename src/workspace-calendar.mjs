@@ -300,7 +300,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,load:noLoad()})
   }
   const rules=restRules(tasks),{links,resting}=rules,taskById=new Map(tasks.map(task=>[task.id,task]))
-  const clashes=(diary,shift)=>rules.clashes(diary,shift,relax&&rules.limits?longestStretchMinutes*60000:undefined)
+  const clashes=(diary,shift)=>rules.clashes(diary,shift,relax&&rules.limits?Math.max(relax,rules.limits.longest):undefined)
   const rotating=new Set([...links.keys(),...links.values()])
   // The path from a task back to the first task of its rotation.
   const pathToFirst=id=>{
