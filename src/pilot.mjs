@@ -6,6 +6,8 @@ import { openAccountDatabase } from './account-db.mjs'
 import { accountWorkspace } from './account-workspace.mjs'
 
 const randomId = () => 'W-' + randomBytes(8).toString('hex').toUpperCase()
+export const validEmail = email => email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+const lifetimes = {signup:86400, email:86400, exists:3600, reset:1800, issued:86400}
 const codeHash = code => createHash('sha256').update(code.trim()).digest('hex')
 const time = () => Math.floor(Date.now() / 1000)
 const invalidInvite = 'קוד ההזמנה אינו תקף. בקשו מהמנהל קוד חדש.'
@@ -45,7 +47,24 @@ export function openPilot(directory, limit = 50) {
       space TEXT NOT NULL, team INTEGER NOT NULL, digest TEXT UNIQUE NOT NULL, expires_at INTEGER NOT NULL,
       PRIMARY KEY(space,team)
     );
+    CREATE TABLE IF NOT EXISTS account_links (
+      digest TEXT PRIMARY KEY, purpose TEXT NOT NULL, account_id TEXT, address TEXT, payload TEXT,
+      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+    );
   `)
+  // Accounts from before email sign-in have a username only.
+  const columns = catalog.prepare('PRAGMA table_info(logins)').all().map(column=>column.name)
+  for (const [name,type] of [['email','TEXT'],['verified_at','INTEGER'],['removed_at','INTEGER']])
+    if (!columns.includes(name)) catalog.exec(`ALTER TABLE logins ADD COLUMN ${name} ${type}`)
+  // A removed person may open an account elsewhere with the same address.
+  catalog.exec('CREATE UNIQUE INDEX IF NOT EXISTS login_email ON logins(email) WHERE removed_at IS NULL')
+  const emailOwner = catalog.prepare('SELECT account_id FROM logins WHERE email=? AND removed_at IS NULL')
+  const loginFor = catalog.prepare('SELECT account_id,username,email,verified_at,space FROM logins WHERE account_id=? AND removed_at IS NULL')
+  function transaction(db, callback) {
+    db.exec('BEGIN IMMEDIATE')
+    try { const result = callback(); db.exec('COMMIT'); return result }
+    catch (err) { db.exec('ROLLBACK'); throw err }
+  }
   const spaces = new Map()
   function open(space, create = false) {
     if (spaces.has(space)) return spaces.get(space)
@@ -64,11 +83,25 @@ export function openPilot(directory, limit = 50) {
   function ownerOf(db, id) {
     return db.prepare('SELECT 1 FROM workspace_owner WHERE account_id=?').get(id)
   }
+  // Checks everything that can be checked before the address is confirmed.
+  function check({email, teamName, code}) {
+    if (code === null && (!teamName || teamName.length > 80)) return {error:'יש לבחור שם לצוות הראשון, עד 80 תווים.'}
+    const digest = code === null ? null : codeHash(code)
+    const invitation = digest && catalog.prepare('SELECT space,team FROM invitations WHERE digest=? AND expires_at>?').get(digest,time())
+    if (digest && !invitation) return {error:invalidInvite}
+    if (!invitation && catalog.prepare('SELECT count(DISTINCT space) AS n FROM logins').get().n >= limit)
+      return {error:'כל מקומות הניסיון תפוסים כרגע. עדיין אפשר להצטרף לצוות קיים בהזמנה.'}
+    if (emailOwner.get(email)) return {taken:true,error:'כבר קיים חשבון עם כתובת האימייל הזאת.'}
+    if (invitation && open(invitation.space).prepare('SELECT 1 FROM accounts WHERE email=?').get(email))
+      return {error:'היה לך חשבון בארגון הזה והוא הוסר. בקשו מהמנהל הראשי לשחזר אותו.'}
+    return {digest, invitation}
+  }
   return {
+    check,
     session(hash) {
       if (!hash) return
       const row = catalog.prepare(`SELECT space,l.account_id FROM sessions s JOIN logins l USING(account_id)
-        WHERE token_hash=? AND expires_at>?`).get(hash,time())
+        WHERE token_hash=? AND expires_at>? AND removed_at IS NULL`).get(hash,time())
       if (!row) return
       const db = open(row.space)
       const user = db.prepare('SELECT id,first_name,last_name FROM accounts WHERE id=?').get(row.account_id)
@@ -82,21 +115,79 @@ export function openPilot(directory, limit = 50) {
       catalog.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash)
     },
     lookup(identifier) {
-      const row = catalog.prepare('SELECT space,account_id FROM logins WHERE username=? OR account_id=?')
-        .get(identifier.toLowerCase(),identifier.toUpperCase())
+      const row = catalog.prepare(`SELECT space,account_id FROM logins
+        WHERE (username=? OR email=? OR account_id=?) AND removed_at IS NULL`)
+        .get(identifier.toLowerCase(),identifier.toLowerCase(),identifier.toUpperCase())
       if (row) return open(row.space).prepare('SELECT id,salt,verifier FROM accounts WHERE id=?').get(row.account_id)
     },
-    register({username, teamName, code, samples, salt, verifier, today}) {
-      if (!/^[a-z][a-z0-9_.-]{2,31}$/.test(username) || /^w-[a-f0-9]{16}$/.test(username))
-        return {error:'בחרו שם משתמש שמתחיל באות באנגלית וכולל 3 עד 32 אותיות באנגלית, ספרות, נקודות, מקפים או קווים תחתונים.'}
-      if (code === null && (!teamName || teamName.length > 80)) return {error:'יש לבחור שם לצוות הראשון, עד 80 תווים.'}
-      if (catalog.prepare('SELECT 1 FROM logins WHERE username=?').get(username))
-        return {error:'שם המשתמש כבר תפוס. בחרו כינוי אחר.'}
-      const digest = code === null ? null : codeHash(code)
-      const invitation = digest && catalog.prepare('SELECT space,team FROM invitations WHERE digest=? AND expires_at>?').get(digest,time())
-      if (digest && !invitation) return {error:invalidInvite}
-      if (!invitation && catalog.prepare('SELECT count(DISTINCT space) AS n FROM logins').get().n >= limit)
-        return {error:'כל מקומות הניסיון תפוסים כרגע. עדיין אפשר להצטרף לצוות קיים בהזמנה.'}
+    login: id => loginFor.get(id),
+    // Returns nothing when one address has already received several links in the last hour.
+    createLink(purpose, {account=null, address=null, payload=null}) {
+      catalog.prepare('DELETE FROM account_links WHERE expires_at<=?').run(time())
+      if (address && catalog.prepare('SELECT count(*) AS n FROM account_links WHERE address=? AND created_at>?')
+        .get(address,time()-3600).n >= 3) return
+      if (purpose === 'issued') catalog.prepare("DELETE FROM account_links WHERE account_id=? AND purpose='issued'").run(account)
+      const token = randomBytes(32).toString('base64url')
+      catalog.prepare('INSERT INTO account_links VALUES (?,?,?,?,?,?,?)')
+        .run(codeHash(token),purpose,account,address,payload && JSON.stringify(payload),time(),time()+lifetimes[purpose])
+      return token
+    },
+    findLink(token) {
+      const row = catalog.prepare("SELECT * FROM account_links WHERE digest=? AND expires_at>? AND purpose<>'exists'").get(codeHash(token),time())
+      return row && {...row, payload:JSON.parse(row.payload)}
+    },
+    // Only one caller can use a link.
+    useLink(token) {
+      const link = this.findLink(token)
+      if (link && catalog.prepare('DELETE FROM account_links WHERE digest=?').run(link.digest).changes) return link
+    },
+    dropLink(token) {
+      catalog.prepare('DELETE FROM account_links WHERE digest=?').run(codeHash(token))
+    },
+    recoverable: email => catalog.prepare('SELECT account_id FROM logins WHERE email=? AND verified_at IS NOT NULL AND removed_at IS NULL')
+      .get(email)?.account_id,
+    // A new password ends every session and cancels other links for the account.
+    setPassword(id, salt, verifier) {
+      const login = loginFor.get(id)
+      if (!login) return false
+      const db = open(login.space)
+      transaction(db,()=>{
+        db.prepare('UPDATE accounts SET salt=?,verifier=? WHERE id=?').run(salt,verifier,id)
+        db.prepare('DELETE FROM directory.sessions WHERE account_id=?').run(id)
+        db.prepare('DELETE FROM directory.account_links WHERE account_id=?').run(id)
+      })
+      return true
+    },
+    setEmail(id, email, verified) {
+      const login = loginFor.get(id), owner = emailOwner.get(email)
+      if (!login) return 'החשבון אינו פעיל.'
+      const db = open(login.space)
+      if (owner && owner.account_id !== id || db.prepare('SELECT 1 FROM accounts WHERE email=? AND id<>?').get(email,id))
+        return 'כבר קיים חשבון עם כתובת האימייל הזאת.'
+      transaction(db,()=>{
+        db.prepare('UPDATE accounts SET email=? WHERE id=?').run(email,id)
+        db.prepare('UPDATE directory.logins SET email=?,verified_at=? WHERE account_id=?').run(email,verified?time():null,id)
+        db.prepare('DELETE FROM directory.account_links WHERE account_id=?').run(id)
+      })
+    },
+    // These two run inside the workspace transaction that removes or restores the person.
+    removeLogin: space => id => {
+      const db = open(space)
+      db.prepare('DELETE FROM directory.sessions WHERE account_id=?').run(id)
+      db.prepare('DELETE FROM directory.account_links WHERE account_id=?').run(id)
+      db.prepare('UPDATE directory.logins SET removed_at=? WHERE account_id=?').run(time(),id)
+    },
+    restoreLogin: space => id => {
+      const db = open(space)
+      if (db.prepare(`SELECT 1 FROM directory.logins mine JOIN directory.logins other ON other.email=mine.email
+          WHERE mine.account_id=? AND other.account_id<>mine.account_id AND other.removed_at IS NULL`).get(id))
+        return 'כתובת האימייל של האדם כבר משמשת חשבון אחר, ולכן אי אפשר לשחזר את החשבון הזה.'
+      db.prepare('UPDATE directory.logins SET removed_at=NULL WHERE account_id=?').run(id)
+    },
+    register({first, last, email, verified=false, teamName, code, samples, salt, verifier, today}) {
+      const checked = check({email,teamName,code})
+      if (checked.error) return checked
+      const {digest, invitation} = checked
       const space = invitation?.space ?? randomBytes(16).toString('hex')
       const db = open(space,!invitation)
       const id = randomId()
@@ -108,14 +199,16 @@ export function openPilot(directory, limit = 50) {
           db.exec('ROLLBACK')
           return {error:invalidInvite}
         }
-        db.prepare('INSERT INTO directory.logins VALUES (?,?,?)').run(id,username,space)
-        db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,username+'@example.test',username,'',salt,verifier)
+        // Usernames remain for older accounts. New accounts sign in by email, so theirs repeats the account ID.
+        db.prepare('INSERT INTO directory.logins(account_id,username,space,email,verified_at) VALUES (?,?,?,?,?)')
+          .run(id,id.toLowerCase(),space,email,verified?time():null)
+        db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,email,first,last,salt,verifier)
         if (invitation) {
           db.prepare("INSERT INTO account_memberships VALUES (?,?,'employee')").run(id,invitation.team)
           db.prepare(`INSERT INTO account_membership_history(account_id,actor_id,to_team,to_role)
-            SELECT ?,account_id,?,'employee' FROM workspace_owner`).run(id,invitation.team)
+            SELECT ?,account_id,?,'employee' FROM workspace_owner ORDER BY position LIMIT 1`).run(id,invitation.team)
         } else {
-          db.prepare('INSERT INTO workspace_owner VALUES (1,?)').run(id)
+          db.prepare('INSERT INTO workspace_owner(account_id) VALUES (?)').run(id)
           db.prepare('INSERT INTO account_teams VALUES (1,?)').run(teamName)
           if (samples) addSamples(db,id,today)
         }

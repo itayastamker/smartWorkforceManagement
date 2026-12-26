@@ -8,11 +8,12 @@ if (!/^W-[A-F0-9]{16}$/.test(id || '')) {
   const db = openAccountDatabase()
   try {
     const inserted = db.prepare(`
-      INSERT INTO workspace_owner(singleton,account_id)
-      SELECT 1,id FROM accounts WHERE id=? AND id NOT IN (SELECT account_id FROM account_memberships)
-      ON CONFLICT(singleton) DO NOTHING
+      INSERT INTO workspace_owner(account_id)
+      SELECT id FROM accounts WHERE id=? AND id NOT IN (SELECT account_id FROM account_memberships)
+        AND id NOT IN (SELECT account_id FROM account_removals WHERE restored_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM workspace_owner)
     `).run(id)
-    const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1').get()
+    const owner = db.prepare('SELECT account_id FROM workspace_owner ORDER BY account_id=? DESC').get(id)
     if (inserted.changes || owner?.account_id === id) console.log('Workspace owner configured.')
     else {
       console.error(owner ? 'A workspace owner already exists.' : 'Choose an existing account without a team assignment.')

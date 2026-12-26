@@ -656,3 +656,51 @@ test('empty and partial manager choices persist after reopening the database',as
     assert.deepEqual(accountWorkspace(db).context('manager').rights,list)
   }
 })
+
+test('removing a person keeps history, closes requests, frees their activity place and replans later shifts',t=>{
+  const {db,workspace:w}=fixture(t)
+  db.exec("INSERT INTO accounts VALUES ('spare','spare@example.test','Spare','Sample','',''); INSERT INTO account_memberships VALUES ('spare',1,'employee')")
+  const day='2090-04-10',task={team:1,title:'Desk',mode:'daily',start:day,end:day,fromTime:'08:00',toTime:'12:00',headcount:2}
+  assert.equal(w.createTask('owner',w.context('owner'),data(task)),undefined)
+  assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
+  const event={team:1,start:'2090-04-12',end:'2090-04-12',title:'Visit',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:'employee',needed:1}
+  assert.equal(w.createEvent('owner',w.context('owner'),data(event)),undefined)
+  const staffed=()=>w.savedShifts(w.context('owner')).flatMap(shift=>shift.people.map(p=>p.id))
+  assert.ok(staffed().includes('employee'))
+
+  assert.match(w.removePerson('manager',data({accountId:'employee'})),/לא נמצא/)
+  assert.equal(w.removePerson('owner',data({accountId:'employee'}),()=>'refused'),'refused')
+  assert.equal(w.isRemoved('employee'),false)
+  assert.equal(w.removePerson('owner',data({accountId:'employee'})),undefined)
+  assert.ok(!staffed().includes('employee'))
+  assert.ok(!w.roster(w.context('owner')).some(p=>p.id==='employee'))
+  assert.equal(w.requests('employee',w.context('employee'))[0].cancelled,1)
+  assert.equal(w.eventAssignments(w.context('owner'),'2090-04-12','2090-04-12').length,0)
+  // The activity must not turn into one for the whole team.
+  assert.equal(w.events(w.context('spare')).length,0)
+  assert.match(w.notifications('owner')[0].message,/חסר משתתף/)
+  assert.match(w.appointManager('owner',data({team:1,accountId:'employee',previousManager:'manager'})),/יש לבחור/)
+
+  assert.equal(w.restorePerson('owner',data({accountId:'employee'})),undefined)
+  assert.equal(w.changeMembership('owner',data({accountId:'employee',team:1,role:'employee'})),undefined)
+  assert.ok(staffed().includes('employee'))
+  assert.equal(db.prepare('SELECT count(*) AS n FROM account_removals WHERE restored_by=?').get('owner').n,1)
+})
+
+test('two owners both receive final requests, and a removed manager leaves no rights behind',t=>{
+  const {db,workspace:w}=fixture(t)
+  assert.equal(w.appointDeputy('owner',data({team:1,accountId:'employee'})),undefined)
+  assert.equal(w.setDeputyApproval('manager',data({team:1,accountId:'employee',enabled:'1'})),undefined)
+  assert.ok(w.canDeputyApprove('employee'))
+  assert.equal(w.appointOwner('owner',data({accountId:'other'})),undefined)
+  assert.equal(w.context('other').role,'owner')
+  assert.equal(w.context('other').team,undefined)
+  assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
+  assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
+  for(const id of ['owner','other'])assert.match(w.notifications(id)[0].message,/ממתינה לאישור סופי/)
+  assert.equal(w.removePerson('other',data({accountId:'manager'})),undefined)
+  assert.equal(w.canDeputyApprove('employee'),false)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM team_permissions').get().n,0)
+  assert.equal(w.releaseOwner('other',data({accountId:'owner'})),undefined)
+  assert.match(w.releaseOwner('other',data({accountId:'other'})),/לפחות מנהל ראשי אחד/)
+})
