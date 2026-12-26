@@ -92,6 +92,12 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     CREATE TABLE IF NOT EXISTS account_task_sleep (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
     );
+    -- How long people may stay on duty through a rotation, standby included, and how long they are fully off after it.
+    -- Kept with the first task of the rotation. Without a value the default limit applies.
+    CREATE TABLE IF NOT EXISTS account_task_stretch (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      longest_minutes INTEGER CHECK(longest_minutes BETWEEN 60 AND 1440), off_minutes INTEGER CHECK(off_minutes BETWEEN 60 AND 1440)
+    );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
     );

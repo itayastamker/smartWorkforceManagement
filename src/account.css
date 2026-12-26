@@ -403,6 +403,9 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 #task-editor-title:focus,#gaps-title:focus{outline:0}
 
 /* Open places: one line above the calendar, and the reasons in a window over it */
+.request-effect{margin:0 0 12px;padding:10px 14px;border-radius:var(--radius-s);background:var(--sunken)}
+.request-effect h3{margin:0 0 4px;font-size:1rem}
+.request-effect ul{margin:0;padding-inline-start:18px}
 .gap-advice{padding:9px 16px}
 .gap-advice ul{display:flex;flex-wrap:wrap;gap:6px 28px;list-style:none;margin:0;padding:0}
 .gap-advice li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
