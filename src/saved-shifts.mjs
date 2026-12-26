@@ -1,5 +1,5 @@
-import { missingHours, planShifts } from './shift-optimizer.mjs'
-import { defaultCeilingMinutes, rotationLinks, staffingPool } from './workspace-calendar.mjs'
+import { openCost, planShifts } from './shift-optimizer.mjs'
+import { allowsSleep, defaultCeilingMinutes, rotationLinks, staffingPool } from './workspace-calendar.mjs'
 
 // Schedule times are local wall-clock values stored as if they were UTC.
 const wallClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'medium'})
@@ -94,15 +94,21 @@ export function savedShifts(db,workspace,clock) {
     const attempt=(changed,extra=0)=>{
       const added=Array.from({length:extra},(_,i)=>({id:`+${i}`,first_name:'',last_name:'',role:'employee',team_id:team}))
       const shifts=planShifts(changed,[...people,...added],absences,end,overrides,events,locked,[],{quick:true})
-      return {hours:missingHours(shifts),places:shifts.reduce((sum,shift)=>sum+shift.missing,0)}
+      return {cost:openCost(shifts),places:shifts.reduce((sum,shift)=>sum+shift.missing,0)}
     }
     const current=attempt(tasks)
     const options=[]
     for(let extra=1;extra<=6;extra++){
       const result=attempt(tasks,extra)
-      if(result.hours&&extra<6)continue
-      if(result.hours<current.hours)options.push({kind:'people',extra,places:result.places})
+      if(result.cost&&extra<6)continue
+      if(result.cost<current.cost)options.push({kind:'people',extra,places:result.places})
       break
+    }
+    // Only the manager knows if people can really sleep on standby.
+    const awake=tasks.filter(task=>task.standby&&!task.sleep)
+    if(awake.length){
+      const result=attempt(tasks.map(task=>awake.includes(task)?{...task,sleep:1}:task))
+      if(result.cost<current.cost-1e-6)options.push({kind:'sleep',tasks:awake.map(({id,title})=>({id,title})),places:result.places})
     }
     // Longer shifts leave fewer rest breaks to cover. The manager decides if they are acceptable.
     const links=rotationLinks(tasks)
@@ -118,25 +124,26 @@ export function savedShifts(db,workspace,clock) {
         if(!group.some(task=>lengthOf(task)<minutes))continue
         const ids=new Set(group.map(task=>task.id))
         const result=attempt(tasks.map(task=>ids.has(task.id)&&lengthOf(task)<minutes?extended(task,minutes):task))
-        if(result.hours<current.hours-1e-6)options.push({kind:'length',tasks:group.map(({id,title})=>({id,title})),hours:minutes/60,places:result.places})
-        if(!result.hours)break
+        if(result.cost<current.cost-1e-6)options.push({kind:'length',tasks:group.map(({id,title})=>({id,title})),hours:minutes/60,places:result.places})
+        if(!result.cost)break
       }
     }
+    const {places}=db.prepare('SELECT sum(missing) AS places FROM saved_shifts WHERE starts>? AND team_id=? AND date<=?').get(now(),team,end)
     options.sort((a,b)=>Boolean(a.places)-Boolean(b.places)||a.places-b.places)
 
     // What each person is doing around the first open place.
     const rest=8*3600000,why={busy:0,resting:0,absent:0,activity:0}
     const near=db.prepare('SELECT * FROM saved_shifts WHERE starts<? AND stops>?').all(gap.stops+rest,gap.starts-rest).map(parse)
-    const pool=staffingPool(people)
+    const pool=staffingPool(people),sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id))
     for(const {id} of pool){
       const own=near.filter(row=>row.people.includes(id))
       const activity=events.some(event=>event.id===id&&Date.parse(event.start_at+'Z')<gap.stops+rest&&Date.parse(event.end_at+'Z')>gap.starts-rest)
       if(absences.some(row=>row.account_id===id&&row.start_date<=gap.date&&gap.date<=row.end_date))why.absent++
       else if(own.some(row=>row.starts<gap.stops&&row.stops>gap.starts))why.busy++
       else if(activity)why.activity++
-      else if(own.length)why.resting++
+      else if(!sleeping.has(gap.task_id)&&own.some(row=>!sleeping.has(row.task_id)))why.resting++
     }
-    return {gap,team:pool.length,why,until:end,places:current.places,options:options.slice(0,4)}
+    return {gap,team:pool.length,why,until:end,places,options:options.filter(option=>option.places<places).slice(0,4)}
   }
 
   // Call inside the transaction that changed the schedule.
@@ -177,14 +184,15 @@ export function savedShifts(db,workspace,clock) {
     const moment=now()
     const people=new Map(db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role FROM accounts a
       LEFT JOIN account_memberships m ON m.account_id=a.id`).all().map(person=>[person.id,person]))
-    return db.prepare(`SELECT s.*,t.name AS team_name,w.task_id IS NOT NULL AS standby FROM saved_shifts s JOIN account_teams t ON t.id=s.team_id
+    return db.prepare(`SELECT s.*,t.name AS team_name,w.task_id IS NOT NULL AS standby,z.task_id IS NOT NULL AS sleep FROM saved_shifts s JOIN account_teams t ON t.id=s.team_id
       LEFT JOIN account_task_standby w ON w.task_id=s.task_id
+      LEFT JOIN account_task_sleep z ON z.task_id=s.task_id AND w.task_id IS NOT NULL
       WHERE s.date>=? AND s.date<=? AND (? IS NULL OR s.team_id=?) AND CASE WHEN ? IS NULL
         THEN (?='owner' OR s.team_id=?) AND s.team_id NOT IN (SELECT team_id FROM account_team_archives)
         ELSE EXISTS(SELECT 1 FROM json_each(s.people) j WHERE j.value=?) END
       ORDER BY s.starts,s.all_present DESC,s.task_id`)
       .all(from,end,team,team,person,context.role,context.team?.team_id??null,person).map(row=>({
-        task:{id:row.task_id,title:row.title,team_id:row.team_id,team_name:row.team_name,all_present:Boolean(row.all_present),standby:Boolean(row.standby)},
+        task:{id:row.task_id,title:row.title,team_id:row.team_id,team_name:row.team_name,all_present:Boolean(row.all_present),standby:Boolean(row.standby),sleep:Boolean(row.sleep)},
         date:row.date,start:row.starts,stop:row.stops,night:row.night,required:row.required,missing:row.missing,
         excused:row.excused,manual:Boolean(row.manual),locked:row.starts<=moment,
         people:JSON.parse(row.people).map(id=>({...people.get(id),team_id:row.team_id,team_name:row.team_name}))

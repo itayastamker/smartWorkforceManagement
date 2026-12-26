@@ -126,6 +126,7 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   assert.equal(await editor.locator('[name=follows]').isVisible(),false)
   await editor.locator('[name=standby]').check()
   await editor.locator('[name=follows]').selectOption({label:'שמירה'})
+  await editor.locator('[name=sleep]').check()
   assert.equal(await editor.locator('[name=durationMode]').isVisible(),false)
   await editor.locator('[name=title]').fill('כוננות ערב')
   await editor.locator('[name=mode]').selectOption('daily')
@@ -137,5 +138,10 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   const standbyTask=owner.locator('.task-card',{hasText:'עוברים אליה ישר מ״שמירה״'})
   await standbyTask.locator('a.btn').click()
   assert.equal(await editor.locator('[name=standby]').isChecked(),true)
+  assert.equal(await editor.locator('[name=sleep]').isChecked(),true)
   assert.equal(await editor.locator('[name=follows] option:checked').innerText(),'שמירה')
+  // The workload counts standby with sleep in the total and shows it in its own color.
+  await owner.goto(origin+'/workload?mode=day&date=2090-04-05')
+  assert.equal(await owner.locator('.workload-legend .sleep').innerText(),'כוננות עם שינה')
+  assert.ok(await owner.locator('.workload-team .wl-person .sleep:not([style="width:0%"])').count()>0)
 })

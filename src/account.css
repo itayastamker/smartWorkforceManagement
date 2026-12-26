@@ -381,7 +381,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .gap-advice ul{display:grid;gap:6px;margin:0;padding-inline-start:20px}
 
 .task-standby{grid-column:1/-1;display:grid;gap:14px}
-.task-standby:not(:has(input[name=standby]:checked)) .task-standby-order,.task-attendance-standard:has(select[name=durationMode]:disabled) .task-duration-choice{display:none}
+.task-standby:not(:has(input[name=standby]:checked)) :is(.task-standby-order,.task-standby-sleep),.task-attendance-standard:has(select[name=durationMode]:disabled) .task-duration-choice{display:none}
 .task-attendance:not(:has(input[name=allPresent]:checked)) .task-attendance-note,.task-attendance:has(input[name=allPresent]:checked) .task-attendance-standard{display:none}
 .task-demand-summary{display:block;padding:13px 16px;border-radius:var(--radius-s);background:var(--accent-soft);color:var(--accent-ink);font-weight:500}
 
@@ -537,6 +537,10 @@ dd{margin:0;overflow-wrap:anywhere}
 .workload-track i{height:100%;background:#2b93a3}
 .workload-track .night{background:#33478c}
 .workload-track .extra{background:#e0a04c}
+.workload-track .sleep,.workload-legend span.sleep::before{background:#93bf74}
+.standby-label{color:var(--muted);font-weight:400}
+.task-standby-sleep{flex-wrap:wrap}
+.task-standby-sleep small{flex-basis:100%}
 .workload-track i[style="width:0%"]{display:none}
 .wl-report details{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
 .workspace-main .wl-disclosure{display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:18px;width:100%;padding:13px 18px;border:0;border-radius:0;text-align:start}

@@ -178,12 +178,13 @@ if(taskForm){
   const headcount=taskForm.elements.namedItem('headcount')
   const standby=taskForm.elements.namedItem('standby')
   const follows=taskForm.elements.namedItem('follows')
+  const sleep=taskForm.elements.namedItem('sleep')
   const team=taskForm.elements.namedItem('team')
   function updateDuration(){
     for(const option of follows.options)option.hidden=option.disabled=Boolean(option.value)&&option.dataset.team!==team.value
     if(follows.selectedOptions[0]?.disabled)follows.value=''
     standby.disabled=allPresent.checked
-    follows.disabled=allPresent.checked||!standby.checked
+    sleep.disabled=follows.disabled=allPresent.checked||!standby.checked
     const joined=!follows.disabled&&Boolean(follows.value)
     durationMode.disabled=allPresent.checked||joined
     headcount.disabled=allPresent.checked

@@ -1,5 +1,5 @@
 import { permissions } from './permissions.mjs'
-import { defaultCeilingMinutes, restRules, rotationLinks } from './workspace-calendar.mjs'
+import { Diary, defaultCeilingMinutes, restRules } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
@@ -312,12 +312,13 @@ export function accountWorkspace(db,clock=Date.now) {
       `).all(end,start,id,context.role,context.team?.team_id??null,context.role)
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
+      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,z.task_id IS NOT NULL AS sleep,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
         LEFT JOIN account_task_intervals i ON i.task_id=q.id
         LEFT JOIN account_task_staffing s ON s.task_id=q.id
         LEFT JOIN account_task_coverage c ON c.task_id=q.id
         LEFT JOIN account_task_ceilings l ON l.task_id=q.id
         LEFT JOIN account_task_standby w ON w.task_id=q.id
+        LEFT JOIN account_task_sleep z ON z.task_id=q.id AND w.task_id IS NOT NULL
         LEFT JOIN account_tasks b ON b.id=w.follows_task_id AND b.cancelled_at IS NULL AND b.team_id=q.team_id
           AND b.id NOT IN (SELECT task_id FROM account_task_full_attendance)
         LEFT JOIN account_task_full_attendance f ON f.task_id=q.id
@@ -347,6 +348,7 @@ export function accountWorkspace(db,clock=Date.now) {
       const headcount=Number(staffing)
       if(!/^\d+$/.test(staffing)||headcount<1||headcount>20)return 'יש לבחור בין 1 ל־20 עובדים למשמרת.'
       const standby=!allPresent&&data.get('standby')==='1'
+      const sleep=standby&&data.get('sleep')==='1'
       const follows=standby&&data.get('follows')?Number(data.get('follows')):null
       // A task that takes over from another one changes shifts together with it, so it has no length of its own.
       const durationMode=follows===null&&data.get('durationMode')||'automatic'
@@ -403,6 +405,8 @@ export function accountWorkspace(db,clock=Date.now) {
         if(standby)db.prepare(`INSERT INTO account_task_standby VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET follows_task_id=excluded.follows_task_id`).run(task.id,follows)
         else if(editId!==null)db.prepare('DELETE FROM account_task_standby WHERE task_id=?').run(task.id)
+        if(sleep)db.prepare('INSERT OR IGNORE INTO account_task_sleep VALUES (?)').run(task.id)
+        else if(editId!==null)db.prepare('DELETE FROM account_task_sleep WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('INSERT OR IGNORE INTO account_task_full_attendance VALUES (?)').run(task.id)
         else if(editId!==null)db.prepare('DELETE FROM account_task_full_attendance WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=?').run(task.id)
@@ -456,11 +460,15 @@ export function accountWorkspace(db,clock=Date.now) {
         const schedule=shifts.plan(clear?others:[...others,proposed],clear?`${taskId}:${starts}:${stops}`:null)
         const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
-        const {clashes}=restRules(rotationLinks(this.tasks({role:'owner'})))
+        const {clashes}=restRules(this.tasks({role:'owner'}))
         // A choice made for hours that no longer exist does not hold anyone.
         const current=new Set(schedule.map(shift=>`${shift.task.id}:${shift.start}:${shift.stop}`))
-        const chosenFor=id=>others.filter(row=>row.people.includes(id)&&current.has(`${row.task_id}:${row.starts}:${row.stops}`))
-          .map(row=>({task:{id:row.task_id},start:row.starts,stop:row.stops}))
+        const chosenFor=id=>{
+          const diary=new Diary()
+          for(const row of others.filter(row=>row.people.includes(id)&&current.has(`${row.task_id}:${row.starts}:${row.stops}`)))
+            diary.add({task:{id:row.task_id},start:row.starts,stop:row.stops})
+          return diary
+        }
         if(!clear&&(planned.pinned.length!==people.length||people.some(id=>clashes(chosenFor(id),{task:{id:taskId},start:starts,stop:stops}))))
           return 'אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.'
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)

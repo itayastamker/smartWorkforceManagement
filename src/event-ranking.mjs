@@ -17,17 +17,18 @@ export function rankStaff(db,workspace,actor,data){
     .map(p=>[p.id,{id:p.id,hours:0,reason:'',fixed:false}]))
   // A shift that has not started can go to someone else. Activities, absences and started shifts cannot.
   const canReplace=context.rights.includes('staff')
-  function record(id,a,b,movable=false){
+  // Standby in which people may sleep counts as rest, so only the same hours are a problem.
+  function record(id,a,b,movable=false,rest=8*hour){
     const p=people.get(id)
     if(!p)return
-    if(!movable&&a<end+8*hour&&b>start-8*hour)p.fixed=true
+    if(!movable&&a<end+rest&&b>start-rest)p.fixed=true
     p.hours+=Math.max(0,Math.min(start,b)-Math.max(since,a))/hour
     if(a<end&&b>start)p.reason='חפיפה עם שיבוץ קיים'
-    else if(!p.reason&&a<end+8*hour&&b>start-8*hour)p.reason='פחות מ־8 שעות מנוחה'
+    else if(!p.reason&&a<end+rest&&b>start-rest)p.reason='פחות מ־8 שעות מנוחה'
   }
   // People may still hold shifts and confirmed activities from a previous team.
   for(const shift of workspace.savedShifts({role:'owner'},{from:dateOf(since-day),end:until}))
-    for(const person of shift.people)record(person.id,shift.start,shift.stop,canReplace&&!shift.locked)
+    for(const person of shift.people)record(person.id,shift.start,shift.stop,canReplace&&!shift.locked,shift.task.sleep?0:8*hour)
   const events=db.prepare(`SELECT e.start_at,e.end_at,p.account_id FROM account_events e
     LEFT JOIN event_participants p ON p.event_id=e.id WHERE (e.team_id=? OR p.account_id IS NOT NULL) AND e.cancelled_at IS NULL
     AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)

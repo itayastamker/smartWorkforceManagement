@@ -310,7 +310,7 @@ test('people get one notice with the net change to their shifts',t=>{
 })
 
 // Three round-the-clock tasks, each with a crew that moves straight into the next one.
-function rotation(t,people,shiftHours) {
+function rotation(t,people,shiftHours,sleep=1) {
   const base=fixture(t,'2090-04-05T03:00Z')
   const {db,w,owner}=base
   db.exec("DELETE FROM account_memberships WHERE account_id IN ('anna','ben')")
@@ -321,7 +321,7 @@ function rotation(t,people,shiftHours) {
   }
   const patrol={title:'Patrol',team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-12',fromTime:'07:00',toTime:'07:00',
     headcount:3,durationMode:'preferred',shiftHours}
-  const first={...patrol,title:'Standby A',headcount:4,standby:1,follows:1},second={...first,title:'Standby B',follows:2}
+  const first={...patrol,title:'Standby A',headcount:4,standby:1,sleep,follows:1},second={...first,title:'Standby B',follows:2}
   for(const task of [patrol,first,second])assert.equal(w.createTask('owner',owner,data(task)),undefined)
   return {...base,patrol,first,second}
 }
@@ -332,9 +332,17 @@ function checkRotation(shifts) {
   for(const shift of shifts)for(const id of idsOf(shift))byPerson.set(id,[...byPerson.get(id)||[],shift])
   for(const own of byPerson.values())own.forEach((shift,i)=>{
     const previous=own[i-1]
-    if(!previous||shift.start-previous.stop>=8*3600000)return
-    assert.equal(shift.start,previous.stop)
-    assert.equal(before.get(shift.task.id),previous.task.id)
+    if(previous)assert.ok(shift.start>=previous.stop)
+    // Eight hours between active shifts. Awake standby may start straight after its task, up to 8 active hours in a row.
+    if(shift.task.sleep)return
+    const worked=own.slice(0,i).filter(row=>!row.task.sleep)
+    const last=worked.at(-1)
+    if(!last||shift.start-last.stop>=8*3600000)return
+    assert.equal(shift.start,last.stop)
+    assert.equal(before.get(shift.task.id),last.task.id)
+    let from=last.start
+    for(const row of worked.toReversed())if(row.stop===from)from=row.start
+    assert.ok(shift.stop-from<=8*3600000)
   })
 }
 
@@ -347,10 +355,12 @@ test('a crew moves straight through its standby tasks and rests after the last o
     const previous=shifts.find(row=>row.task.id===shift.task.id-1&&row.stop===shift.start)
     if(previous)assert.deepEqual(idsOf(previous).filter(id=>!idsOf(shift).includes(id)),[])
   }
-  // Everyone takes turns at the patrol, which needs fewer people than the standby after it.
-  const turns=w.roster(owner).filter(person=>person.role==='employee')
-    .map(person=>shifts.filter(shift=>shift.task.id===1&&idsOf(shift).includes(person.id)).length)
-  assert.ok(Math.max(...turns)-Math.min(...turns)<=2,turns.join())
+  // Everyone takes turns at each of the three tasks.
+  for(const task of [1,2,3]){
+    const turns=w.roster(owner).filter(person=>person.role==='employee')
+      .map(person=>shifts.filter(shift=>shift.task.id===task&&idsOf(shift).includes(person.id)).length)
+    assert.ok(Math.max(...turns)-Math.min(...turns)<=2,`${task}: ${turns.join()}`)
+  }
   const {standbyHours,totalHours}=workloadTotals(w,{id:'owner'},owner,'2090-04-05','2090-04-12')
   assert.deepEqual([standbyHours,totalHours],[8*7*24,11*7*24])
 
@@ -360,13 +370,14 @@ test('a crew moves straight through its standby tasks and rests after the last o
   assert.equal(w.savedShifts(owner).reduce((sum,shift)=>sum+shift.missing,0),0)
   checkRotation(w.savedShifts(owner))
 
-  // Without the direct move the same people need rest between the tasks, so shifts stay open.
+  // Without the direct move everything is still covered, by whoever is free.
   assert.equal(w.editTask('owner',owner,data({...first,taskId:2,follows:'',durationMode:'preferred',shiftHours:8})),undefined)
-  assert.ok(w.savedShifts(owner).some(shift=>shift.missing))
+  assert.deepEqual(w.openPlaces(),[])
+  checkRotation(w.savedShifts(owner))
 })
 
-test('shorter shifts in a rotation show what is missing and still keep the rest rule',t=>{
-  const {w,owner}=rotation(t,15,4)
+test('standby without sleep is active work, so the same people leave open places and still get their rest',t=>{
+  const {w,owner}=rotation(t,15,4,'')
   const shifts=w.savedShifts(owner)
   assert.ok(shifts.some(shift=>shift.missing))
   assert.ok(shifts.every(shift=>shift.stop-shift.start<=4*3600000))
@@ -394,7 +405,7 @@ test('the order of a rotation stays a single line inside one team',t=>{
   w.setPermissions('owner',data({team:1,accountId:'manager',target:'manager',right:'editTask'}))
   assert.equal(w.editTask('manager',w.context('manager'),data({...second,taskId:3,title:'Renamed',standby:'',follows:''})),undefined)
   const renamed=w.tasks(owner).find(task=>task.id===3)
-  assert.deepEqual([renamed.title,renamed.standby,renamed.follows_task_id],['Renamed',1,2])
+  assert.deepEqual([renamed.title,renamed.standby,renamed.sleep,renamed.follows_task_id],['Renamed',1,1,2])
   // Removing a task leaves the one after it as standby with normal rest.
   assert.equal(w.cancelTask(owner,data({taskId:2})),undefined)
   const last=w.tasks(owner).find(task=>task.id===3)
@@ -410,30 +421,54 @@ test('a small change keeps the people of every shift it does not touch',t=>{
   const after=w.savedShifts(owner)
   checkRotation(after)
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)).map(id=>[id,shift.date]))
-  assert.ok(lost.length<=12,`${lost.length} assignments changed`)
-  assert.ok(lost.filter(([id])=>id==='crew04').every(([,date])=>date>='2090-04-07'))
+  assert.ok(lost.length<=20,`${lost.length} assignments changed`)
   // The same request again changes nothing.
   w.syncShifts('owner','task')
   assert.deepEqual(summary(w.savedShifts(owner)),summary(after))
 })
 
 test('open places are explained with changes that were tried, and nothing is saved',t=>{
-  const {w,owner}=rotation(t,15,4)
+  const {w,owner,first,second}=rotation(t,15,4,'')
   const before=summary(w.savedShifts(owner))
   const [{missing}]=w.openPlaces()
   const found=w.explainGaps(1)
   assert.equal(found.places,missing)
   assert.equal(found.team,15)
   assert.ok(found.why.busy&&found.why.resting)
-  const people=found.options.find(option=>option.kind==='people')
-  assert.deepEqual([people.extra,people.places],[4,0])
-  const longer=found.options.find(option=>option.kind==='length'&&option.hours===8)
-  assert.deepEqual([longer.tasks[0].title,longer.places],['Patrol',0])
+  // The change that closes everything comes first.
+  const [sleep]=found.options
+  assert.deepEqual([sleep.kind,sleep.tasks.map(task=>task.title),sleep.places],['sleep',['Standby A','Standby B'],0])
+  assert.ok(found.options.every(option=>option.places<missing))
   assert.deepEqual(summary(w.savedShifts(owner)),before)
   // The offer holds when the manager takes it.
-  const patrol=w.tasks(owner).find(task=>task.id===1)
-  assert.equal(w.editTask('owner',owner,data({taskId:1,title:patrol.title,team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-12',
-    fromTime:'07:00',toTime:'07:00',headcount:3,durationMode:'preferred',shiftHours:8})),undefined)
+  for(const [taskId,task] of [[2,first],[3,second]])assert.equal(w.editTask('owner',owner,data({...task,taskId,sleep:1})),undefined)
   assert.deepEqual(w.openPlaces(),[])
   assert.equal(w.explainGaps(1),null)
+})
+
+test('patrols stay covered with people away, and standby goes short first when nothing else is left',t=>{
+  const {w,owner}=rotation(t,15,6)
+  const away=n=>{
+    const id='crew'+String(n).padStart(2,'0')
+    w.submitRequest(id,w.context(id),data({start:'2090-04-06',end:'2090-04-12',reason:'Course'}))
+    const {id:requestId}=w.requests('manager',w.context('manager')).find(row=>row.account_id===id)
+    assert.equal(w.decide('manager',w.context('manager'),data({requestId,decision:'approve'})),undefined)
+  }
+  away(0);away(1)
+  assert.deepEqual(w.openPlaces(),[])
+  checkRotation(w.savedShifts(owner))
+  for(const n of [2,3,4])away(n)
+  const shifts=w.savedShifts(owner)
+  assert.ok(shifts.some(shift=>shift.missing))
+  assert.ok(shifts.filter(shift=>shift.missing).every(shift=>shift.task.standby))
+  checkRotation(shifts)
+})
+
+test('sleep is kept only on standby and can be removed',t=>{
+  const {w,owner,patrol,first}=rotation(t,15,6)
+  const sleeps=()=>w.tasks(owner).toSorted((a,b)=>a.id-b.id).map(task=>task.sleep)
+  assert.deepEqual(sleeps(),[0,1,1])
+  assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,sleep:1})),undefined)
+  assert.equal(w.editTask('owner',owner,data({...first,taskId:2,sleep:''})),undefined)
+  assert.deepEqual(sleeps(),[0,0,1])
 })

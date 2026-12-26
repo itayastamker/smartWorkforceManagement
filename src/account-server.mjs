@@ -98,7 +98,7 @@ function renderTaskRows(tasks,rights,confirmId) {
       <form method="post" action="/tasks/staffing"><input type="hidden" name="taskId" value="${task.id}"><label>עובדים נדרשים למשמרת
       <input name="headcount" type="number" min="1" max="20" value="${task.headcount||1}" required></label><button>שמירת שיבוץ</button></form></details>`:''
     return `<article id="task-${task.id}" class="panel task-card task-record"><div class="record-main"><h2>${esc(task.title)}</h2><p><span class="team-chip ${teamTone(task.team_id)}">${esc(task.team_name)}</span> ${timing}</p>
-      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית${task.standby?' · כוננות':''} · ${task.follows_task_id?`עוברים אליה ישר מ״${esc(task.follows_title)}״`:task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:`משך משמרת אוטומטי, עד ${(task.ceiling_minutes||defaultCeilingMinutes)/60} שעות לאדם`}`:'שיבוץ טרם הופעל'}</p></div>
+      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית${task.sleep?' · כוננות עם שינה':task.standby?' · כוננות':''} · ${task.follows_task_id?`עוברים אליה ישר מ״${esc(task.follows_title)}״`:task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:`משך משמרת אוטומטי, עד ${(task.ceiling_minutes||defaultCeilingMinutes)/60} שעות לאדם`}`:'שיבוץ טרם הופעל'}</p></div>
       <div class="record-actions">${rights.includes('editTask')&&!confirmation?`<a class="btn" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}</div>${confirmation}</article>`
   }).join('')||'<p class="panel empty">אין משימות בתצוגה.</p>'
 }
@@ -351,41 +351,42 @@ function renderWorkload(account,context,params){
   const controls=workloadControls(params,period,teams,scope,first,last,invalid)
   if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
   const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed}=workloadTotals(workspace,account,context,first,last,team)
-  const track=(day,night,extra,max)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i></span>`
+  const track=(day,night,extra,max,sleep=0)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i><i class="sleep" style="width:${sleep/max*100}%"></i></span>`
   const byTeam=new Map()
   for(const total of entries){
     const id=total.person.team_id
-    if(!byTeam.has(id))byTeam.set(id,{name:total.person.team_name,members:[],hours:0,night:0,extra:0})
+    if(!byTeam.has(id))byTeam.set(id,{name:total.person.team_name,members:[],hours:0,night:0,extra:0,sleep:0})
     const group=byTeam.get(id)
     group.members.push(total)
     group.hours+=total.hours
     group.night+=total.night-total.eventNight
     group.extra+=total.eventHours
+    group.sleep+=total.standby
   }
   const groups=[...byTeam.values()]
   const largest=groups.reduce((max,group)=>Math.max(max,group.hours),1)
   const hasEvents=groups.some(group=>group.extra>0)
-  const split=(total,night,extra,max)=>track(Math.max(0,total-night-extra),night,extra,max)
+  const split=(total,night,extra,max,sleep)=>track(Math.max(0,total-night-extra-sleep),night,extra,max,sleep)
   const teamIcon=`<svg class="wl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 15q3.5 1 3.5 5"/></svg>`
   const detailId=total=>`load-${total.person.team_id}-${esc(total.person.id)}`
-  const breakdown=(total,extra)=>total.items.size?`<tbody class="wl-breakdown" id="${detailId(total)}" hidden>${[...total.items.values()].sort((a,b)=>b.hours-a.hours).map(item=>
+  const breakdown=(total,extra,sleep)=>total.items.size?`<tbody class="wl-breakdown" id="${detailId(total)}" hidden>${[...total.items.values()].sort((a,b)=>b.hours-a.hours).map(item=>
     `<tr><th scope="row">${esc(item.title)}${item.event?' <small>פעילות חד־פעמית</small>':''}</th>
-      <td class="wl-bars">${item.event?track(0,0,item.hours,maximum):track(item.hours-item.night,item.night,0,maximum)}</td>
-      <td>${hours.format(item.hours)}</td><td>${hours.format(item.night)}</td>${extra?`<td>${hours.format(item.event?item.hours:0)}</td>`:''}</tr>`).join('')}</tbody>`:''
+      <td class="wl-bars">${item.event?track(0,0,item.hours,maximum):item.standby?track(0,0,0,maximum,item.standby):track(item.hours-item.night,item.night,0,maximum)}</td>
+      <td>${hours.format(item.hours)}</td><td>${hours.format(item.night)}</td>${extra?`<td>${hours.format(item.event?item.hours:0)}</td>`:''}${sleep?`<td>${hours.format(item.standby)}</td>`:''}</tr>`).join('')}</tbody>`:''
   const assigned=groups.map(group=>{
-    const {name,members,hours:sum,night,extra}=group
+    const {name,members,hours:sum,night,extra,sleep}=group
     const count=members.length===1?'אדם אחד':members.length+' אנשים'
     return `<details class="workload-team ${teamTone(members[0].person.team_id)}"${team||personal?' open':''}>
       <summary class="wl-disclosure">
         <span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
-        ${totalHours?`${split(sum,night,extra,largest)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:''}
+        ${totalHours?`${split(sum,night,extra,largest,sleep)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:''}
         <span class="wl-toggle" aria-hidden="true"></span>
       </summary>
       <div class="wl-table"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
-        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה <small>(<bdi dir="ltr">${nightHours}</bdi>)</small></th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}</tr></thead>
+        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה <small>(<bdi dir="ltr">${nightHours}</bdi>)</small></th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}${sleep?'<th scope="col">מתוכן כוננות עם שינה</th>':''}</tr></thead>
         ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}</th>
-          <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum)}</td>
-          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}</tr></tbody>${breakdown(total,extra)}`).join('')}
+          <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum,total.standby)}</td>
+          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}${sleep?`<td>${hours.format(total.standby)}</td>`:''}</tr></tbody>${breakdown(total,extra,sleep)}`).join('')}
       </table></div>
     </details>`
   }).join('')
@@ -396,7 +397,7 @@ function renderWorkload(account,context,params){
     `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="wl-bars">${track(duration,0,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`).join('')
   const assignedCount=new Set(entries.filter(total=>total.hours>0).map(total=>total.person.id)).size
   const summary=personal||!totalHours&&!needed?[]:[
-    ['שעות משובצות'+(standbyHours?` · מתוכן ${hours.format(standbyHours)} כוננות`:''),hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
+    ['שעות משובצות'+(standbyHours?` · מתוכן ${hours.format(standbyHours)} כוננות עם שינה`:''),hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
     needed?['איוש משמרות',`${covered} / ${needed}`]:['משתתפים',assignedCount]]
   return `<div class="wl-report">
     ${controls}
@@ -404,7 +405,7 @@ function renderWorkload(account,context,params){
       `<div><dt>${label}</dt><dd><bdi dir="ltr">${value}</bdi></dd></div>`).join('')}</dl>`:''}
     <section class="wl-results">
       <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>
-        ${totalHours&&!personal?'<p class="wl-hint">לחיצה על שם מציגה את השעות בכל משימה.</p>':''}${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}</div>`:
+        ${totalHours&&!personal?'<p class="wl-hint">לחיצה על שם מציגה את השעות בכל משימה.</p>':''}${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}${standbyHours?'<span class="sleep">כוננות עם שינה</span>':''}</div>`:
           '<p class="wl-empty">אין שיבוצים בתקופה שנבחרה</p>'}
       </div>
       ${!personal&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}
@@ -499,11 +500,11 @@ function renderGaps(context,params) {
       return `<section class="panel gap-advice"><p>${heading}</p><a class="btn" href="/calendar?${esc(String(link))}">למה, ומה יסגור את זה?</a></section>`
     }
     const {gap,team,why,options}=found
-    const doing=[[why.busy,'במשמרת אחרת באותו זמן'],[why.resting,'במנוחה של 8 שעות לפני משמרת או אחריה'],[why.absent,'בהיעדרות מאושרת'],[why.activity,'בפעילות']]
+    const doing=[[why.busy,'במשמרת אחרת באותו זמן'],[why.resting,'פחות מ־8 שעות לפני משמרת פעילה או אחריה'],[why.absent,'בהיעדרות מאושרת'],[why.activity,'בפעילות']]
       .filter(([n])=>n).map(([n,text])=>`<li>${n===1?'אחד':n} ${text}</li>`).join('')
     const result=option=>option.places?`יישארו ${option.places} מתוך ${found.places}`:'סוגר את כל החוסרים'
     const names=list=>list.map(task=>`<a href="/tasks?edit=${task.id}#task-editor">${esc(task.title)}</a>`).join(', ')
-    const offers=options.map(option=>`<li>${option.kind==='people'?`<a href="/people">${option.extra===1?'עובד אחד נוסף':option.extra+' עובדים נוספים'}</a> בצוות`:
+    const offers=options.map(option=>`<li>${option.kind==='people'?`<a href="/people">${option.extra===1?'עובד אחד נוסף':option.extra+' עובדים נוספים'}</a> בצוות`:option.kind==='sleep'?`אם אפשר לישון ב: ${names(option.tasks)}, מסמנים זאת במשימה`:
       `משמרות של עד ${option.hours} שעות ב: ${names(option.tasks)}`} · <strong>${result(option)}</strong></li>`).join('')
     return `<section class="panel gap-advice" id="gaps"><p>${heading}</p>
       <h2>למה חסר</h2><p>המקום הפנוי הראשון הוא ב״${esc(gap.title)}״, ${dateSpan(gap.date)}, <bdi dir="ltr">${shiftClock(gap.starts,gap.date)}–${shiftClock(gap.stops,gap.date)}</bdi>. מתוך ${team} אנשים בצוות:</p><ul>${doing}</ul>
@@ -531,7 +532,7 @@ function renderWorkspace(view,account,context,params) {
       start:task.start_date,end:task.end_date,fromTime:task.start_at?.slice(11)||task.start_time,toTime:task.end_at?.slice(11)||task.end_time,
       headcount:task.headcount||1,allPresent:task.all_present?'1':'',durationMode:task.max_shift_minutes?'preferred':'automatic',shiftHours:task.max_shift_minutes?task.max_shift_minutes/60:'',
       ceilingHours:(task.ceiling_minutes||defaultCeilingMinutes)/60,
-      standby:task.standby?'1':'',follows:task.follows_task_id||''}):params
+      standby:task.standby?'1':'',sleep:task.sleep?'1':'',follows:task.follows_task_id||''}):params
     const field=name=>esc(fields?.get(name)||'')
     const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===fields?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
     // Each task has one task after it, so a task that already has one is not offered.
@@ -561,9 +562,10 @@ function renderWorkspace(view,account,context,params) {
         <label class="task-duration-hours">שעות למשמרת<input name="shiftHours" type="number" min="1" max="8" step="0.5" value="${field('shiftHours')}" placeholder="למשל 4"><small>המקטע האחרון עשוי להיות קצר יותר כדי להסתיים בזמן.</small></label>
         <label class="task-duration-ceiling">תקרת שעות לאדם במשמרת<input name="ceilingHours" type="number" min="1" max="8" step="0.5" value="${fields?.has('ceilingHours')?field('ceilingHours'):defaultCeilingMinutes/60}" required><small>השיבוץ האוטומטי לא ייתן לאדם משמרת ארוכה יותר, ובין משמרות יש לפחות 8 שעות מנוחה.</small></label></div>
         <div class="task-standby"><label class="task-attendance-option"><input type="checkbox" name="standby" value="1"${fields?.get('standby')==='1'?' checked':''}> משימת כוננות</label>
+        <label class="task-attendance-option task-standby-sleep"><input type="checkbox" name="sleep" value="1"${fields?.get('sleep')==='1'?' checked':''}> אפשר לישון במשימה<small>השעות נספרות בעומסים בצבע נפרד. הן לא שעות פעילות: הן לא נכנסות לגג של 8 שעות פעילות ברצף, והן נחשבות להפרדה בין שתי משמרות פעילות.</small></label>
         <label class="task-standby-order">עוברים אליה ישר מהמשימה<select name="follows"><option value="">בלי מעבר ישיר</option>${previousTasks.map(item=>
           `<option value="${item.id}" data-team="${item.team_id}"${String(item.id)===fields?.get('follows')?' selected':''}>${esc(item.title)}${teams.length>1?' · '+esc(item.team_name):''}</option>`).join('')}</select>
-        <small>מי שמסיים משמרת במשימה שנבחרה ממשיך לכאן בלי מנוחה ביניהן. אם נדרשים כאן יותר אנשים, מצטרפים עובדים שנחו. שעות ההחלפה נקבעות לפי המשימה הראשונה בסבב, ואחרי המשימה האחרונה יש לפחות 8 שעות מנוחה.</small></label></div>
+        <small>מי שמסיים משמרת במשימה שנבחרה ממשיך ישר לכאן. אם נדרשים כאן יותר אנשים, מצטרפים עובדים פנויים. שעות ההחלפה נקבעות לפי המשימה הראשונה בסבב. בין שתי משמרות פעילות יש לפחות 8 שעות.</small></label></div>
       </div></fieldset>
       <output class="task-demand-summary" aria-live="polite">הזינו תאריכים ושעות כדי לראות את משך הכיסוי ואת סך שעות העבודה הנדרשות.</output>
       <div class="dialog-actions"><button class="primary">${task?'שמירת שינויים':'יצירה ושיבוץ אוטומטי'}</button><a class="btn" href="${closeUrl}">ביטול</a></div></form></dialog>`:''

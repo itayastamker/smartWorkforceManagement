@@ -88,6 +88,10 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       follows_task_id INTEGER REFERENCES account_tasks(id) ON DELETE SET NULL CHECK(follows_task_id<>task_id)
     );
+    -- Standby in which people may sleep. Its hours are assigned hours, but not active duty.
+    CREATE TABLE IF NOT EXISTS account_task_sleep (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
     );
