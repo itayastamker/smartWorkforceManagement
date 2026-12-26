@@ -91,7 +91,7 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal(leavePreview.status,303)
   assert.match(leavePreview.headers.get('set-cookie'),/Max-Age=0/)
   const task=await request('/tasks',ownerCookie,{title:'Synthetic office coverage',team:'2',mode:'daily',
-    start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:'2'})
+    start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:'2',durationMode:'preferred',shiftHours:'8'})
   assert.equal(task.status,303)
   const calendar='/calendar?mode=day&date=2090-04-05'
   assert.equal(task.headers.get('location'),calendar+'&scope=team-2')

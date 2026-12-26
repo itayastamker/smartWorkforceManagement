@@ -100,7 +100,7 @@ test('automatic duration uses available staff while a preferred duration is save
   const automatic={...task,max_shift_minutes:null}
   assert.deepEqual(hours(plan(automatic)),[4,4])
   assert.deepEqual(plan(automatic).map(shift=>shift.people[0].id),['employee','second'])
-  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[8])
+  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[4,4])
 })
 
 test('an automatic schedule never exceeds the ceiling set for one person',t=>{
@@ -111,8 +111,10 @@ test('an automatic schedule never exceeds the ceiling set for one person',t=>{
   const guard={title:'Guard',team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-08',fromTime:'00:00',toTime:'00:00',headcount:1,durationMode:'automatic'}
   const longest=()=>Math.max(...w.savedShifts(owner).map(shift=>(shift.stop-shift.start)/3600000))
   assert.equal(w.createTask('owner',owner,data(guard)),undefined)
-  assert.equal(longest(),8)
-  for(const ceilingHours of ['0.5','8.5','3.2','x'])assert.match(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours})),/תקרה/)
+  // Without an answer the ceiling is four hours. It cannot be removed.
+  assert.equal(longest(),4)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,240)
+  for(const ceilingHours of ['','0.5','8.5','3.2','x'])assert.match(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours})),/תקרה/)
   const capped=data({...guard,taskId:1,ceilingHours:5})
   assert.equal(w.editTask('owner',owner,capped),undefined)
   // Five shifts of 4.8 hours a day fit three people with 8 hours of rest.
@@ -145,7 +147,7 @@ test('two continuous civilian services and office coverage respect capacity acro
   const tasks=[{...continuous,id:1},{...continuous,id:2},
     {...common,id:3,end_date:'2090-04-14',start_time:'08:00',end_time:'22:00'}]
   const shifts=planCivilianShifts(tasks,people,[],'2090-04-15')
-  assert.equal(shifts.length,56)
+  assert.equal(shifts.length,112)
   assert.ok(shifts.every(shift=>shift.missing===0))
   const night=new Map()
   const lastEnd=new Map()
@@ -161,7 +163,7 @@ test('two continuous civilian services and office coverage respect capacity acro
 test('civilian staffing respects overlapping demand, rest, approved leave and personal scope',t=>{
   const {workspace:w}=fixture(t)
   const owner=w.context('owner')
-  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1}
+  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1,durationMode:'preferred',shiftHours:8}
   for(const title of ['Office coverage','Parallel support']){
     assert.equal(w.createTask('owner',owner,data({...fields,title})),undefined)
   }

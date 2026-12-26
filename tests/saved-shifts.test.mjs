@@ -139,6 +139,30 @@ test('an existing database stores its first plan once',t=>{
   assert.deepEqual(summary(w.savedShifts(owner)),first)
 })
 
+test('automatic tasks from before the ceiling was required get four hours for shifts that have not started',t=>{
+  const {db,w,owner,clock,desk}=fixture(t)
+  w.createTask('owner',owner,data(desk))
+  // The task as an earlier version stored it: automatic, no ceiling, eight-hour shifts, one of them set by hand.
+  db.exec('DELETE FROM account_task_coverage')
+  const [,,,later]=w.savedShifts(owner)
+  db.prepare('INSERT INTO account_shift_overrides VALUES (1,?,?,?)').run(later.start,later.stop,JSON.stringify(['anna']))
+  for(const id of ['anna','ben'])w.readNotifications(id)
+  const hours=()=>w.savedShifts(owner).map(shift=>(shift.stop-shift.start)/3600000)
+  assert.deepEqual(hours(),[8,8,8,8,8])
+  w.importShifts()
+  assert.deepEqual(hours(),[8,8,8,4,4,4,4])
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,240)
+  assert.ok(w.unread('anna')&&w.unread('ben'))
+  assert.equal(w.shiftChanges({...later}).at(0).action,'ceiling')
+  // The old choice for the eight-hour shift does not block a new one inside the same hours.
+  const half=w.savedShifts(owner).find(shift=>shift.start===later.start+4*3600000)
+  assert.equal(w.setShiftStaffing('owner',owner,data({staff:1,starts:half.start,stops:half.stop,shiftDate:half.date,person:'anna'})),undefined)
+  const before=summary(w.savedShifts(owner))
+  clock.now+=60000
+  w.importShifts()
+  assert.deepEqual(summary(w.savedShifts(owner)),before)
+})
+
 test('people keep their own shifts, activities and notices after a promotion or a transfer',t=>{
   const {w,owner,desk,move}=fixture(t)
   w.createTask('owner',owner,data({...desk,end:'2090-04-07'}))
@@ -323,6 +347,10 @@ test('a crew moves straight through its standby tasks and rests after the last o
     const previous=shifts.find(row=>row.task.id===shift.task.id-1&&row.stop===shift.start)
     if(previous)assert.deepEqual(idsOf(previous).filter(id=>!idsOf(shift).includes(id)),[])
   }
+  // Everyone takes turns at the patrol, which needs fewer people than the standby after it.
+  const turns=w.roster(owner).filter(person=>person.role==='employee')
+    .map(person=>shifts.filter(shift=>shift.task.id===1&&idsOf(shift).includes(person.id)).length)
+  assert.ok(Math.max(...turns)-Math.min(...turns)<=1,turns.join())
   const {standbyHours,totalHours}=workloadTotals(w,{id:'owner'},owner,'2090-04-05','2090-04-12')
   assert.deepEqual([standbyHours,totalHours],[8*7*24,11*7*24])
 

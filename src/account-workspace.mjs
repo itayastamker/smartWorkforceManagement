@@ -1,5 +1,5 @@
 import { permissions } from './permissions.mjs'
-import { movesStraight, rotationLinks } from './workspace-calendar.mjs'
+import { defaultCeilingMinutes, movesStraight, rotationLinks } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
@@ -76,11 +76,21 @@ export function accountWorkspace(db,clock=Date.now) {
       return error
     })
   }
+  const addCeilings=()=>db.prepare(`INSERT INTO account_task_ceilings SELECT s.task_id,? FROM account_task_staffing s
+    WHERE s.task_id NOT IN (SELECT task_id FROM account_task_ceilings) AND s.task_id NOT IN (SELECT task_id FROM account_task_coverage)
+      AND s.task_id NOT IN (SELECT task_id FROM account_task_full_attendance)`).run(defaultCeilingMinutes).changes
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
     syncShifts:(actor,action)=>shifts.sync(actor,action),
-    importShifts(){atomic(()=>{if(shifts.needsImport())shifts.sync(null,'import')})},
+    // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
+    importShifts(){
+      atomic(()=>{
+        const capped=addCeilings()
+        if(shifts.needsImport())shifts.sync(null,'import')
+        else if(capped)shifts.sync(null,'ceiling',undefined,true)
+      })
+    },
     appointManager(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
       return reschedule(actor,'roster',()=>{
@@ -327,7 +337,7 @@ export function accountWorkspace(db,clock=Date.now) {
         data.set('headcount',existing.headcount||1)
         data.set('durationMode',existing.max_shift_minutes?'preferred':'automatic')
         data.set('shiftHours',(existing.max_shift_minutes||0)/60)
-        data.set('ceilingHours',existing.ceiling_minutes?existing.ceiling_minutes/60:'')
+        data.set('ceilingHours',(existing.ceiling_minutes||defaultCeilingMinutes)/60)
         data.delete('standby')
       }
       const allPresent=data.get('allPresent')==='1'
@@ -342,10 +352,10 @@ export function accountWorkspace(db,clock=Date.now) {
       if(!['automatic','preferred'].includes(durationMode))return 'יש לבחור איך לקבוע את משך השיבוץ.'
       if(durationMode==='preferred'&&(!Number.isInteger(shiftHours*2)||shiftHours<1||shiftHours>8))
         return 'יש להזין משך מועדף בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
-      const ceiling=durationMode==='automatic'&&!allPresent&&follows===null?data.get('ceilingHours')?.trim()||'':''
-      const ceilingHours=Number(ceiling)
-      if(ceiling&&(!Number.isInteger(ceilingHours*2)||ceilingHours<1||ceilingHours>8))
-        return 'יש להזין תקרה בין שעה ל־8 שעות, בקפיצות של חצי שעה, או להשאיר ריק.'
+      const capped=durationMode==='automatic'&&!allPresent
+      const ceilingHours=Number(follows===null?data.get('ceilingHours')??defaultCeilingMinutes/60:defaultCeilingMinutes/60)
+      if(capped&&(!Number.isInteger(ceilingHours*2)||ceilingHours<1||ceilingHours>8))
+        return 'בשיבוץ אוטומטי חובה להזין תקרה בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
       if(!title||title.length>100||!start||!end||start>end||!fromTime||!toTime||!['daily','continuous'].includes(mode)||!Number.isSafeInteger(team))
         return 'יש להזין שם, צוות וטווח תאריכים ושעות תקין.'
       if(context.role!=='owner'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
@@ -385,7 +395,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(durationMode==='preferred')db.prepare(`INSERT INTO account_task_coverage(task_id,max_shift_minutes) VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET max_shift_minutes=excluded.max_shift_minutes`).run(task.id,shiftHours*60)
         else if(editId!==null)db.prepare('DELETE FROM account_task_coverage WHERE task_id=?').run(task.id)
-        if(ceiling)db.prepare(`INSERT INTO account_task_ceilings VALUES (?,?)
+        if(capped)db.prepare(`INSERT INTO account_task_ceilings VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET minutes=excluded.minutes`).run(task.id,ceilingHours*60)
         else if(editId!==null)db.prepare('DELETE FROM account_task_ceilings WHERE task_id=?').run(task.id)
         if(standby)db.prepare(`INSERT INTO account_task_standby VALUES (?,?)
@@ -417,6 +427,7 @@ export function accountWorkspace(db,clock=Date.now) {
             AND julianday(end_date)-julianday(start_date)<=365
           ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(headcount,id,context.role,context.team?.team_id??null)
         if(!result.changes)return 'יש לבחור משימה פעילה של הצוות שלך, בטווח של עד 366 ימים.'
+        addCeilings()
       })
     },
     shiftOverrides(context) {
@@ -444,8 +455,10 @@ export function accountWorkspace(db,clock=Date.now) {
         const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
         const rest=8*3600000,links=rotationLinks(this.tasks({role:'owner'}))
+        // A choice made for hours that no longer exist does not hold anyone.
+        const current=new Set(schedule.map(shift=>`${shift.task.id}:${shift.start}:${shift.stop}`))
         const straight=row=>movesStraight(links,{task:taskId,start:starts,stop:stops},{task:row.task_id,start:row.starts,stop:row.stops})
-        if(!clear&&(planned.pinned.length!==people.length||others.some(row=>
+        if(!clear&&(planned.pinned.length!==people.length||others.some(row=>current.has(`${row.task_id}:${row.starts}:${row.stops}`)&&
           starts<row.stops+rest&&row.starts<stops+rest&&!straight(row)&&row.people.some(person=>people.includes(person)))))
           return 'אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.'
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)

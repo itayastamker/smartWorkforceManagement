@@ -72,7 +72,7 @@ export function savedShifts(db,workspace,clock) {
   }
 
   // Call inside the transaction that changed the schedule.
-  function sync(actor,action,planned=plan()) {
+  function sync(actor,action,planned=plan(),notify=Boolean(actor)) {
     const moment=now()
     const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
     db.prepare('DELETE FROM saved_shifts WHERE starts>?').run(moment)
@@ -90,7 +90,7 @@ export function savedShifts(db,workspace,clock) {
       if(!after||!sameList(row.people,after))log(actor,action,row,after)
     }
     // The first stored plan of an existing database is not a change anyone made.
-    if(actor)announce(changesByPerson(previous,planned.map(shift=>({task_id:shift.task.id,title:shift.task.title,
+    if(notify)announce(changesByPerson(previous,planned.map(shift=>({task_id:shift.task.id,title:shift.task.title,
       starts:shift.start,stops:shift.stop,people:shift.people.map(person=>person.id)}))))
   }
 
