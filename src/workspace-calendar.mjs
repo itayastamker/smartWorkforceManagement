@@ -542,7 +542,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const days=[],strip=[]
   for(let day=start;day<=end;day=plus(day,1)){
     const date=dateKey(day),after=dateKey(plus(day,1))+'T00:00'
-    const items=itemsFor(date).map(({task,window,shift})=>{
+    const away=absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small>${absenceHours(r,date)?`<span class="event-when">${absenceHours(r,date)}</span>`:''}<strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`)
+    const planned=itemsFor(date).map(({task,window,shift})=>{
       const names=shift&&!personal&&shift.people.length?`<small class="event-people">${shift.people.map(p=>escape(p.first_name)+' '+escape(p.last_name)).join(', ')}</small>`:''
       const gap=shift&&!personal&&shift.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${shift.missing}</strong>`:
         !shift?'<small>שיבוץ טרם הופעל</small>':''
@@ -550,8 +551,9 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
       const link=shift?`${calendarLink}&amp;staff=${task.id}&amp;starts=${shift.start}&amp;stops=${shift.stop}#shift-editor`:''
       return `<li class="workspace-event ${teamTone(task.team_id)}${link?' workspace-shift-card':''}">${link?`<a class="workspace-shift-link" href="${link}">${content}</a>`:content}</li>`
     }).concat(
-      events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off ${teamTone(event.team_id)}"><small>${event.my_reply==='pending'?'זימון · ממתין לתשובתך':event.my_reply==='accepted'?'השתתפות אושרה':context.role==='employee'?'זימון':'פעילות חד־פעמית'}</small><span class="event-when">${event.start_at.slice(0,10)===event.end_at.slice(0,10)?`<bdi dir="ltr">${escape(event.start_at.slice(11))}–${escape(event.end_at.slice(11))}</bdi>`:timeSpan(event.start_at,event.end_at)}</span><strong>${escape(event.title)}</strong>${teamLabel(event)}${event.my_reply==='pending'?'<a href="/notifications">מענה לזימון</a>':''}</li>`),
-      absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small>${absenceHours(r,date)?`<span class="event-when">${absenceHours(r,date)}</span>`:''}<strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`))
+      events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off ${teamTone(event.team_id)}"><small>${event.my_reply==='pending'?'זימון · ממתין לתשובתך':event.my_reply==='accepted'?'השתתפות אושרה':context.role==='employee'?'זימון':'פעילות חד־פעמית'}</small><span class="event-when">${event.start_at.slice(0,10)===event.end_at.slice(0,10)?`<bdi dir="ltr">${escape(event.start_at.slice(11))}–${escape(event.end_at.slice(11))}</bdi>`:timeSpan(event.start_at,event.end_at)}</span><strong>${escape(event.title)}</strong>${teamLabel(event)}${event.my_reply==='pending'?'<a href="/notifications">מענה לזימון</a>':''}</li>`))
+    // A month cell shows only its first items, and who is away must not be among the hidden ones.
+    const items=mode==='month'?[...away,...planned]:[...planned,...away]
     const hidden=mode==='month'?items.splice(monthCellLimit):[]
     const hiddenGaps=hidden.filter(item=>item.includes('workspace-staffing-gap')).length
     const dayUrl=`/calendar?mode=day&amp;scope=${scope}&amp;date=${date}`

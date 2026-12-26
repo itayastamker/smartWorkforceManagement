@@ -173,25 +173,26 @@ test('the main manager applies the same rules in a team they manage directly',t=
   assert.equal(db.prepare('SELECT start_date FROM account_requests WHERE id=?').get(last()).start_date,'2090-04-12')
 })
 
-test('the main manager follows every request but decides only after the team manager',t=>{
+test('the main manager sees only what a team manager passed on',t=>{
   const {w,owner,ask,last,decide,messages}=fixture(t)
-  const seen=()=>w.requests('owner',owner)[0].status
+  const seen=()=>w.requests('owner',owner).map(r=>r.status)
   const decideAsOwner=decision=>w.decide('owner',owner,data({requestId:last(),decision}))
   assert.equal(ask('anna','2090-04-13'),undefined)
-  assert.equal(seen(),'review')
+  assert.deepEqual(seen(),[])
   assert.equal(w.unreadRequests('owner',owner),0)
   assert.equal(w.unread('owner'),0)
   for(const decision of ['approve','reject'])assert.ok(decideAsOwner(decision))
   assert.match(messages('manager'),/anna Sample \(13\/04\/2090\)/)
   assert.equal(decide('reject'),undefined)
-  assert.equal(seen(),'rejected_initial')
+  assert.deepEqual(seen(),[])
+  assert.equal(w.unread('owner'),0)
   assert.match(messages('anna'),/נדחתה על ידי manager Sample/)
   assert.ok(decideAsOwner('approve'))
   // After a rejection the same dates can be requested again.
   assert.equal(ask('anna','2090-04-13'),undefined)
   assert.equal(decide('forward'),undefined)
   assert.equal(w.unreadRequests('owner',owner),1)
-  assert.match(messages('owner'),/anna Sample .*אושרה על ידי manager Sample וממתינה לאישור הסופי שלך/)
+  assert.match(messages('owner'),/anna Sample .*הומלצה לאישור על ידי manager Sample וממתינה לאישור הסופי שלך/)
   assert.equal(decideAsOwner('reject'),undefined)
   assert.match(messages('manager'),/anna Sample .*בשלב האישור הסופי/)
   // Only the person who asked can cancel, and the managers who handled the request hear about it.
@@ -246,7 +247,8 @@ test('final approval can be delegated to a team manager and taken back, and a re
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:last(),decision:'reject',rejection:'Too few people'})),undefined)
   assert.equal(w.requests('ben',w.context('ben'))[0].rejection,'Too few people')
   assert.match(messages('ben'),/סיבה: Too few people/)
-  assert.equal(w.requests('owner',owner).length,2)
+  assert.deepEqual(w.requests('owner',owner),[])
+  assert.equal(w.approvedAbsences('owner',owner,'2090-04-13','2090-04-13').length,1)
 })
 
 test('a request keeps its exact hours, and only those hours are off limits',t=>{
@@ -294,10 +296,21 @@ test('the main manager is told who approved, for whom and when, both for a final
   assert.equal(latest().length,0)
   assert.equal(decide('approve'),undefined)
   assert.equal(latest().length,1)
-  assert.match(latest()[0].message,/anna Sample \(13\/04\/2090 14:00 עד 14\/04\/2090 09:30\) אושרה סופית על ידי manager Sample/)
+  assert.match(latest()[0].message,/anna Sample \(Workshops, 13\/04\/2090 14:00 עד 14\/04\/2090 09:30\) אושרה סופית על ידי manager Sample/)
   assert.equal(leave('ben'),undefined)
   assert.equal(decide('forward'),undefined)
   assert.equal(latest().length,2)
   assert.equal(latest()[0].request_id,last())
-  assert.match(latest()[0].message,/ben Sample \(13\/04\/2090 14:00 עד 14\/04\/2090 09:30\) אושרה על ידי manager Sample וממתינה לאישור הסופי שלך/)
+  assert.match(latest()[0].message,/ben Sample \(Workshops, 13\/04\/2090 14:00 עד 14\/04\/2090 09:30\) הומלצה לאישור על ידי manager Sample וממתינה לאישור הסופי שלך\. סיבת הבקשה: Family/)
+})
+
+test('a delegated approval tells the main manager who fills in, and never waits for them',t=>{
+  const {w,owner,rows,ask,decide,messages}=fixture(t)
+  const shift=rows().find(row=>row.date==='2090-04-13'),away=shift.people[0].id
+  assert.equal(ask(away,'2090-04-13'),undefined)
+  assert.equal(decide(),undefined)
+  const instead=rows().find(row=>row.start===shift.start).people[0].id
+  assert.notEqual(instead,away)
+  assert.match(messages('owner'),new RegExp(`סיבת הבקשה: Family\\. מחליפים: .*Desk 13/04/2090 .*${instead} Sample`))
+  assert.deepEqual(w.requests('owner',owner),[])
 })

@@ -210,7 +210,7 @@ function renderDirectory(account,context,params){
     if(!teamMatch&&!shown.length)return ''
     const finalSay=leader&&workspace.canApprove(leader.id)
     const delegation=isOwner&&leader&&!direct?`<form class="final-say" method="post" action="/people/approval"><input type="hidden" name="team" value="${team.id}"><input type="hidden" name="accountId" value="${esc(leader.id)}">
-        <p><strong>אישור סופי של בקשות יציאה: ${finalSay?'מואצל למנהל הצוות':'רק אצלך'}</strong><small>${finalSay?`האישור של ${displayName(leader)} מספיק, ומגיעה אליך התראה על כל אישור.`:`אחרי האישור של ${displayName(leader)} הבקשה עוברת אליך, ומאושרת רק אחרי האישור שלך.`}</small></p>
+        <p><strong>אישור סופי של בקשות יציאה: ${finalSay?'מואצל למנהל הצוות':'רק אצלך'}</strong><small>${finalSay?`האישור של ${displayName(leader)} סופי. אליך מגיעה רק התראה עם כל הפרטים.`:`בקשות מגיעות אליך להחלטה רק אחרי המלצה לאישור של ${displayName(leader)}.`}</small></p>
         <button name="enabled" value="${finalSay?0:1}"${finalSay?'':' class="primary"'}>${finalSay?'ביטול ההאצלה':'האצלת אישור סופי'}</button></form>`:''
     return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${size===1?'אדם אחד בצוות':size+' חברי צוות'}</small></summary><div class="org-team-content">
       <div class="org-command">${slot(leader,'מנהל צוות','org-lead')}${managerControl}${slot(deputy,'סגן מנהל הצוות','org-deputy')}${appointment}</div>${delegation}<ul class="org-members">${shown.filter(p=>p!==leader&&!p.deputy).map(p=>`<li>${card(p)}</li>`).join('')}</ul>${isOwner?teamActions(team,members.length,confirmId):''}</div></details></li>`
@@ -263,8 +263,8 @@ function deputyCanReview(context,r){
 function renderOverview(account,context){
   const people=workspace.roster(context),requests=activeRequests(account,context)
   const today=calendarPeriod().current.toISOString().slice(0,10)
-  const now=workspace.moment()
-  const absenceOwners=new Set(requests.filter(r=>r.status==='approved'&&r.leaves_at<=now&&r.returns_at>now).map(r=>r.account_id))
+  const now=Date.parse(workspace.moment()+'Z')
+  const absenceOwners=new Set(workspace.approvedAbsences(account.id,context,today,today).filter(r=>r.starts<=now&&r.stops>now).map(r=>r.account_id))
   const absent=people.filter(p=>absenceOwners.has(p.id)).length
   const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
     context.role==='owner'?r.status==='final'||ownTeamReview(context,r):deputyCanReview(context,r)).length
@@ -663,7 +663,7 @@ function renderWorkspace(view,account,context,params) {
       const deputy=deputyCanReview(context,r)
       const buttons=[
         !over&&(first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
-        !over&&first?'<button name="decision" value="forward"'+(context.rights.includes('approve')?'':' class="primary"')+'>אישור והעברה למנהל הראשי</button>':'',
+        !over&&first?'<button name="decision" value="forward"'+(context.rights.includes('approve')?'':' class="primary"')+'>המלצה לאישור והעברה למנהל הראשי</button>':'',
         !over&&own?'<button class="primary" name="decision" value="approve">אישור</button>':'',
         !over&&final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
       ].join('')

@@ -35,7 +35,7 @@ export function requestSteps(history) {
     if(step.action==='reassigned')forwarded=false
     const text={
       submitted:`הוגשה ${by}${step.asked_from?` · ${timesOf(step.asked_from,step.asked_until)}`:''}`,
-      final:step.by_owner?`הועברה לאישור סופי ${by}, בעקבות שינוי תפקיד`:`אושרה ${by} והועברה לאישור סופי`,
+      final:step.by_owner?`הועברה לאישור סופי ${by}, בעקבות שינוי תפקיד`:`הומלצה לאישור ${by} והועברה לאישור סופי`,
       approved:early?`אושרה סופית ${by}`:step.by_owner?`אושרה ${by}`:`אושרה סופית ${by}, בסמכות שהואצלה מהמנהל הראשי`,
       rejected:early?`נדחתה ${by} בשלב האישור הסופי`:`נדחתה ${by}`,
       rejected_initial:`נדחתה ${by}`,cancelled:`בוטלה ${by}`,
@@ -63,7 +63,9 @@ export function accountWorkspace(db,clock=Date.now) {
       LEFT JOIN account_memberships current ON current.account_id=r.account_id
       LEFT JOIN account_request_cancellations c ON c.request_id=r.id
     WHERE r.account_id=? OR (?='manager' AND r.team_id=? AND current.team_id=r.team_id) OR (?='deputy' AND r.status='review' AND c.request_id IS NULL AND r.team_id=? AND current.team_id=r.team_id AND current.role='employee')
-      OR ?='owner'
+      -- The main manager sees what a team manager passed on, not what was settled or still waits in a team.
+      OR (?='owner' AND (r.status IN ('final','rejected') OR (SELECT h.action FROM account_request_history h
+        WHERE h.request_id=r.id AND h.action IN ('final','reassigned') ORDER BY h.id DESC LIMIT 1)='final'))
     ORDER BY r.id DESC
   `)
   const managerFor = db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
@@ -132,6 +134,19 @@ export function accountWorkspace(db,clock=Date.now) {
       if(!preview||error!==preview)throw error
       return {preview}
     }
+  }
+  // Who took over the shifts that a person had during a leave, in words for a notice.
+  function replacementsFor(before,{leaves_at,returns_at}) {
+    const starts=Date.parse(leaves_at+'Z'),stops=Date.parse(returns_at+'Z')
+    const affected=before.filter(shift=>shift.start<stops&&shift.stop>starts)
+    if(!affected.length)return 'לא היו משמרות בזמן הזה, ולכן אין צורך במחליפים.'
+    const now=new Map(workspace.savedShifts({role:'owner'},{from:affected[0].date,end:affected.at(-1).date}).map(shift=>[shift.task.id+':'+shift.start+':'+shift.stop,shift]))
+    const rows=affected.slice(0,6).map(shift=>{
+      const after=now.get(shift.task.id+':'+shift.start+':'+shift.stop),had=new Set(shift.people.map(({id})=>id))
+      const names=after?.people.filter(({id})=>!had.has(id)).map(({id})=>nameOf(id))||[]
+      return `${shift.task.title} ${readableStamp(new Date(shift.start).toISOString().slice(0,16))}: ${names.join(', ')||(after?.missing>shift.missing?'נשאר מקום פנוי':'השעות חולקו מחדש')}`
+    })
+    return 'מחליפים: '+rows.join('; ')+(affected.length>6?`; ועוד ${affected.length-6} משמרות`:'')+'.'
   }
   // Someone on approved leave cannot take part, so whoever sent the invitation learns about it now.
   function declineInvites({account_id,leaves_at,returns_at}){
@@ -383,9 +398,7 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     unreadRequests(id,context) {
       const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
-      // The main manager can follow a request that waits for a team manager, but it is not news for them yet.
-      const elsewhere=r=>context.role==='owner'&&['review','rejected_initial'].includes(r.status)&&r.team_id!==context.team?.team_id
-      return this.requests(id,context).filter(r=>!elsewhere(r)&&seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
+      return this.requests(id,context).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
     },
     readRequests(id,context) {
       const visible=this.requests(id,context)
@@ -903,11 +916,14 @@ export function accountWorkspace(db,clock=Date.now) {
         notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${later}`)
         if(next==='approved')declineInvites(span)
-        if(delegated||deputy&&next==='approved'){
-          notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}`)
-        }
-        if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) אושרה על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך.`)
-        if(next==='approved')shifts.sync(id,'leave')
+        if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) הומלצה לאישור על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך. סיבת הבקשה: ${pending.reason}`)
+        if(next!=='approved')return
+        const mine=()=>this.savedShifts({role:'owner'},{person:updated.account_id}).filter(shift=>!shift.locked)
+        const before=mine()
+        shifts.sync(id,'leave')
+        // Nothing is left for the main manager to decide here, so the notice carries every detail.
+        if(delegated||deputy)notify([owner.get()?.account_id],id,request,
+          `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}${later} סיבת הבקשה: ${pending.reason}. ${replacementsFor(before,span)}`)
       })
     },
     cancelRequest(id,data) {
