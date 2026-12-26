@@ -117,6 +117,13 @@ summary::-webkit-details-marker{display:none}
 .request-when{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:560px}
 .absence-time{display:inline-block}
 .absence-point{display:inline-block;margin-inline-end:14px}
+.leave-effect{margin:14px 0 0;padding:12px 16px;border-radius:var(--radius-s);background:var(--accent-soft)}
+.leave-effect h3{margin:0 0 6px;font-size:1rem}
+.leave-effect p,.leave-effect ul{margin:6px 0 0}
+.leave-effect.has-warning{background:var(--warn-soft);color:var(--warn-ink)}
+.leave-effect.has-warning .muted{color:inherit}
+.request .risky-approval{margin:0}
+.risky-approval[open]{flex-basis:100%}
 .request-decision{align-items:flex-start}
 .reject-request[open]{flex-basis:100%}
 .status.cancelled{background:var(--sunken);color:var(--muted)}
@@ -411,9 +418,6 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 #task-editor-title:focus,#gaps-title:focus{outline:0}
 
 /* Open places: one line above the calendar, and the reasons in a window over it */
-.request-effect{margin:0 0 12px;padding:10px 14px;border-radius:var(--radius-s);background:var(--sunken)}
-.request-effect h3{margin:0 0 4px;font-size:1rem}
-.request-effect ul{margin:0;padding-inline-start:18px}
 .gap-advice{padding:9px 16px}
 .gap-advice ul{display:flex;flex-wrap:wrap;gap:6px 28px;list-style:none;margin:0;padding:0}
 .gap-advice li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
@@ -482,6 +486,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .request form{margin-top:12px}
 .request details{margin-top:10px}
 .request details>summary,.record-main details>summary,.shift-changes>summary{min-height:32px;padding:2px 0;border:0;background:none;color:var(--accent);font-size:.92rem}
+.request .risky-approval>summary{min-height:40px;padding:7px 15px;border:1px solid var(--warn-ink);border-radius:var(--radius-s);background:var(--warn-soft);color:var(--warn-ink)}
 .request ol{margin:8px 0 0;padding-inline-start:20px;color:var(--muted);font-size:.92rem}
 .invite-card h3{font-size:1.1rem}
 .notice-list{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}

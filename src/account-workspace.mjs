@@ -1,6 +1,6 @@
 import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
-import { Diary, defaultCeilingMinutes, restRules } from './workspace-calendar.mjs'
+import { Diary, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { localNow, savedShifts } from './saved-shifts.mjs'
@@ -45,6 +45,39 @@ export function requestSteps(history) {
     return {text,at:step.at}
   })
 }
+
+const hourMs=3600000,dayMs=24*hourMs
+const slotKey=shift=>shift.task.id+':'+shift.start+':'+shift.stop
+// Stops an approval whose warning the manager has not confirmed. Nothing of it is saved.
+class Unconfirmed extends Error {}
+// Places that are open after a change and were not open before it.
+function newGaps(before,after) {
+  return after.filter(shift=>shift.missing).flatMap(shift=>{
+    const had=Math.max(0,...before.filter(old=>old.task.id===shift.task.id&&old.start<shift.stop&&old.stop>shift.start).map(old=>old.missing))
+    return shift.missing>had?[{title:shift.task.title,starts:shift.start,stops:shift.stop,missing:shift.missing-had}]:[]
+  })
+}
+// Each person's hours from "from" to "until", and their longest stretch without a break of at least "off".
+function dutyOf(list,from,until,off) {
+  const people=new Map(),open=new Map()
+  for(const {start,stop,people:assigned} of [...list].sort((a,b)=>a.start-b.start))for(const {id} of assigned){
+    if(!people.has(id))people.set(id,{hours:0,stretch:0})
+    const duty=people.get(id),run=open.get(id)
+    duty.hours+=Math.max(0,Math.min(stop,until)-Math.max(start,from))/hourMs
+    const next=run&&start-run.stop<off?{start:run.start,stop:Math.max(run.stop,stop)}:{start,stop}
+    open.set(id,next)
+    if(next.stop>from&&next.start<until)duty.stretch=Math.max(duty.stretch,(next.stop-next.start)/hourMs)
+  }
+  return people
+}
+const inHours=value=>String(+value.toFixed(2))
+const gapText=({title,starts,stops,missing})=>{
+  const [from,to]=[starts,stops].map(ms=>new Date(ms).toISOString().slice(0,16)),end=closing(to)
+  const when=from.slice(0,10)===end.slice(0,10)?`${readableStamp(from).split(' ')[0]} בין ${from.slice(11)} ל־${end.slice(11)}`:timesOf(from,to)
+  return `${title}, ${when}: ${missing===1?'חסר לוחם אחד':`חסרים ${missing} לוחמים`}.`
+}
+// What gets worse when a request is approved, one sentence for each problem.
+export const effectWarnings=({gaps,worse})=>[...gaps.slice(0,5).map(gapText),...gaps.length>5?[gaps.length===6?'ועוד משמרת אחת עם חוסר.':`ועוד ${gaps.length-5} משמרות עם חוסר.`]:[],...worse]
 
 export function accountWorkspace(db,clock=Date.now) {
   // The local moment, in the same form as stored activity times. What is already over is a record and never changes.
@@ -100,7 +133,7 @@ export function accountWorkspace(db,clock=Date.now) {
     try {const result=callback();db.exec('COMMIT');return result}
     catch(error){
       db.exec('ROLLBACK')
-      if(error instanceof PlanRefused)return error.message
+      if(error instanceof PlanRefused||error instanceof Unconfirmed)return error.message
       throw error
     }
   }
@@ -139,14 +172,65 @@ export function accountWorkspace(db,clock=Date.now) {
       return {preview}
     }
   }
+  const mayDecide=(context,r)=>!r.cancelled&&r.account_id!==context.accountId&&
+    (r.status===(context.role==='owner'?'final':'review')||r.status==='review'&&context.role==='owner'&&ownerLeads(r.team_id))
+  function activityDuring({account_id,leaves_at,returns_at}) {
+    const activity=workspace.eventAssignments({role:'owner'},leaves_at.slice(0,10),returns_at.slice(0,10))
+      .find(item=>item.id===account_id&&item.start_at<returns_at&&item.end_at>leaves_at)
+    return activity&&`${nameOf(account_id)} כבר משובץ לפעילות ״${activity.title}״ (${timesOf(activity.start_at,activity.end_at)}). יש להחליף אותו במסך הפעילויות לפני האישור.`
+  }
+  // Plans the schedule as if these requests were approved, reads the result and takes everything back.
+  function tryLeaves(actor,requests,read) {
+    db.exec('SAVEPOINT leave_trial')
+    try{
+      const now=moment()
+      for(const r of requests){
+        const leaves_at=r.leaves_at<now?now:r.leaves_at
+        db.prepare("UPDATE account_requests SET status='approved',start_date=? WHERE id=?").run(leaves_at.slice(0,10),r.id)
+        saveTimes(r.id,r,{leaves_at,returns_at:r.returns_at})
+      }
+      shifts.sync(actor,'leave',undefined,false)
+      return read()
+    }finally{db.exec('ROLLBACK TO leave_trial; RELEASE leave_trial')}
+  }
+  // Remembers a team's schedule now. The function it returns says what became worse since then.
+  function compareTeam(request) {
+    const team=membership.get(request.account_id)?.team_id??request.team_id
+    const read=()=>workspace.savedShifts({role:'owner'},{team})
+    const before=read(),mine=workspace.savedShifts({role:'owner'},{person:request.account_id}).filter(shift=>!shift.locked)
+    return ()=>{
+      const after=read(),gaps=newGaps(before,after),worse=[]
+      const limits=stretchLimits(workspace.tasks({role:'owner'}).filter(task=>task.team_id===team))
+      // Loads are compared over the whole weeks that the leave touches, Sunday to Saturday.
+      const first=Date.parse(request.leaves_at.slice(0,10)),last=Date.parse(request.returns_at.slice(0,10))
+      const from=first-new Date(first).getUTCDay()*dayMs,until=last+(7-new Date(last).getUTCDay())*dayMs
+      const [old,now]=[before,after].map(list=>dutyOf(list,from,until,limits?.least??8*hourMs))
+      const longest=(limits?.longest??12*hourMs)/hourMs
+      const tired=[...now].filter(([id,{stretch}])=>stretch>longest&&stretch>(old.get(id)?.stretch||0)).sort(([,a],[,b])=>b.stretch-a.stretch)
+      if(tired.length)worse.push(`פחות מנוחה: ${tired.slice(0,3).map(([id,{stretch}])=>`${nameOf(id)} ${inHours(stretch)} שעות ברצף`).join(', ')}${tired.length>3?` ועוד ${tired.length-3}`:''}. הרצף הרגיל בצוות הוא עד ${inHours(longest)} שעות.`)
+      // Uneven work is a warning only when the difference grows by more than one shift.
+      const present=workspace.roster({role:'owner'}).filter(person=>person.team_id===team&&person.role==='employee'&&person.id!==request.account_id)
+      const range=duty=>{
+        const hours=present.map(({id})=>duty.get(id)?.hours||0)
+        return Math.max(0,...hours)-Math.min(...hours,Infinity)
+      }
+      const step=Math.max(0,...after.map(shift=>shift.stop-shift.start))/hourMs,[was,is]=[range(old),range(now)]
+      if(present.length>1&&is-was>step)worse.push(`עומס לא מאוזן: הפער בין חברי הצוות יגיע ל־${inHours(is)} שעות בשבוע, במקום ${inHours(was)}.`)
+      const kept=new Map(before.map(shift=>[slotKey(shift),shift]))
+      const same=(a,b)=>a.people.length===b.people.length&&a.people.every(({id})=>b.people.some(person=>person.id===id))
+      const changed=after.filter(shift=>!kept.has(slotKey(shift))||!same(shift,kept.get(slotKey(shift)))).length
+      const token=gaps.length||worse.length?createHash('sha256').update(JSON.stringify([gaps,worse])).digest('hex').slice(0,32):''
+      return {gaps,worse,changed,token,replacements:replacementsFor(mine,request)}
+    }
+  }
   // Who took over the shifts that a person had during a leave, in words for a notice.
   function replacementsFor(before,{leaves_at,returns_at}) {
     const starts=Date.parse(leaves_at+'Z'),stops=Date.parse(returns_at+'Z')
     const affected=before.filter(shift=>shift.start<stops&&shift.stop>starts)
     if(!affected.length)return 'לא היו משמרות בזמן הזה, ולכן אין צורך במחליפים.'
-    const now=new Map(workspace.savedShifts({role:'owner'},{from:affected[0].date,end:affected.at(-1).date}).map(shift=>[shift.task.id+':'+shift.start+':'+shift.stop,shift]))
+    const now=new Map(workspace.savedShifts({role:'owner'},{from:affected[0].date,end:affected.at(-1).date}).map(shift=>[slotKey(shift),shift]))
     const rows=affected.slice(0,6).map(shift=>{
-      const after=now.get(shift.task.id+':'+shift.start+':'+shift.stop),had=new Set(shift.people.map(({id})=>id))
+      const after=now.get(slotKey(shift)),had=new Set(shift.people.map(({id})=>id))
       const names=after?.people.filter(({id})=>!had.has(id)).map(({id})=>nameOf(id))||[]
       return `${shift.task.title} ${readableStamp(new Date(shift.start).toISOString().slice(0,16))}: ${names.join(', ')||(after?.missing>shift.missing?'נשאר מקום פנוי':'השעות חולקו מחדש')}`
     })
@@ -184,18 +268,6 @@ export function accountWorkspace(db,clock=Date.now) {
     // How long people are on duty without a real break, for the teams that this person can see.
     stretches:(context,range)=>shifts.stretches(context,range),
     passedLimits:context=>shifts.passedLimits(context),
-    // What approving a request would do to the schedule. Nothing is saved.
-    approvalEffect(id,request) {
-      const context=this.context(id)
-      if(context.role==='employee'&&!context.rights.includes('approve'))return null
-      const pending=this.requests(id,context).find(row=>row.id===request&&row.account_id!==id&&!row.cancelled&&['review','final'].includes(row.status))
-      if(!pending)return null
-      db.exec('SAVEPOINT effect')
-      try{
-        db.prepare("UPDATE account_requests SET status='approved' WHERE id=?").run(request)
-        return shifts.effect(pending.account_id,pending.team_id)
-      }finally{db.exec('ROLLBACK TO effect; RELEASE effect')}
-    },
     syncShifts:(actor,action)=>shifts.sync(actor,action),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
@@ -885,6 +957,24 @@ export function accountWorkspace(db,clock=Date.now) {
       if(starts>now+86400000*2||stops<=now)return
       return this.savedShifts({role:'owner'},{person:request.account_id}).find(shift=>shift.locked&&shift.stop>now&&shift.start<stops&&shift.stop>starts)
     },
+    // What approving a request would do to the schedule. The token stands for its warnings and is empty when there are none.
+    leaveEffect(id,context,request) {
+      if(!mayDecide(context,request)||request.returns_at<=moment())return null
+      const blocked=activityDuring(request)
+      if(blocked)return {blocked}
+      const compared=compareTeam(request)
+      let effect
+      try{effect=tryLeaves(id,[request],compared)}
+      catch(error){
+        if(error instanceof PlanRefused)return {blocked:error.message}
+        throw error
+      }
+      const others=this.requests(id,context).filter(r=>r.id!==request.id&&r.team_id===request.team_id&&!r.cancelled&&['review','final'].includes(r.status)&&
+        r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
+      // Each request may be fine alone and still not fit together with the others.
+      const together=others.length?tryLeaves(id,[request,...others],()=>compared().gaps):[]
+      return {...effect,others:others.length,together}
+    },
     submitRequest(id,context,data) {
       if(context.role!=='employee'||!context.team)return 'אפשר להגיש בקשה מחשבון עובד שמשויך לצוות.'
       const start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end')),reason=data.get('reason')?.trim()
@@ -924,16 +1014,15 @@ export function accountWorkspace(db,clock=Date.now) {
       return atomic(()=>{
         const delegated=context.role==='manager'&&next==='approved'
         if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור סופי.'
-        const pending=this.requests(id,current).find(r=>r.id===request&&!r.cancelled&&r.account_id!==id&&
-          (r.status===(current.role==='owner'?'final':'review')||r.status==='review'&&current.role==='owner'&&ownerLeads(r.team_id)))
+        const pending=this.requests(id,current).find(r=>r.id===request&&mayDecide(current,r))
         if(!pending)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         const now=moment(),late=next==='approved'&&pending.leaves_at<now
         if(['final','approved'].includes(next)&&pending.returns_at<=now)return 'הזמן של הבקשה כבר עבר. אפשר רק לדחות אותה.'
         // The person was on duty while the request waited, so the time that passed stays as it is.
         const from=late?now:pending.leaves_at
         if(next==='approved'){
-          const activity=this.eventAssignments({role:'owner'},from.slice(0,10),pending.end_date).find(item=>item.id===pending.account_id&&item.start_at<pending.returns_at&&item.end_at>from)
-          if(activity)return `${nameOf(pending.account_id)} כבר משובץ לפעילות ״${activity.title}״ (${timesOf(activity.start_at,activity.end_at)}). יש להחליף אותו במסך הפעילויות לפני האישור.`
+          const blocked=activityDuring({...pending,leaves_at:from})
+          if(blocked)return blocked
         }
         const updated=db.prepare(`
         UPDATE account_requests SET status=?,start_date=COALESCE(?,start_date) WHERE id=? AND account_id<>?
@@ -957,12 +1046,15 @@ export function accountWorkspace(db,clock=Date.now) {
         if(next==='approved')declineInvites(span)
         if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) הומלצה לאישור על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך. סיבת הבקשה: ${pending.reason}.`)
         if(next!=='approved')return
-        const mine=()=>this.savedShifts({role:'owner'},{person:updated.account_id}).filter(shift=>!shift.locked)
-        const before=mine()
+        const compared=compareTeam({...pending,...span})
         shifts.sync(id,'leave')
+        // The schedule may have changed since the page was opened, so what counts is the plan that is saved now.
+        const effect=compared()
+        if(effect.token&&data.get('confirmed')!==effect.token)
+          throw new Unconfirmed(`האישור ישפיע על הצוות: ${effectWarnings(effect).join(' ')} כדי לאשר בכל זאת, יש לאשר מתוך האזהרה שבבקשה.`)
         // Nothing is left for the main manager to decide here, so the notice carries every detail.
         if(delegated||deputy)notify([owner.get()?.account_id],id,request,
-          `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}${later} סיבת הבקשה: ${pending.reason}. ${replacementsFor(before,span)}`)
+          `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}${later} סיבת הבקשה: ${pending.reason}. ${effect.replacements}`)
       })
     },
     cancelRequest(id,data) {

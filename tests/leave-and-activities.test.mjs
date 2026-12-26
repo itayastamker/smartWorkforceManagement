@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
+import { accountWorkspace, effectWarnings, requestSteps } from '../src/account-workspace.mjs'
 import { workloadTotals } from '../src/workspace-calendar.mjs'
 
 const data=values=>new URLSearchParams(values)
@@ -314,4 +314,33 @@ test('a delegated approval tells the main manager who fills in, and never waits 
   assert.notEqual(instead,away)
   assert.match(messages('owner'),new RegExp(`סיבת הבקשה: Family\\. מחליפים: .*Desk 13.04.2090 .*${instead} Sample`))
   assert.deepEqual(w.requests('owner',owner),[])
+})
+
+test('an approval that leaves places open is warned about first and needs a second confirmation',t=>{
+  const {db,w,owner,manager,rows,ask,last,messages}=fixture(t)
+  assert.equal(w.createTask('owner',owner,data({title:'Gate',team:1,mode:'daily',start:'2090-04-13',end:'2090-04-13',fromTime:'07:00',toTime:'11:00',
+    headcount:2,durationMode:'preferred',shiftHours:4})),undefined)
+  assert.ok(rows().every(shift=>!shift.missing))
+  const effect=id=>w.leaveEffect('manager',manager,w.requests('manager',manager).find(r=>r.id===id))
+  const approve=(requestId,confirmed)=>w.decide('manager',manager,data({requestId,decision:'approve',...confirmed===undefined?{}:{confirmed}}))
+  assert.equal(ask('anna','2090-04-13'),undefined)
+  const first=last(),alone=effect(first),saved=()=>JSON.stringify(rows())
+  assert.deepEqual([alone.gaps,alone.token,alone.others],[[],'',0])
+  // The day needs five people, and four are left. Together the requests leave one open.
+  assert.equal(ask('ben','2090-04-13'),undefined)
+  const second=last(),before=saved()
+  assert.deepEqual([effect(second).others,effect(second).gaps.length,effect(second).together.length],[1,0,1])
+  assert.equal(saved(),before)
+  assert.equal(approve(first),undefined)
+  const warned=effect(second)
+  assert.deepEqual(warned.gaps.map(gap=>gap.missing),[1])
+  assert.match(effectWarnings(warned)[0],/13\.04\.2090 בין \d\d:00 ל־\d\d:00: חסר לוחם אחד/)
+  const unchanged=saved()
+  for(const token of [undefined,'','stale'])assert.match(approve(second,token),/חסר לוחם אחד.*לאשר בכל זאת/)
+  assert.equal(saved(),unchanged)
+  assert.equal(db.prepare('SELECT status FROM account_requests WHERE id=?').get(second).status,'review')
+  assert.doesNotMatch(messages('ben'),/אושרה/)
+  assert.equal(approve(second,warned.token),undefined)
+  assert.deepEqual(rows().filter(shift=>shift.missing).map(shift=>shift.missing),[1])
+  assert.match(messages('owner'),/ben Sample .*אושרה סופית/)
 })

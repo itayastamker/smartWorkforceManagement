@@ -108,6 +108,34 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await employee.locator('nav a[href="/notifications"] em',{hasText:/^1$/}).waitFor()
   assert.equal(await employee.innerText('.header-bell em'),'1')
 
+  // An approval that leaves a place open shows a warning first, and goes through only after a second confirmation.
+  const ahead=days=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem'}).format(Date.now()+days*86400000)
+  await owner.goto(origin+'/events')
+  const everyone=await owner.locator('.candidate').count()
+  await owner.goto(origin+'/tasks?new=1')
+  const duty=owner.locator('form[action="/tasks"]')
+  await duty.locator('[name=mode]').selectOption('daily')
+  for(const [name,value] of [['title','כוננות כללית'],['start',ahead(3)],['fromTime','18:00'],['end',ahead(5)],['toTime','20:00'],['headcount',String(everyone)],['shiftHours','2']])
+    await duty.locator(`[name=${name}]`).fill(value)
+  await duty.locator('button.primary').click()
+  await owner.locator('main',{hasText:'כוננות כללית'}).waitFor()
+  // With several open requests, each one is checked by itself while the page is open.
+  for(const [index,days] of [3,5].entries()){
+    await employee.goto(origin+'/requests?new=1')
+    for(const [name,value] of [['start',ahead(days)],['fromTime','00:00'],['end',ahead(days)],['toTime','23:59'],['reason','יום יציאה']])
+      await employee.fill(`[name=${name}]`,value)
+    await employee.locator('form[action="/requests"] button.primary').click()
+    await employee.locator('article.request').nth(index+2).waitFor()
+  }
+  await manager.goto(origin+'/requests')
+  const risky=manager.locator('article.request',{has:manager.locator('.leave-effect.has-warning')}).first()
+  await risky.waitFor()
+  assert.match(await risky.innerText(),/חסר/)
+  assert.equal(await risky.locator('button.primary[value=approve]').count(),0)
+  await risky.locator('.risky-approval summary').click()
+  await risky.getByRole('button',{name:'כן, לאשר בכל זאת'}).click()
+  await manager.locator('article.request .status.approved').nth(1).waitFor()
+
   // Taking someone off a shift for an urgent activity needs an explicit approval of the replacement.
   const tomorrow=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(Date.now()+86400000)
   await owner.goto(origin+'/events')

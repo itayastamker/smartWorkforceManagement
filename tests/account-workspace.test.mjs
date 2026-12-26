@@ -21,6 +21,12 @@ function fixture(t) {
 const data=values=>new URLSearchParams(values)
 const absence=data({start:'2090-04-05',end:'2090-04-06',reason:'Synthetic course'})
 
+// Approves a request as the page does, with the confirmation that a warning asks for.
+const approve=(w,actor,requestId)=>{
+  const context=w.context(actor),effect=w.leaveEffect(actor,context,w.requests(actor,context).find(row=>row.id===requestId))
+  return w.decide(actor,context,data({requestId,decision:'approve',confirmed:effect.token}))
+}
+
 test('confirmed event reserves rest and shift hours for both automatic and manual staffing until cancelled',t=>{
   const {workspace:w}=fixture(t)
   const owner=w.context('owner'),manager=w.context('manager')
@@ -178,7 +184,7 @@ test('civilian staffing respects overlapping demand, rest, approved leave and pe
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
   assert.match(calendar('employee','personal'),/Office coverage/)
-  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(approve(w,'owner',1),undefined)
   assert.equal((calendar('owner','all').match(/חסרים לשיבוץ: 1/g)||[]).length,3)
   assert.doesNotMatch(calendar('employee','personal'),/Office coverage/)
   assert.equal(w.cancelRequest('employee',data({requestId:1})),undefined)
