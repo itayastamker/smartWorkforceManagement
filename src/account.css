@@ -299,6 +299,13 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .task-attendance-standard>label{align-content:start}
 .task-duration-choice:not(:has(option[value=preferred]:checked)) .task-duration-hours{display:none}
 .task-duration-choice:not(:has(option[value=automatic]:checked)) .task-duration-ceiling{display:none}
+/* Why places are open */
+.gap-advice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px}
+.gap-advice p{margin:0}
+.gap-advice h2{margin:6px 0 0;font-size:1.02rem}
+.gap-advice[id]{display:grid;justify-content:stretch;justify-items:start}
+.gap-advice ul{display:grid;gap:6px;margin:0;padding-inline-start:20px}
+
 .task-standby{grid-column:1/-1;display:grid;gap:14px}
 .task-standby:not(:has(input[name=standby]:checked)) .task-standby-order,.task-attendance-standard:has(select[name=durationMode]:disabled) .task-duration-choice{display:none}
 .task-attendance:not(:has(input[name=allPresent]:checked)) .task-attendance-note,.task-attendance:has(input[name=allPresent]:checked) .task-attendance-standard{display:none}

@@ -477,9 +477,39 @@ function renderEvents(context,params,proposal){
   return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
 
+// Tells a manager why places are open and which changes would close them. The changes are only offered.
+function renderGaps(context,params) {
+  if(!context.rights.includes('staff'))return ''
+  const requested=params?.get('scope')
+  if(requested==='personal')return ''
+  const teams=workspace.openPlaces().filter(row=>context.role==='owner'?!/^team-/.test(requested)||requested===`team-${row.team_id}`:row.team_id===context.team?.team_id)
+  const back=new URLSearchParams([...params||[]].filter(([name])=>['mode','scope','date','week','month','from','to'].includes(name)))
+  return teams.map(row=>{
+    const count=row.missing===1?'חסר מקום אחד':`חסרים ${row.missing} מקומות`
+    const heading=`<strong>${esc(row.team_name)}</strong> · <span class="workspace-staffing-gap">${count}</span> במשמרות הקרובות`
+    const found=params?.get('why')===String(row.team_id)&&workspace.explainGaps(row.team_id)
+    if(!found){
+      const link=new URLSearchParams(back)
+      link.set('why',row.team_id)
+      return `<section class="panel gap-advice"><p>${heading}</p><a class="btn" href="/calendar?${esc(String(link))}">למה, ומה יסגור את זה?</a></section>`
+    }
+    const {gap,team,why,options}=found
+    const doing=[[why.busy,'במשמרת אחרת באותו זמן'],[why.resting,'במנוחה של 8 שעות לפני משמרת או אחריה'],[why.absent,'בהיעדרות מאושרת'],[why.activity,'בפעילות']]
+      .filter(([n])=>n).map(([n,text])=>`<li>${n===1?'אחד':n} ${text}</li>`).join('')
+    const result=option=>option.places?`יישארו ${option.places} מתוך ${found.places}`:'סוגר את כל החוסרים'
+    const names=list=>list.map(task=>`<a href="/tasks?edit=${task.id}#task-editor">${esc(task.title)}</a>`).join(', ')
+    const offers=options.map(option=>`<li>${option.kind==='people'?`<a href="/people">${option.extra===1?'עובד אחד נוסף':option.extra+' עובדים נוספים'}</a> בצוות`:
+      `משמרות של עד ${option.hours} שעות ב: ${names(option.tasks)}`} · <strong>${result(option)}</strong></li>`).join('')
+    return `<section class="panel gap-advice" id="gaps"><p>${heading}</p>
+      <h2>למה חסר</h2><p>המקום הפנוי הראשון הוא ב״${esc(gap.title)}״, ${dateSpan(gap.date)}, <bdi dir="ltr">${shiftClock(gap.starts,gap.date)}–${shiftClock(gap.stops,gap.date)}</bdi>. מתוך ${team} אנשים בצוות:</p><ul>${doing}</ul>
+      <h2>מה יסגור את זה</h2>${offers?`<ul>${offers}</ul><p class="muted">בדקנו כל אפשרות על השיבוץ עד ${dateSpan(found.until)}. שום דבר לא ישתנה בלי שתשנו אותו.</p>`:'<p>תוספת של עד 6 עובדים או משמרות ארוכות יותר לא מקטינות את החוסר. כדאי לבדוק היעדרויות, פעילויות ושיבוצים ידניים בזמן הזה.</p>'}
+      <a class="btn" href="/calendar?${esc(String(back))}">סגירת ההסבר</a></section>`
+  }).join('')
+}
+
 function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
-  if(view==='calendar')return renderWorkspaceCalendar(workspace,account,context,params)
+  if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
   if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)

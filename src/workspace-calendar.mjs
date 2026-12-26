@@ -108,9 +108,49 @@ export function rotationLinks(tasks){
     .map(task=>[task.id,task.follows_task_id]))
 }
 
-// No rest is needed when a shift ends exactly as the standby shift that follows it begins.
-export const movesStraight=(links,a,b)=>
-  a.stop===b.start&&links.has(b.task)&&links.get(b.task)===a.task||b.stop===a.start&&links.has(a.task)&&links.get(a.task)===b.task
+// What one person is booked for, kept by day so that long schedules stay quick to search.
+export class Diary {
+  #days=new Map()
+  #items=new Set()
+  add(item){
+    this.#items.add(item)
+    for(let day=Math.floor(item.start/millisPerDay);day<=Math.floor(item.stop/millisPerDay);day++){
+      if(!this.#days.has(day))this.#days.set(day,new Set())
+      this.#days.get(day).add(item)
+    }
+  }
+  delete(item){
+    this.#items.delete(item)
+    for(let day=Math.floor(item.start/millisPerDay);day<=Math.floor(item.stop/millisPerDay);day++)this.#days.get(day)?.delete(item)
+  }
+  // Everything close enough to matter for the rest before and after this shift.
+  near(shift,margin=8*3600000){
+    const found=new Set()
+    for(let day=Math.floor((shift.start-margin)/millisPerDay);day<=Math.floor((shift.stop+margin)/millisPerDay);day++)
+      for(const item of this.#days.get(day)||[])found.add(item)
+    return found
+  }
+  [Symbol.iterator](){return this.#items.values()}
+}
+
+// The rest rule. No rest is needed when a shift ends exactly as the standby shift that follows it begins.
+export function restRules(links){
+  const rest=8*3600000
+  const straight=(a,b)=>a.stop===b.start&&b.task!==undefined&&links.has(b.task.id)&&links.get(b.task.id)===a.task?.id
+  const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest&&!straight(a,b)&&!straight(b,a)
+  // Whether a shift can join what a person already has. Only the nearest items count,
+  // so someone who works through a whole rotation is not blocked by its first shift.
+  const clashes=(items,shift)=>{
+    let before=null,after=null
+    for(const item of items){
+      if(item.start<shift.stop&&shift.start<item.stop)return true
+      if(item.start<shift.start){if(!before||item.stop>before.stop)before=item}
+      else if(!after||item.start<after.start)after=item
+    }
+    return Boolean(before&&conflicts(before,shift)||after&&conflicts(shift,after))
+  }
+  return {rest,conflicts,clashes}
+}
 
 // All tasks of a rotation change shifts at the same moments, set by the first task.
 function rotationGrid(first,date){
@@ -121,7 +161,7 @@ function rotationGrid(first,date){
     duration:(first.max_shift_minutes||Math.ceil(length/Math.ceil(length/(first.ceiling_minutes||defaultCeilingMinutes))))*60000}
 }
 
-export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[]) {
+export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],{previous=null,hold=()=>false,improve=null}={}) {
   const shifts=[]
   const hour=3600000
   const candidates=new Map()
@@ -188,13 +228,13 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     position.get(a.task.id)-position.get(b.task.id)||a.task.id-b.task.id)
   const overridesByKey=new Map(overrides.map(row=>[shiftKey(row.task_id,row.starts,row.stops),row.people]))
   const reservations=new Map()
-  const rest=8*hour
-  const turn=item=>({start:item.start,stop:item.stop,task:item.task?.id})
-  const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest&&!movesStraight(links,turn(a),turn(b))
+  const diaryOf=id=>{
+    if(!reservations.has(id))reservations.set(id,new Diary())
+    return reservations.get(id)
+  }
+  const {rest,conflicts,clashes}=restRules(links)
   for(const event of events){
-    const booked=reservations.get(event.id)||[]
-    booked.push({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
-    reservations.set(event.id,booked)
+    diaryOf(event.id).add({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
   }
   const everyone=new Map([...candidates.values()].flat().map(candidate=>[candidate.person.id,candidate]))
   const worked=new Map()
@@ -205,9 +245,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     worked.get(id).push({start,minutes:(stop-start)/60000,night:night/60000,lead:leads(task)?(stop-start)/60000:0})
   }
   for(const row of locked)for(const id of row.people){
-    const booked=reservations.get(id)||[]
-    booked.push({start:row.starts,stop:row.stops,task:{id:row.task_id}})
-    reservations.set(id,booked)
+    diaryOf(id).add({start:row.starts,stop:row.stops,task:{id:row.task_id}})
     remember(id,row.starts,row.stops,row.night,row.task_id)
   }
   const activities=events.map(event=>({id:event.id,start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')}))
@@ -239,12 +277,36 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       if(shift.pinned.length>=shift.task.headcount)break
       const person=candidate.person
       if(!selected.includes(person.id)||isAbsent(person,shift.date))continue
-      const booked=reservations.get(person.id)||[]
-      if(booked.some(other=>conflicts(shift,other)))continue
-      booked.push(shift)
-      reservations.set(person.id,booked)
+      const diary=diaryOf(person.id)
+      if(clashes(diary.near(shift),shift))continue
+      diary.add(shift)
       shift.pinned.push(candidate)
     }
+  }
+  // People stay in the shifts to hold as long as the rules allow it. In the others they only come first.
+  if(previous)for(const shift of shifts){
+    if(shift.pinned||!hold(shift))continue
+    const before=previous.get(shiftKey(shift.task.id,shift.start,shift.stop))
+    shift.kept=[]
+    if(before||shift.task.all_present)for(const candidate of candidates.get(shift.task.team_id)||[]){
+      const person=candidate.person
+      if(shift.kept.length>=shift.required)break
+      if(!shift.task.all_present&&!(before.includes(person.id)&&normalPool.has(person.id))||isAbsent(person,shift.date))continue
+      const diary=diaryOf(person.id)
+      if(clashes(diary.near(shift),shift))continue
+      diary.add(shift)
+      shift.kept.push(candidate)
+    }
+  }
+  const before=new Map()
+  if(previous)for(const shift of shifts)if(!shift.kept)for(const id of previous.get(shiftKey(shift.task.id,shift.start,shift.stop))||[]){
+    if(!before.has(id))before.set(id,[])
+    before.get(id).push(shift)
+  }
+  // Best is someone who already has this shift, then someone who gives up nothing for it.
+  const disturbance=(id,shift)=>{
+    const own=before.get(id)||[]
+    return own.includes(shift)?0:own.some(other=>other.start>=shift.start&&conflicts(shift,other))?2:1
   }
   // Who finished each shift, by task and end time, for the standby task that follows it.
   const finished=new Map(locked.map(row=>[row.task_id+':'+row.stops,row.people]))
@@ -253,12 +315,14 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     const arriving=new Set(links.has(shift.task.id)?finished.get(links.get(shift.task.id)+':'+shift.start):[])
     const available=(candidates.get(shift.task.team_id)||[]).filter(candidate=>
       (shift.task.all_present||normalPool.has(candidate.person.id))&&candidate.lastEnd+(arriving.has(candidate.person.id)?0:rest)<=shift.start&&!isAbsent(candidate.person,shift.date)&&
-      !(reservations.get(candidate.person.id)||[]).some(other=>conflicts(shift,other)))
+      !clashes(diaryOf(candidate.person.id).near(shift),shift))
+    const cost=new Map(before.size?available.map(({person})=>[person.id,disturbance(person.id,shift)]):[])
     available.sort((a,b)=>arriving.has(b.person.id)-arriving.has(a.person.id)||
+      (cost.size?cost.get(a.person.id)-cost.get(b.person.id):0)||
       (leads(shift.task.id)?a.lead-b.lead:0)||(shift.night?a.night-b.night:0)||a.minutes-b.minutes||a.person.id.localeCompare(b.person.id))
     const assigned=shift.pinned?
       [...shift.pinned,...available.slice(0,shift.pinnedCount-shift.pinned.length)]:
-      available.slice(0,shift.required)
+      [...shift.kept||[],...available.slice(0,shift.required-(shift.kept?.length||0))]
     for(const candidate of assigned){
       candidate.lastEnd=shift.stop
       candidate.minutes+=(shift.stop-shift.start)/60000
@@ -269,6 +333,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     finished.set(shift.task.id+':'+shift.stop,shift.people.map(person=>person.id))
     shift.missing=shift.required-assigned.length
   }
+  improve?.({shifts,candidates,normalPool,reservations,conflicts,clashes,isAbsent,leads})
   return shifts
 }
 

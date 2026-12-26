@@ -1,5 +1,5 @@
 import { permissions } from './permissions.mjs'
-import { defaultCeilingMinutes, movesStraight, rotationLinks } from './workspace-calendar.mjs'
+import { defaultCeilingMinutes, restRules, rotationLinks } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
@@ -82,6 +82,8 @@ export function accountWorkspace(db,clock=Date.now) {
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
+    openPlaces:()=>shifts.openPlaces(),
+    explainGaps:team=>shifts.explainGaps(team),
     syncShifts:(actor,action)=>shifts.sync(actor,action),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
@@ -451,15 +453,15 @@ export function accountWorkspace(db,clock=Date.now) {
         const same=row=>row.task_id===taskId&&row.starts===starts&&row.stops===stops
         const others=this.shiftOverrides({role:'owner'}).filter(row=>!same(row))
         const proposed={task_id:taskId,starts,stops,people}
-        const schedule=shifts.plan(clear?others:[...others,proposed])
+        const schedule=shifts.plan(clear?others:[...others,proposed],clear?`${taskId}:${starts}:${stops}`:null)
         const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
-        const rest=8*3600000,links=rotationLinks(this.tasks({role:'owner'}))
+        const {clashes}=restRules(rotationLinks(this.tasks({role:'owner'})))
         // A choice made for hours that no longer exist does not hold anyone.
         const current=new Set(schedule.map(shift=>`${shift.task.id}:${shift.start}:${shift.stop}`))
-        const straight=row=>movesStraight(links,{task:taskId,start:starts,stop:stops},{task:row.task_id,start:row.starts,stop:row.stops})
-        if(!clear&&(planned.pinned.length!==people.length||others.some(row=>current.has(`${row.task_id}:${row.starts}:${row.stops}`)&&
-          starts<row.stops+rest&&row.starts<stops+rest&&!straight(row)&&row.people.some(person=>people.includes(person)))))
+        const chosenFor=id=>others.filter(row=>row.people.includes(id)&&current.has(`${row.task_id}:${row.starts}:${row.stops}`))
+          .map(row=>({task:{id:row.task_id},start:row.starts,stop:row.stops}))
+        if(!clear&&(planned.pinned.length!==people.length||people.some(id=>clashes(chosenFor(id),{task:{id:taskId},start:starts,stop:stops}))))
           return 'אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.'
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)
         else db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)

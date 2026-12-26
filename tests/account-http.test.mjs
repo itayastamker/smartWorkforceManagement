@@ -98,6 +98,12 @@ test('the directory links to profiles and only the owner can transfer a member i
   const teamSchedule=await (await request(calendar,ownerCookie)).text()
   assert.match(teamSchedule,/Synthetic office coverage/)
   assert.match(teamSchedule,/חסרים לשיבוץ: 1/)
+  // A manager can ask why a place is open. An employee does not see the question.
+  assert.match(teamSchedule,/why=2">למה, ומה יסגור את זה/)
+  const reasons=await (await request(calendar+'&why=2',ownerCookie)).text()
+  assert.match(reasons,/המקום הפנוי הראשון הוא ב״Synthetic office coverage״/)
+  assert.match(reasons,/עובד אחד נוסף<\/a> בצוות · <strong>סוגר את כל החוסרים/)
+  assert.doesNotMatch(await (await request(calendar+'&why=2',workerCookie)).text(),/gap-advice/)
   const [,staffLink]=teamSchedule.match(/class="workspace-shift-link" href="([^"]+#shift-editor)"/)
   assert.doesNotMatch(teamSchedule,/עריכת משימה|השלמת כוח אדם|עריכת כוח אדם/)
   assert.doesNotMatch(await (await request(calendar,workerCookie)).text(),/השלמת כוח אדם|עריכת כוח אדם/)

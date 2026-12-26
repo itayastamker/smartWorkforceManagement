@@ -350,7 +350,7 @@ test('a crew moves straight through its standby tasks and rests after the last o
   // Everyone takes turns at the patrol, which needs fewer people than the standby after it.
   const turns=w.roster(owner).filter(person=>person.role==='employee')
     .map(person=>shifts.filter(shift=>shift.task.id===1&&idsOf(shift).includes(person.id)).length)
-  assert.ok(Math.max(...turns)-Math.min(...turns)<=1,turns.join())
+  assert.ok(Math.max(...turns)-Math.min(...turns)<=2,turns.join())
   const {standbyHours,totalHours}=workloadTotals(w,{id:'owner'},owner,'2090-04-05','2090-04-12')
   assert.deepEqual([standbyHours,totalHours],[8*7*24,11*7*24])
 
@@ -400,4 +400,40 @@ test('the order of a rotation stays a single line inside one team',t=>{
   const last=w.tasks(owner).find(task=>task.id===3)
   assert.deepEqual([last.standby,last.follows_task_id],[1,null])
   assert.equal(db.prepare('SELECT count(*) AS n FROM account_task_standby').get().n,2)
+})
+
+test('a small change keeps the people of every shift it does not touch',t=>{
+  const {w,owner}=rotation(t,15,8)
+  const before=w.savedShifts(owner)
+  w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
+  assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'approve'})),undefined)
+  const after=w.savedShifts(owner)
+  checkRotation(after)
+  const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)).map(id=>[id,shift.date]))
+  assert.ok(lost.length<=12,`${lost.length} assignments changed`)
+  assert.ok(lost.filter(([id])=>id==='crew04').every(([,date])=>date>='2090-04-07'))
+  // The same request again changes nothing.
+  w.syncShifts('owner','task')
+  assert.deepEqual(summary(w.savedShifts(owner)),summary(after))
+})
+
+test('open places are explained with changes that were tried, and nothing is saved',t=>{
+  const {w,owner}=rotation(t,15,4)
+  const before=summary(w.savedShifts(owner))
+  const [{missing}]=w.openPlaces()
+  const found=w.explainGaps(1)
+  assert.equal(found.places,missing)
+  assert.equal(found.team,15)
+  assert.ok(found.why.busy&&found.why.resting)
+  const people=found.options.find(option=>option.kind==='people')
+  assert.deepEqual([people.extra,people.places],[4,0])
+  const longer=found.options.find(option=>option.kind==='length'&&option.hours===8)
+  assert.deepEqual([longer.tasks[0].title,longer.places],['Patrol',0])
+  assert.deepEqual(summary(w.savedShifts(owner)),before)
+  // The offer holds when the manager takes it.
+  const patrol=w.tasks(owner).find(task=>task.id===1)
+  assert.equal(w.editTask('owner',owner,data({taskId:1,title:patrol.title,team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-12',
+    fromTime:'07:00',toTime:'07:00',headcount:3,durationMode:'preferred',shiftHours:8})),undefined)
+  assert.deepEqual(w.openPlaces(),[])
+  assert.equal(w.explainGaps(1),null)
 })
