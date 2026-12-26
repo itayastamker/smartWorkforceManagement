@@ -1,5 +1,18 @@
 import { escapeHtml as esc } from './workspace-layout.mjs'
 
+// The three ways in stay visible together, so nobody opens a new workspace while trying to sign in.
+export function pilotTabs(view) {
+  const tabs=[['login','התחברות'],['register','סביבה חדשה'],['join','קוד הזמנה']]
+  return `<nav class="view-modes auth-tabs" aria-label="דרכי כניסה">${tabs.map(([id,label])=>
+    `<a href="/${id}"${id===view?' aria-current="page"':''}>${label}</a>`).join('')}</nav>`
+}
+
+export function pilotIntro(view) {
+  if(view==='login')return 'נכנסים עם שם המשתמש והסיסמה שנבחרו בהרשמה.'
+  const signIn='כבר יש לך חשבון? <a href="/login">מעבר להתחברות</a>'
+  return (view==='join'?'למי שקיבל קוד מהמנהל הראשי ומצטרף בפעם הראשונה.':'פתיחת סביבה חדשה ונפרדת, עם צוות ראשון שבניהולך. אין להזין פרטים אישיים או מידע רגיש.')+'<br>'+signIn
+}
+
 export function pilotForm(view, retry=null) {
   const login = view === 'login', join = view === 'join'
   const label = login ? 'התחברות' : join ? 'הצטרפות לצוות' : 'פתיחת סביבת ניסיון'
@@ -15,9 +28,7 @@ export function pilotForm(view, retry=null) {
       ${login?'':'<small id="password-help">בחרו סיסמה ייחודית לניסיון, באורך 12 תווים לפחות. בשלב זה אין שחזור סיסמה.</small>'}
       ${view==='register'?`<label class="pilot-sample"><input name="samples" type="checkbox"${!retry||retry.samples?' checked':''}>להוסיף 4 עובדים לדוגמה ומשמרות ל־5 ימים</label>`:''}
       <button class="primary">${label}</button>
-    </form>
-    <div class="pilot-links">${login?'<a href="/register">פתיחת סביבת ניסיון</a>':'<a href="/login">חזרה להתחברות</a>'}
-    ${join?'<a href="/register">פתיחת סביבה משלי</a>':'<a href="/join">יש לי קוד הזמנה</a>'}</div>`
+    </form>`
 }
 
 export function pilotWelcome(owner, hasTasks) {
@@ -41,7 +52,7 @@ export function pilotInvitations(teams, pending, issued) {
     ${issued?`<div role="status"><label>קוד חד־פעמי לצוות ${esc(teams.find(t=>t.id===issued.team)?.name)}
       <input data-invite-code dir="ltr" readonly value="${esc(issued.code)}"></label>
       <button type="button" data-copy-code hidden>העתקת הקוד</button>
-      <p>הקוד מוצג רק עכשיו. שלחו אותו באופן פרטי ובקשו לבחור ״יש לי קוד הזמנה״ במסך ההתחברות.</p></div>`:''}
+      <p>הקוד מוצג רק עכשיו. שלחו אותו באופן פרטי ובקשו לבחור ״קוד הזמנה״ במסך ההתחברות.</p></div>`:''}
     ${teams.filter(t=>pending.has(t.id)).map(t=>`<form method="post" action="/people/revoke#invite">
       <input type="hidden" name="team" value="${t.id}"><span>קוד פעיל · ${esc(t.name)}</span><button>ביטול קוד</button></form>`).join('')}
     <p>לאחר ההצטרפות אפשר למנות מנהל מתוך הצוות כדי שיטפל בבקשות היעדרות.</p>

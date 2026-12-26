@@ -473,8 +473,9 @@ dd{margin:0;overflow-wrap:anywhere}
 .wl-bars{width:40%}
 
 /* Sign-in */
-.auth-main{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);min-height:100dvh}
-.auth-side{display:flex;flex-direction:column;gap:22px;padding:clamp(24px,4vw,56px);background:#0c2d35;color:#d3e2e5}
+.auth-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);min-height:100dvh}
+/* The form comes first in reading order, on the right. The brand panel follows on the left. */
+.auth-side{order:1;position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;gap:22px;padding:clamp(24px,4vw,56px);background:#0c2d35;color:#d3e2e5}
 .auth-side .brand{font-size:1.15rem}
 .auth-side p{max-width:24ch;margin:auto 0 0;color:#fff;font-size:clamp(1.4rem,2.3vw,2rem);font-weight:600;line-height:1.35;text-wrap:balance}
 .auth-board{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:auto}
@@ -487,7 +488,8 @@ dd{margin:0;overflow-wrap:anywhere}
 .auth-main form{margin-top:18px}
 .auth-main form>button.primary{justify-self:stretch;min-height:46px}
 .auth-main .auth-switch{margin-top:18px}
-.pilot-auth .pilot-links{justify-content:space-between;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.auth-tabs{margin-bottom:26px}
+.auth-tabs a{flex:1;min-height:42px;padding-inline:8px}
 .pilot-form>small{margin-top:-8px}
 
 @media(max-width:1080px){
@@ -584,7 +586,7 @@ dd{margin:0;overflow-wrap:anywhere}
   .workspace-hours :is(th,td){padding:10px 4px;font-size:.88rem}
   .workspace-hours .wl-bars{display:none}
   .auth-main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;min-height:100dvh}
-  .auth-side{gap:0;padding:18px 20px}
+  .auth-side{order:0;position:static;height:auto;gap:0;padding:18px 20px}
   .auth-side :is(p,.auth-board){display:none}
   .auth-main>.panel{align-self:start;margin-block:28px}
 }

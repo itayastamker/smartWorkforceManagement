@@ -13,7 +13,7 @@ import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
 import { openPilot } from './pilot.mjs'
-import { pilotForm, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
+import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
 
 import { accountConfig } from './account-config.mjs'
 
@@ -76,8 +76,8 @@ function render(view, error = '', account = null, params = null) {
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
   const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
-    <section class="panel account-form${pilot?' pilot-auth':''}"><p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
-    ${pilot?'<p>תכנון משמרות, מעקב אחר עומסים ואישור בקשות בצוות. אין להזין פרטים אישיים או מידע רגיש.</p>':''}${content}</section></main>`
+    <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
+    ${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="preload" href="/fonts/plex-hebrew-400.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/account.css?v=workspace"><script src="/theme.mjs"></script>${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
 
