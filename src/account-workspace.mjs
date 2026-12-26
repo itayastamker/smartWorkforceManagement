@@ -14,6 +14,7 @@ const photoMatches=(type,bytes)=>{
 
 const dayBefore=date=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10)
 const readableDate=date=>date.split('-').reverse().join('/')
+const datesOf=(start,end)=>start===end?readableDate(start):readableDate(start)+' עד '+readableDate(end)
 
 // Says what a person did in each step of a request, not the state the request moved to.
 export function requestSteps(history) {
@@ -52,7 +53,7 @@ export function accountWorkspace(db,clock=Date.now) {
       LEFT JOIN account_memberships current ON current.account_id=r.account_id
       LEFT JOIN account_request_cancellations c ON c.request_id=r.id
     WHERE r.account_id=? OR (?='manager' AND r.team_id=? AND current.team_id=r.team_id) OR (?='deputy' AND r.status='review' AND c.request_id IS NULL AND r.team_id=? AND current.team_id=r.team_id AND current.role='employee')
-      OR (?='owner' AND r.status IN ('final','approved','rejected'))
+      OR ?='owner'
     ORDER BY r.id DESC
   `)
   const managerFor = db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
@@ -366,7 +367,9 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     unreadRequests(id,context) {
       const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
-      return this.requests(id,context).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
+      // The main manager can follow a request that waits for a team manager, but it is not news for them yet.
+      const elsewhere=r=>context.role==='owner'&&['review','rejected_initial'].includes(r.status)&&r.team_id!==context.team?.team_id
+      return this.requests(id,context).filter(r=>!elsewhere(r)&&seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
     },
     readRequests(id,context) {
       const visible=this.requests(id,context)
@@ -823,7 +826,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!added)return 'חסר מנהל צוות או שכבר קיימת בקשה חופפת.'
         log.run(added.id,id,'submitted')
         notify([managerFor.get(added.team_id)?.account_id],id,added.id,
-          ownerLeads(added.team_id)?'בקשת היעדרות חדשה בצוות שבניהולך ממתינה להחלטה שלך.':'בקשת היעדרות חדשה ממתינה לטיפול ראשוני.')
+          `בקשת היעדרות חדשה של ${nameOf(id)} (${datesOf(start,end)}) ממתינה להחלטה שלך.`)
       })
     },
     decide(id,context,data) {
@@ -859,13 +862,16 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         log.run(request,id,next)
         const later=next==='approved'&&pending&&updated.start_date>pending.start_date?` היא חלה מ־${readableDate(updated.start_date)}, כי הימים הקודמים כבר עברו.`:''
-        notify([updated.account_id,deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.${later}`)
+        const dates=datesOf(updated.start_date,updated.end_date),step=requestSteps(this.history(request)).at(-1).text
+        notify([updated.account_id],id,request,`בקשת ההיעדרות שלך (${dates}) ${step}.${later}`)
+        notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,
+          `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${later}`)
         if(next==='approved')declineInvites(updated)
         if(delegated||deputy&&next==='approved'){
           const name=key=>db.prepare("SELECT first_name || ' ' || last_name AS name FROM accounts WHERE id=?").get(key).name
           notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · ${deputy?'סגן':'מנהל'}: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
         }
-        if(next==='final')notify([owner.get()?.account_id],id,request,'בקשת היעדרות ממתינה לאישור סופי.')
+        if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) אושרה על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך.`)
         if(next==='approved')shifts.sync(id,'leave')
       })
     },
@@ -886,7 +892,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!row||!db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?) ON CONFLICT DO NOTHING').run(request).changes)
           return 'הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
         log.run(request,id,'cancelled')
-        notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id],id,request,'בקשת היעדרות בוטלה על ידי העובד.')
+        notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id],id,request,`${nameOf(id)}: בקשת ההיעדרות (${datesOf(row.start_date,row.end_date)}) בוטלה.`)
       })
     }
   }
