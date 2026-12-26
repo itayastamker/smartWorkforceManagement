@@ -67,6 +67,23 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   await page.goto(origin+'/calendar')
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),'dark')
 
+  // A photo larger than the upload limit is shrunk in the browser, also in the pilot.
+  const large=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=900;canvas.height=600
+    const pen=canvas.getContext('2d'),noise=pen.createImageData(900,600)
+    for(let i=0;i<noise.data.length;i++)noise.data[i]=i%4===3?255:Math.random()*256
+    pen.putImageData(noise,0,0)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+  assert.ok(large.length>400*1024)
+  await page.goto(origin+'/account')
+  await page.setInputFiles('[name=photo]',{name:'large.png',mimeType:'image/png',buffer:Buffer.from(large,'base64')})
+  await page.locator('[name=removePhoto]').waitFor()
+  assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('.avatar img')].map(img=>[img.naturalWidth,img.naturalHeight])),[[480,480],[480,480]])
+  await page.click('[name=removePhoto]')
+  await page.locator('.avatar img').first().waitFor({state:'detached'})
+  await page.goto(origin+'/calendar')
+
   // Choosing a board applies at once, without the button.
   await page.selectOption('[name=scope]','personal')
   await page.waitForURL(/scope=personal/)
