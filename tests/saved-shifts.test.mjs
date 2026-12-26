@@ -220,6 +220,7 @@ test('an urgent activity can take someone off an upcoming shift only after the r
   assert.equal(w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'})),undefined)
   const [shift]=w.savedShifts(owner),busy=shift.people[0].id,free=busy==='anna'?'ben':'anna'
   const urgent={title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy,mandatory:busy}
+  w.readNotifications(busy)
   const {preview}=w.createEvent('owner',owner,data(urgent))
   assert.deepEqual(preview.rows.map(row=>[row.title,row.out,row.in,row.missing]),[['Desk',[`${busy} Sample`],[`${free} Sample`],0]])
   // The proposal alone changes nothing, and an approval of other changes is refused.
@@ -260,4 +261,26 @@ test('a manager approves the replacement up front and it happens when the invite
   assert.equal(w.savedShifts(owner)[0].people[0].id,busy)
   assert.equal(w.replyToInvite(busy,data({eventId:w.pendingInvites(busy)[0].id,answer:'accepted'})),undefined)
   assert.notEqual(w.savedShifts(owner)[0].people[0].id,busy)
+})
+
+test('people get one notice with the net change to their shifts',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-05T07:00Z')
+  const shiftNotices=id=>w.notifications(id).filter(notice=>/משמרות שלך/.test(notice.message))
+  w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'}))
+  const slot=w.savedShifts(owner)[0],first=slot.people[0].id,other=first==='anna'?'ben':'anna'
+  assert.match(shiftNotices(first)[0].message,/נוספו: Desk .*06\/04\/2090 08:00–16:00/)
+  assert.equal(shiftNotices(first)[0].event_date,'2090-04-06')
+  assert.equal(shiftNotices(other).length,0)
+  w.readNotifications(first)
+  const assign=id=>w.setShiftStaffing('owner',owner,data({staff:slot.task.id,starts:slot.start,stops:slot.stop,shiftDate:slot.date,person:id}))
+  assert.equal(assign(other),undefined)
+  assert.match(shiftNotices(first)[0].message,/הוסרו: Desk/)
+  assert.match(shiftNotices(other)[0].message,/נוספו: Desk/)
+  assert.equal(w.unread(first),1)
+  // A second change before reading updates the same notice.
+  assert.equal(assign(first),undefined)
+  assert.equal(w.unread(first),1)
+  assert.match(shiftNotices(first)[0].message,/חזרו לשיבוץ הקודם/)
+  assert.equal(w.cancelTask(owner,data({taskId:slot.task.id})),undefined)
+  assert.match(shiftNotices(first)[0].message,/הוסרו: Desk/)
 })

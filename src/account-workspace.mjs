@@ -596,6 +596,7 @@ export function accountWorkspace(db,clock=Date.now) {
       return db.prepare('SELECT message,created_at,read_at,event_date FROM all_workspace_notices WHERE account_id=? ORDER BY created_at DESC,id DESC LIMIT 100').all(id)
     },
     readNotifications(id) {
+      db.prepare('UPDATE shift_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE activity_alerts SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
