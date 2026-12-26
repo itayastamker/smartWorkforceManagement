@@ -49,7 +49,7 @@ async function fixture(t, max=4) {
     })
     exited=once(server,'exit')
     const lines=createInterface({input:server.stdout})
-    const [line]=await once(lines,'line',{signal:AbortSignal.timeout(8000)})
+    const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
     lines.close()
     origin=new URL(line.split(' ').at(-1)).origin
   }

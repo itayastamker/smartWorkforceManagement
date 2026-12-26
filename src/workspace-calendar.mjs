@@ -1,3 +1,4 @@
+import { lastResortHours, usualOffHours, usualStretchHours } from './duty-settings.mjs'
 import { escapeHtml as escape } from './workspace-layout.mjs'
 import { parseDateInput } from './date-time-input.mjs'
 import { pageSize, searchFrom } from './people-lists.mjs'
@@ -152,6 +153,13 @@ export class Diary {
     for(let place=this.#from(item.start);this.#items[place]?.start===item.start;place++)
       if(this.#items[place]===item)return void this.#items.splice(place,1)
   }
+  // Whether something else is booked at the same time.
+  busy(shift){
+    let place=this.#from(shift.start)
+    if(this.#items[place]?.start<shift.stop)return true
+    while(--place>=0&&this.#items[place].start>shift.start-this.#longest)if(this.#items[place].stop>shift.start)return true
+    return false
+  }
   // Everything close enough to matter for the rest before and after this shift.
   near(shift,margin=8*3600000){
     const found=[]
@@ -188,9 +196,8 @@ const activeMinutes=480
 // A night's sleep. Standby that allows sleep is planned in stretches of at least this length when the ceiling allows it.
 const sleepMinutes=360
 // A rotation with standby that allows sleep: at most this long on duty in one stretch, standby included, and then
-// at least this long fully off. The planner aims for more time off when there are enough people. A manager can set
-// other limits. Only an open place can make a stretch longer, and never longer than a day.
-export const defaultStretchMinutes=1080,defaultOffMinutes=240,longestStretchMinutes=1440
+// at least this long fully off. The planner aims for more time off when there are enough people.
+export const defaultStretchMinutes=usualStretchHours*60,defaultOffMinutes=usualOffHours*60,longestStretchMinutes=lastResortHours*60
 const standbyLabel=task=>task.standby?`<small class="standby-label">${task.sleep?'כוננות עם שינה':'כוננות'}</small>`:''
 export const allowsSleep=task=>Boolean(task?.standby&&task.sleep)
 
@@ -200,7 +207,8 @@ export const allowsSleep=task=>Boolean(task?.standby&&task.sleep)
 // stretch on duty is limited too. A break shorter than the time off does not end a stretch.
 export function restRules(tasks){
   const links=rotationLinks(tasks),byId=new Map(tasks.map(task=>[task.id,task]))
-  const resting=item=>allowsSleep(byId.get(item.task?.id))
+  const sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id))
+  const resting=item=>item.task!==undefined&&sleeping.has(item.task.id)
   const follows=(a,b)=>a.stop===b.start&&b.task!==undefined&&links.has(b.task.id)&&links.get(b.task.id)===a.task?.id
   const overlaps=(a,b)=>a.start<b.stop&&b.start<a.stop
   const conflicts=(a,b)=>overlaps(a,b)||!resting(a)&&!resting(b)&&a.start<b.stop+restMs&&b.start<a.stop+restMs&&!follows(a,b)&&!follows(b,a)
@@ -212,12 +220,13 @@ export function restRules(tasks){
   // "longest" is the limit for one stretch. The last resort before an open place allows more.
   const clashes=(diary,shift,longest=limits?.longest,off=limits?.off)=>restClash(diary,shift)||Boolean(limits)&&stretch(diary,shift,off).length>longest
   function restClash(diary,shift) {
+    if(diary.busy(shift))return true
+    if(resting(shift))return false
     const active=[]
     for(const item of diary.near(shift,restMs)){
-      if(overlaps(item,shift))return true
       if(!resting(item))active.push(item)
     }
-    if(resting(shift)||!active.length)return false
+    if(!active.length)return false
     let length=shift.stop-shift.start
     for(const forward of [false,true]){
       let edge=shift
@@ -291,7 +300,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,load:noLoad()})
   }
   const rules=restRules(tasks),{links,resting}=rules,taskById=new Map(tasks.map(task=>[task.id,task]))
-  const clashes=(diary,shift)=>rules.clashes(diary,shift,relax&&rules.limits?longestStretchMinutes*60000:undefined)
+  const clashes=(diary,shift)=>rules.clashes(diary,shift,relax&&rules.limits?Math.max(relax,rules.limits.longest):undefined)
   const rotating=new Set([...links.keys(),...links.values()])
   // The path from a task back to the first task of its rotation.
   const pathToFirst=id=>{

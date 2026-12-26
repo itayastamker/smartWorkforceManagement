@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace, effectWarnings, requestSteps } from '../src/account-workspace.mjs'
-import { checkLeave } from '../src/leave-check.mjs'
+import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestSteps } from '../src/account-workspace.mjs'
+import { checkLeaves, leaveChecks } from '../src/leave-check.mjs'
 import { workloadTotals } from '../src/workspace-calendar.mjs'
 
 const data=values=>new URLSearchParams(values)
@@ -349,21 +349,97 @@ test('an approval that leaves places open is warned about first and needs a seco
   assert.match(messages('owner'),/ben Sample .*אושרה סופית/)
 })
 
-test('the check in a thread of its own gives the same answer, changes nothing and notices a new schedule',async t=>{
+test('answers are worked out in advance, go out of date with the schedule and make the approval use the same plan',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'leave-check-'))
-  const {db,w,manager,clock,ask,last,rows}=fixture(t,undefined,true,join(directory,'a.sqlite'))
   t.after(()=>rm(directory,{recursive:true,force:true}))
+  const {db,w,owner,manager,clock,ask,last,rows,decide}=fixture(t,undefined,true,join(directory,'a.sqlite'))
+  const saved=id=>w.savedEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===id))
+  const work=async()=>{
+    const done=[]
+    for(const {key,ids} of w.missingChecks()){
+      const answer=await checkLeaves(db.location(),ids,clock.now)
+      assert.equal(answer.key,key)
+      w.keepCheck(answer)
+      done.push(ids.join())
+    }
+    assert.deepEqual(w.missingChecks(),[])
+    return done
+  }
+  const away=rows().find(shift=>shift.date==='2090-04-13').people[0].id
+  assert.equal(ask(away,'2090-04-13'),undefined)
+  const first=last(),before=JSON.stringify(rows())
+  assert.deepEqual(saved(first),{pending:true})
+  assert.deepEqual(await work(),[`${first}`])
+  assert.deepEqual(saved(first),w.leaveEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===first)))
+  assert.equal(JSON.stringify(rows()),before)
+  assert.equal(w.savedEffect(away,w.context(away),w.requests(away,w.context(away))[0]),null)
+  assert.deepEqual(await work(),[])
+  // Another request for the same time changes the answer of both. One for another day changes neither.
+  const [other,later]=people.filter(id=>id!==away)
+  assert.equal(ask(later,'2090-04-15'),undefined)
+  assert.deepEqual(await work(),[`${last()}`])
+  assert.equal(ask(other,'2090-04-13'),undefined)
+  assert.equal(saved(first).combining,true)
+  assert.deepEqual(await work(),[`${last()}`,`${first},${last()}`])
+  assert.deepEqual([saved(first).others,saved(first).combining],[1,undefined])
+  assert.deepEqual(saved(first).names,[`${other} Sample`])
+  // The approval saves the plan that was made for the answer.
+  const promised=saved(first)
+  const {plan}=await checkLeaves(db.location(),[first],clock.now)
+  assert.equal(w.decide('manager',manager,data({requestId:first,decision:'approve'})),undefined)
+  assert.equal(JSON.stringify(rows())!==before,promised.changed>0)
+  assert.deepEqual(rows().filter(shift=>!shift.locked).map(shift=>shift.people.map(({id})=>id)),plan.shifts.map(shift=>shift.people))
+  assert.equal(saved(last()).updating,true)
+  // A new task is a new situation too, and a request that was decided is forgotten.
+  await work()
+  assert.equal(w.createTask('owner',owner,data({title:'Gate',team:1,mode:'daily',start:'2090-04-14',end:'2090-04-14',fromTime:'07:00',toTime:'11:00',
+    headcount:1,durationMode:'preferred',shiftHours:4})),undefined)
+  assert.equal(saved(last()).updating,true)
+  assert.equal(decide('reject'),undefined)
+  assert.equal((await work()).length,1)
+  await assert.rejects(checkLeaves('/nowhere/a.sqlite',[first],0))
+})
+
+test('an approval waits for its own answer only, and work for an old schedule is dropped',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'leave-check-'))
+  t.after(()=>rm(directory,{recursive:true,force:true}))
+  // The check runs by the real clock, so this schedule lies far ahead of it.
+  const {db,w,manager,ask,last,clock}=fixture(t,undefined,true,join(directory,'a.sqlite'))
+  clock.now=Date.now()
+  const checks=leaveChecks(db,w),saved=id=>w.savedEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===id))
   assert.equal(ask('anna','2090-04-13'),undefined)
-  const id=last(),here=()=>w.leaveEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===id))
-  const check=(account='manager',request=id)=>checkLeave(db.location(),account,request,clock.now)
-  const saved=JSON.stringify(rows())
-  assert.deepEqual(await check(),here())
-  assert.deepEqual(await check(),here())
+  const first=last()
+  checks.refresh()
   assert.equal(ask('ben','2090-04-13'),undefined)
-  assert.equal((await check()).others,1)
-  assert.equal(await check('anna'),null)
-  assert.equal(await check('manager',999),null)
-  assert.equal(JSON.stringify(rows()),saved)
-  await assert.rejects(checkLeave('/nowhere/a.sqlite','manager',id,0))
-  assert.equal((await check()).others,1)
+  const second=last()
+  checks.refresh()
+  await checks.ready(second)
+  assert.equal(saved(second).pending,undefined)
+  assert.equal(w.decide('manager',manager,data({requestId:first,decision:'reject'})),undefined)
+  checks.refresh()
+  while(w.missingChecks().length)await new Promise(resolve=>setTimeout(resolve,20))
+  assert.deepEqual([saved(second).others,saved(second).combining],[0,undefined])
+})
+
+test('a row says in a few words what approving would leave open and who recommended it',()=>{
+  const gap=(title,missing)=>({title,missing,starts:0,stops:0})
+  assert.equal(effectSummary({gaps:[],worse:[]}).text,'אין חוסר')
+  assert.equal(effectSummary({gaps:[gap('Desk',1)],worse:[]}).text,'יחסר לוחם אחד ב״Desk״')
+  assert.equal(effectSummary({gaps:[gap('Desk',2),gap('Desk',1)],worse:[]}).text,'יחסרו 2 לוחמים ב״Desk״, ב־2 משמרות')
+  assert.equal(effectSummary({gaps:[gap('Desk',1),gap('Gate',1)],worse:[]}).text,'יחסר לוחם אחד ב־2 משמרות')
+  assert.match(effectSummary({gaps:[],worse:['x']}).text,/העומס/)
+  // Alone it is fine, and only together with the others is there a gap.
+  const shared={gaps:[],worse:[],together:[gap('Desk',1)],names:['Ben Sample']}
+  assert.deepEqual(effectSummary(shared),{text:'חסר רק אם תאושר גם הבקשה של Ben Sample',tone:'is-caution'})
+  assert.doesNotMatch(effectSummary({...shared,together:[],combining:true}).text,/^אין חוסר$/)
+  assert.match(effectSummary({gaps:[],worse:[],updating:true}).text,/מתעדכן/)
+  assert.equal(effectSummary({pending:true}).tone,'')
+
+  const step=(action,by_owner=0)=>({action,by_owner,first_name:'Lead',last_name:'Sample',at:'2090-04-01 08:00:00'})
+  assert.deepEqual(requestAdvice('final',[step('submitted'),step('final')]),{text:'מומלץ לאשר',by:'Lead Sample',at:'2090-04-01 08:00:00'})
+  // Passing a request on because of a change of role is not a recommendation, and neither is one from the previous team.
+  for(const history of [[step('final',1)],[step('final'),step('reassigned')],[]])assert.equal(requestAdvice('final',history).by,undefined)
+  assert.match(requestAdvice('approved',[step('approved')]).text,/הואצלה/)
+  assert.equal(requestAdvice('approved',[step('final'),step('approved',1)]),null)
+  assert.equal(requestAdvice('review',[step('submitted')]),null)
 })

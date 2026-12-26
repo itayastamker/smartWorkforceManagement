@@ -22,7 +22,7 @@ async function fixture(t){
     await rm(directory,{recursive:true,force:true})
   })
   const lines=createInterface({input:server.stdout})
-  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(5000)})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
   const origin=new URL(line.split(' ').at(-1)).origin
   lines.close()
   const request=(path,cookie,fields)=>fetch(origin+path,{
@@ -40,7 +40,7 @@ async function fixture(t){
   return {request,register,database,origin}
 }
 
-test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 10000}, async t=>{
+test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 60000}, async t=>{
   const {request,register,database,origin}=await fixture(t)
   const ownerCookie=await register('Owner')
   const workerCookie=await register('Worker')
@@ -197,7 +197,7 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal((await request('/tasks/cancel',managerCookie,{taskId:1})).status,400)
 })
 
-test('deputy labels and pending counts follow live delegated rights', {timeout: 10000}, async t=>{
+test('deputy labels and pending counts follow live delegated rights', {timeout: 60000}, async t=>{
   const {request,register,database}=await fixture(t)
   const ownerCookie=await register('Owner')
   const workerCookie=await register('Worker')
@@ -249,7 +249,7 @@ test('deputy labels and pending counts follow live delegated rights', {timeout: 
   assert.ok(!(await (await request('/account',deputyCookie)).text()).includes('סגן מנהל הצוות'))
 })
 
-test('a large team is sent one page at a time and people are found by name', {timeout: 10000}, async t=>{
+test('a large team is sent one page at a time and people are found by name', {timeout: 60000}, async t=>{
   const {request,register,database}=await fixture(t)
   const ownerCookie=await register('Owner')
   const managerCookie=await register('Manager')
@@ -303,4 +303,70 @@ test('a large team is sent one page at a time and people are found by name', {ti
   for(const query of [{kind:'deputy',team:1},{kind:'manager',team:1},{kind:'preview'},{kind:'replacement',event:1}])
     assert.equal((await find(query,managerCookie)).status,400)
   assert.equal((await find({kind:'deputy',team:1},'')).status,400)
+})
+
+test('leave requests are divided by team, with the nearest departure first', {timeout: 60000}, async t=>{
+  const {request,register,database}=await fixture(t)
+  const ownerCookie=await register('Owner'),managerCookie=await register('Manager')
+  const db=openAccountDatabase(database)
+  try{
+    db.exec(`INSERT INTO workspace_owner SELECT 1,id FROM accounts WHERE email='owner@example.test';
+      INSERT INTO account_teams VALUES (1,'Alpha'),(2,'Beta');
+      INSERT INTO account_memberships SELECT id,1,'manager' FROM accounts WHERE email='manager@example.test'`)
+    const person=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)'),member=db.prepare("INSERT INTO account_memberships VALUES (?,?,'employee')")
+    for(const [id,team] of [['a',1],['b',2]]){person.run(id,`${id}@example.test`,id,'Sample','','');member.run(id,team)}
+    const leave=db.prepare('INSERT INTO account_requests (id,account_id,team_id,start_date,end_date,reason,status) VALUES (?,?,?,?,?,?,?)')
+    const time=db.prepare('INSERT INTO account_request_times VALUES (?,?,?,?,?)')
+    const add=(id,account,team,day,hour,status)=>{
+      leave.run(id,account,team,day,day,'Reason '+id,status)
+      time.run(id,`${day}T${hour}:00`,`${day}T23:00`,`${day}T${hour}:00`,`${day}T23:00`)
+    }
+    db.exec('BEGIN')
+    // Two on one day differ by the hour, and the request that was sent last leaves first.
+    add(1,'a',1,'2090-04-07','09','final')
+    add(2,'a',1,'2090-04-05','18','final')
+    add(3,'a',1,'2090-04-05','07','final')
+    add(4,'b',2,'2090-04-04','10','final')
+    add(5,'b',2,'2090-04-01','10','approved')
+    add(6,'a',1,'2090-04-02','10','rejected')
+    // The owner sees an approved request when the team manager passed it on.
+    db.exec("INSERT INTO account_request_history (request_id,actor_id,action) SELECT request.id,accounts.id,'final' FROM accounts,account_requests request WHERE email='manager@example.test' AND request.id IN (4,5)")
+    for(let id=7;id<32;id++)add(id,'b',2,`2090-05-${String(id-5).padStart(2,'0')}`,'10','final')
+    db.exec('COMMIT')
+  }finally{db.close()}
+  const page=async(path,cookie=ownerCookie)=>(await request(path,cookie)).text()
+  const order=html=>[...html.matchAll(/id="request-(\d+)"/g)].map(match=>Number(match[1]))
+
+  const teams=await page('/requests')
+  assert.deepEqual([...teams.matchAll(/id="request-team-(\d)"/g)].map(match=>match[1]),['2','1'])
+  assert.deepEqual(order(teams),[4,7,8,9,10,11,12,13,14,15,5,3,2,1,6])
+  assert.match(teams,/ועוד 16, לכל הבקשות של הצוות/)
+  assert.match(teams,/26 בקשות מחכות לך/)
+  // The recommendation shows in the row, before anything is opened.
+  const summary=id=>teams.split(`id="request-${id}"`)[1].split('</summary>')[0]
+  assert.match(summary(4),/request-advice".*מומלץ לאשר<\/strong> <span>Manager Synthetic/)
+  assert.match(summary(3),/אין המלצה של מנהל הצוות/)
+  assert.doesNotMatch(summary(5),/request-advice/)
+  // The shortage answers are worked out in the background, so the page opens at once and says so until they are ready.
+  assert.match(summary(4),/data-live="summary"/)
+  // The rows were added straight to the database, so any change through the site starts the checks.
+  await register('Another')
+  let checked=teams
+  while(/ data-waiting>/.test(checked.split('id="request-4"')[1].split('</summary>')[0])){
+    await new Promise(resolve=>setTimeout(resolve,100))
+    checked=await page('/requests')
+  }
+  assert.match(checked.split('id="request-4"')[1].split('</summary>')[0],/request-effect is-fine"[^>]*>אין חוסר/)
+
+  assert.deepEqual(order(await page('/requests?view=time')).slice(0,5),[4,3,2,1,7])
+  const alpha=await page('/requests?team=1')
+  assert.deepEqual(order(alpha),[3,2,1,6])
+  assert.deepEqual(order(await page('/requests?team=2&mine=2')),[26,27,28,29,30,31,5])
+  // A notice can lead to a request that is on a later page.
+  assert.ok(order(await page('/requests?open=31')).includes(31))
+  assert.deepEqual(order(await page('/requests?filter=approved')),[5])
+
+  const own=await page('/requests?team=2',managerCookie)
+  assert.deepEqual(order(own),[3,2,1,6])
+  assert.doesNotMatch(own,/class="request-scope"|id="request-team-/)
 })

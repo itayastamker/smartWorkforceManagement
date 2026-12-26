@@ -174,6 +174,7 @@ async function loadPartial(id,url,{typing=false,anchor=null,focus=null}={}){
   const top=anchor?.getBoundingClientRect().top,anchorId=anchor?.closest('[id]').id
   region.replaceWith(next)
   setUpPeople(next)
+  setUpRequests()
   if(typing)history.replaceState(null,'',url)
   else history.pushState({partial:true},'',url)
   const moved=anchorId&&document.getElementById(anchorId)?.querySelector('[aria-expanded]')
@@ -583,31 +584,37 @@ if(actionAlerts){
   window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
 }
 
-// Trying an approval takes a moment, so requests are checked one after another, when they come into view.
-const unchecked=document.querySelectorAll('.request [data-effect]')
-if(unchecked.length){
-  let queue=Promise.resolve()
-  async function check(link,label){
-    const card=link.closest('.request')
-    try{
-      const response=await fetch(link.href)
-      if(!response.ok)throw Error('No answer')
-      const page=new DOMParser().parseFromString(await response.text(),'text/html')
-      const checked=page.getElementById(card.id)
-      // A card that someone is already working in stays as it is. Its link still leads to the check.
-      if(checked&&!checked.querySelector('[data-effect]')&&!card.querySelector('details[open], :focus'))return card.replaceWith(checked)
-    }catch{ /* The link stays usable while offline. */ }
-    link.textContent=label
-    link.removeAttribute('aria-busy')
-  }
-  const seen=new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries)if(isIntersecting){
-      seen.unobserve(target)
-      target.setAttribute('aria-busy','true')
-      const label=target.textContent
-      queue=queue.then(()=>check(target,label))
-      target.textContent='בודק אם יחסרו לוחמים…'
+// Answers that are still being worked out come in without a reload.
+let effectTimer
+async function refreshEffects(wait){
+  try{
+    const open=document.querySelector('.request:has([data-waiting])')?.id.slice('request-'.length)
+    const response=await fetch(location.pathname==='/requests'?location.href:'/requests?open='+open)
+    if(!response.ok)throw Error('No answer')
+    const page=new DOMParser().parseFromString(await response.text(),'text/html')
+    for(const card of document.querySelectorAll('.request:has([data-waiting])')){
+      const now=page.getElementById(card.id)
+      // Buttons that someone is already using stay as they are. The approval is checked again before it is saved.
+      if(now)for(const part of card.querySelectorAll('[data-live]')){
+        const next=now.querySelector(`[data-live="${part.dataset.live}"]`)
+        if(next&&!part.querySelector('details[open], :focus')&&next.outerHTML!==part.outerHTML)part.replaceWith(next)
+      }
     }
-  })
-  for(const link of unchecked)seen.observe(link)
+  }catch{ /* Tried again while offline. */ }
+  effectTimer=null
+  setUpRequests(Math.min(wait*1.3,10000))
+}
+function setUpRequests(wait=1000){
+  if(!effectTimer&&document.querySelector('.request [data-waiting]'))effectTimer=setTimeout(refreshEffects,wait,wait)
+}
+setUpRequests()
+
+// Notices link to one request. Its row opens, also when it is on another page of the list.
+const askedRequest=/^#request-(\d+)$/.exec(location.hash)?.[1]
+if(askedRequest&&location.pathname==='/requests'){
+  const card=document.getElementById('request-'+askedRequest)
+  if(card){
+    for(let part=card.querySelector('.request-card');part;part=part.parentElement?.closest('details'))part.open=true
+    card.scrollIntoView({block:'center'})
+  }else if(!new URLSearchParams(location.search).has('open'))location.replace('/requests?open='+askedRequest+location.hash)
 }

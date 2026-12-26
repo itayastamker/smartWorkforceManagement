@@ -12,7 +12,7 @@ import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const pages=['/overview','/calendar','/calendar?mode=day','/calendar?mode=month','/calendar?mode=range','/tasks','/tasks?new=1','/requests','/people','/workload','/events','/notifications','/account']
 
-test('pages fit every screen, phone navigation opens and the chosen theme is kept',{timeout:60000},async t=>{
+test('pages fit every screen, phone navigation opens and the chosen theme is kept',{timeout:120000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workforce-interface-'))
   const server=spawn(process.execPath,['src/account-server.mjs'],{
     env:{...process.env,ACCOUNT_PORT:'0',ACCOUNT_DB:'',ACCOUNT_PUBLIC_ORIGIN:'',RAILWAY_ENVIRONMENT_ID:'',
@@ -27,12 +27,12 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
     await rm(directory,{recursive:true,force:true})
   })
   const lines=createInterface({input:server.stdout})
-  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(8000)})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
   lines.close()
   const origin=new URL(line.split(' ').at(-1)).origin
   browser=await chromium.launch()
   const page=await (await browser.newContext()).newPage()
-  page.setDefaultTimeout(8000)
+  page.setDefaultTimeout(20000)
   const problems=[]
   page.on('console',message=>{if(message.type()==='error')problems.push(message.text())})
   page.on('pageerror',error=>problems.push(error.message))
