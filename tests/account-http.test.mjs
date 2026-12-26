@@ -91,13 +91,19 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal(leavePreview.status,303)
   assert.match(leavePreview.headers.get('set-cookie'),/Max-Age=0/)
   const task=await request('/tasks',ownerCookie,{title:'Synthetic office coverage',team:'2',mode:'daily',
-    start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:'2'})
+    start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:'2',durationMode:'preferred',shiftHours:'8'})
   assert.equal(task.status,303)
   const calendar='/calendar?mode=day&date=2090-04-05'
   assert.equal(task.headers.get('location'),calendar+'&scope=team-2')
   const teamSchedule=await (await request(calendar,ownerCookie)).text()
   assert.match(teamSchedule,/Synthetic office coverage/)
   assert.match(teamSchedule,/חסרים לשיבוץ: 1/)
+  // A manager can ask why a place is open. An employee does not see the question.
+  assert.match(teamSchedule,/why=2">למה, ומה יסגור את זה/)
+  const reasons=await (await request(calendar+'&why=2',ownerCookie)).text()
+  assert.match(reasons,/המקום הפנוי הראשון הוא ב״Synthetic office coverage״/)
+  assert.match(reasons,/עובד אחד נוסף<\/a> בצוות · <strong>סוגר את כל החוסרים/)
+  assert.doesNotMatch(await (await request(calendar+'&why=2',workerCookie)).text(),/gap-advice/)
   const [,staffLink]=teamSchedule.match(/class="workspace-shift-link" href="([^"]+#shift-editor)"/)
   assert.doesNotMatch(teamSchedule,/עריכת משימה|השלמת כוח אדם|עריכת כוח אדם/)
   assert.doesNotMatch(await (await request(calendar,workerCookie)).text(),/השלמת כוח אדם|עריכת כוח אדם/)

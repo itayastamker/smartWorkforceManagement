@@ -135,7 +135,27 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
-const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
+// The week board already holds every day, so choosing one needs no page load.
+const weekBoard=document.querySelector('[data-week-board]')
+weekBoard?.querySelector('.week-overview').addEventListener('click',event=>{
+  const date=event.target.closest('[data-day]')?.dataset.day
+  if(!date||event.ctrlKey||event.metaKey||event.shiftKey)return
+  event.preventDefault()
+  for(const cell of weekBoard.querySelectorAll('[data-day]'))cell.classList.toggle('is-shown',cell.dataset.day===date)
+  for(const day of weekBoard.querySelectorAll('[data-day-line]'))day.hidden=day.dataset.dayLine!==date
+  for(const link of weekBoard.querySelectorAll('.week-overview thead a')){
+    if(link.parentElement.dataset.day===date){
+      link.setAttribute('aria-current','true')
+      history.replaceState(null,'',link.href)
+    }else link.removeAttribute('aria-current')
+  }
+})
+document.querySelectorAll('.wl-expand').forEach(button=>button.addEventListener('click',()=>{
+  const open=button.getAttribute('aria-expanded')==='true'
+  button.setAttribute('aria-expanded',String(!open))
+  document.getElementById(button.getAttribute('aria-controls')).hidden=open
+}))
+const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
   if(error)(workspaceDialog.querySelector('.shift-edit-options, form')||workspaceDialog.firstElementChild).before(error)
@@ -153,15 +173,27 @@ if(taskForm){
   const number=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
   const durationMode=taskForm.elements.namedItem('durationMode')
   const shiftHours=taskForm.elements.namedItem('shiftHours')
+  const ceilingHours=taskForm.elements.namedItem('ceilingHours')
   const allPresent=taskForm.elements.namedItem('allPresent')
   const headcount=taskForm.elements.namedItem('headcount')
+  const standby=taskForm.elements.namedItem('standby')
+  const follows=taskForm.elements.namedItem('follows')
+  const sleep=taskForm.elements.namedItem('sleep')
+  const team=taskForm.elements.namedItem('team')
   function updateDuration(){
-    durationMode.disabled=allPresent.checked
+    for(const option of follows.options)option.hidden=option.disabled=Boolean(option.value)&&option.dataset.team!==team.value
+    if(follows.selectedOptions[0]?.disabled)follows.value=''
+    standby.disabled=allPresent.checked
+    sleep.disabled=follows.disabled=allPresent.checked||!standby.checked
+    const joined=!follows.disabled&&Boolean(follows.value)
+    for(const field of taskForm.querySelectorAll('.task-standby-limit'))field.hidden=!joined||!sleep.checked
+    durationMode.disabled=allPresent.checked||joined
     headcount.disabled=allPresent.checked
-    shiftHours.required=!allPresent.checked&&durationMode.value==='preferred'
+    shiftHours.required=!durationMode.disabled&&durationMode.value==='preferred'
     shiftHours.disabled=!shiftHours.required
+    ceilingHours.disabled=durationMode.disabled||durationMode.value!=='automatic'
   }
-  durationMode.addEventListener('change',updateDuration)
+  for(const field of [durationMode,standby,sleep,follows,team])field.addEventListener('change',updateDuration)
   allPresent.addEventListener('change',()=>{updateDuration();updateDemand()})
   updateDuration()
   function updateDemand(){

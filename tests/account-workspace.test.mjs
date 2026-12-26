@@ -100,7 +100,44 @@ test('automatic duration uses available staff while a preferred duration is save
   const automatic={...task,max_shift_minutes:null}
   assert.deepEqual(hours(plan(automatic)),[4,4])
   assert.deepEqual(plan(automatic).map(shift=>shift.people[0].id),['employee','second'])
-  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[8])
+  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[4,4])
+})
+
+test('an automatic schedule never exceeds the ceiling set for one person',t=>{
+  const {db,workspace:w}=fixture(t)
+  const add=id=>db.exec(`INSERT INTO accounts VALUES ('${id}','${id}@example.test','${id}','Sample','',''); INSERT INTO account_memberships VALUES ('${id}',1,'employee')`)
+  for(const id of ['b','c'])add(id)
+  const owner=w.context('owner')
+  const guard={title:'Guard',team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-08',fromTime:'00:00',toTime:'00:00',headcount:1,durationMode:'automatic'}
+  const longest=()=>Math.max(...w.savedShifts(owner).map(shift=>(shift.stop-shift.start)/3600000))
+  assert.equal(w.createTask('owner',owner,data(guard)),undefined)
+  // Without an answer the ceiling is four hours. It cannot be removed.
+  assert.equal(longest(),4)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,240)
+  for(const ceilingHours of ['','0.5','8.5','3.2','x'])assert.match(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours})),/תקרה/)
+  const capped=data({...guard,taskId:1,ceilingHours:5})
+  assert.equal(w.editTask('owner',owner,capped),undefined)
+  // Five shifts of 4.8 hours a day fit three people with 8 hours of rest.
+  const shifts=w.savedShifts(owner)
+  assert.ok(longest()<=5)
+  assert.ok(shifts.every(shift=>!shift.missing))
+  const lastEnd=new Map()
+  for(const shift of shifts)for(const {id} of shift.people){
+    assert.ok(shift.start-(lastEnd.get(id)??-Infinity)>=8*3600000)
+    lastEnd.set(id,shift.stop)
+  }
+  // Three-hour shifts do not. The shortage is shown and the ceiling still holds.
+  assert.equal(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours:3})),undefined)
+  assert.equal(longest(),3)
+  assert.ok(w.savedShifts(owner).some(shift=>shift.missing))
+  // An editor without the staffing right cannot drop the ceiling.
+  assert.equal(w.setPermissions('owner',data({team:1,accountId:'manager',target:'manager',right:'editTask'})),undefined)
+  assert.equal(w.editTask('manager',w.context('manager'),data({...guard,taskId:1})),undefined)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,180)
+  // Choosing the shift length replaces the ceiling.
+  assert.equal(w.editTask('owner',owner,data({...guard,taskId:1,durationMode:'preferred',shiftHours:6,ceilingHours:5})),undefined)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,null)
+  assert.equal(longest(),6)
 })
 
 test('two continuous civilian services and office coverage respect capacity across a week boundary',()=>{
@@ -110,7 +147,7 @@ test('two continuous civilian services and office coverage respect capacity acro
   const tasks=[{...continuous,id:1},{...continuous,id:2},
     {...common,id:3,end_date:'2090-04-14',start_time:'08:00',end_time:'22:00'}]
   const shifts=planCivilianShifts(tasks,people,[],'2090-04-15')
-  assert.equal(shifts.length,56)
+  assert.equal(shifts.length,112)
   assert.ok(shifts.every(shift=>shift.missing===0))
   const night=new Map()
   const lastEnd=new Map()
@@ -126,7 +163,7 @@ test('two continuous civilian services and office coverage respect capacity acro
 test('civilian staffing respects overlapping demand, rest, approved leave and personal scope',t=>{
   const {workspace:w}=fixture(t)
   const owner=w.context('owner')
-  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1}
+  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1,durationMode:'preferred',shiftHours:8}
   for(const title of ['Office coverage','Parallel support']){
     assert.equal(w.createTask('owner',owner,data({...fields,title})),undefined)
   }
@@ -459,6 +496,18 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.match(w.notifications('owner')[0].message,/manager Sample.*employee Sample.*2090-04-05/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
   assert.equal(w.canApprove('manager'),true)
+})
+
+test('a person\'s breakdown by task and activity adds up to their totals',t=>{
+  const {workspace:w}=fixture(t)
+  const owner=w.context('owner'),date='2090-04-05',shared={team:1,start:date,end:date,headcount:1}
+  assert.equal(w.createTask('owner',owner,data({...shared,title:'Morning',fromTime:'05:00',toTime:'08:00'})),undefined)
+  assert.equal(w.createEvent('owner',owner,data({...shared,title:'Workshop',fromTime:'20:30',toTime:'23:30',audience:'selected',participant:'employee'})),undefined)
+  const {entries}=workloadTotals(w,{id:'owner'},owner,date,date)
+  const total=entries.find(entry=>entry.person.id==='employee'),items=[...total.items.values()]
+  assert.deepEqual(items.map(item=>[item.title,item.hours,item.night,item.event]).sort(),[['Morning',3,1,false],['Workshop',3,0.5,true]])
+  assert.equal(items.reduce((sum,item)=>sum+item.hours,0),total.hours)
+  assert.equal(items.reduce((sum,item)=>sum+item.night,0),total.night)
 })
 
 test('only invited employees receive the event and cancellation, including in the personal calendar',t=>{

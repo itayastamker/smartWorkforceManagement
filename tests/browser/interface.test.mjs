@@ -90,6 +90,66 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   await page.locator('.avatar img').first().waitFor({state:'detached'})
   await page.goto(origin+'/calendar')
 
+  // With twelve overlapping tasks the week stays on one screen, and the chosen day shows who works when.
+  await page.goto(origin+'/tasks?new=1')
+  const added=await page.evaluate(async()=>{
+    const team=document.querySelector('.task-create-form [name=team]').value
+    const day=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10)
+    const statuses=[]
+    for(let i=0;i<12;i++){
+      const hourly=i>9?{durationMode:'preferred',shiftHours:i===11?'1':'4'}:{durationMode:'automatic'}
+      statuses.push((await fetch('/tasks',{method:'POST',body:new URLSearchParams({title:'עמדה '+i,team,mode:'continuous',
+        start:day(0),end:day(9),fromTime:'00:00',toTime:'23:00',headcount:'2',...hourly})})).status)
+    }
+    return statuses
+  })
+  assert.ok(added.every(status=>status===200),String(added))
+  const nextWeek=new Date(Date.now()+7*86400000).toISOString().slice(0,10)
+  const shown=page.locator('.day-line:not([hidden])')
+  for(const width of [1280,1024,390]){
+    await page.setViewportSize({width,height:800})
+    await page.goto(`${origin}/calendar?date=${nextWeek}`)
+    const overview=page.locator('.week-overview')
+    assert.ok((await overview.boundingBox()).height<=320)
+    assert.equal(await overview.evaluate(element=>element.scrollWidth-element.clientWidth),0,`the week should fit at ${width}px`)
+    assert.equal(await overview.locator('tbody th',{hasText:'עמדה'}).count(),12)
+    if(width>800)assert.ok((await shown.locator('.line-board').boundingBox()).height<=800,`the day should fit the screen at ${width}px`)
+    assert.equal(await shown.count(),1)
+    assert.equal(await shown.getAttribute('data-day-line'),nextWeek)
+  }
+  await page.setViewportSize({width:1280,height:800})
+  await page.goto(`${origin}/calendar?date=${nextWeek}`)
+  assert.equal(await shown.locator('.line-names').evaluateAll(all=>all.filter(names=>names.scrollHeight>names.clientHeight+1).length),0,'names should not be cut')
+  // The reasons for open places open over the calendar, which does not move.
+  const boardTop=async()=>(await page.locator('.week-overview').boundingBox()).y,before=await boardTop()
+  await page.click('.gap-advice a')
+  await page.locator('#gaps').waitFor()
+  assert.equal(await boardTop(),before)
+  await page.keyboard.press('Escape')
+  await page.waitForURL(url=>!url.searchParams.has('why'))
+  assert.equal(await page.locator('#gaps').count(),0)
+  // Tasks that run at the same hours line up, one above the other.
+  const starts=await shown.locator('.line-row',{hasText:/עמדה [01](?!\d)/}).locator('.line-lane>li:first-child').evaluateAll(items=>items.map(item=>item.getBoundingClientRect().right))
+  assert.equal(starts.length,2)
+  assert.ok(Math.abs(starts[0]-starts[1])<1)
+  assert.match(await shown.locator('.line-names').allInnerTexts().then(texts=>texts.join('')),/\p{L}/u)
+  // Choosing another day swaps the names in place and keeps the choice in the address.
+  const other=page.locator('.week-overview thead th:not(.is-shown)').first(),otherDay=await other.getAttribute('data-day')
+  await other.locator('a').click()
+  assert.equal(await shown.getAttribute('data-day-line'),otherDay)
+  assert.equal(new URL(page.url()).searchParams.get('date'),otherDay)
+  await shown.locator('.has-gap .workspace-shift-link').first().click()
+  await page.locator('#shift-editor').waitFor()
+
+  // A person's hours in each task stay hidden until the row is pressed.
+  await page.goto(`${origin}/workload?date=${nextWeek}&scope=team-1`)
+  assert.match(await page.locator('.workspace-hours thead').first().innerText(),/23:00–06:00/)
+  const breakdown=page.locator('.wl-breakdown').first()
+  assert.equal(await breakdown.isVisible(),false)
+  await page.locator('.wl-person').first().click()
+  assert.equal(await breakdown.isVisible(),true)
+  await page.goto(origin+'/calendar')
+
   // Choosing a board applies at once, without the button.
   await page.selectOption('[name=scope]','personal')
   await page.waitForURL(/scope=personal/)

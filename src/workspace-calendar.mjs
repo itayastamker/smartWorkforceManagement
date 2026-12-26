@@ -13,13 +13,17 @@ const today=()=>asDate(localDate.format(new Date()))
 const labels=new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeZone:'UTC'})
 const changeTime=new Intl.DateTimeFormat('he-IL',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jerusalem'})
 const changeLabels={task:'שינוי במשימה',staffing:'שיבוץ ידני',correction:'תיקון ידני',leave:'שינוי בהיעדרות',
-  roster:'שינוי בצוות',team:'ארכיון צוות',event:'שינוי בפעילות'}
+  ceiling:'תקרת שעות בשיבוץ אוטומטי',roster:'שינוי בצוות',team:'ארכיון צוות',rules:'התאמה לכללי השיבוץ',replan:'תכנון מחדש',event:'שינוי בפעילות'}
 const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'long',timeZone:'UTC'})
 const weekdayLetter=new Intl.DateTimeFormat('he-IL',{weekday:'narrow',timeZone:'UTC'})
 const monthShort=new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'})
 const monthTitle=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
 const dayTitle=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'})
 const monthCellLimit=5
+// When night starts and ends. Planning, the workload report and the text beside its night hours all use this.
+const nightStart=23,nightEnd=6
+export const nightStartClock=String(nightStart).padStart(2,'0')+':00',nightEndClock=String(nightEnd).padStart(2,'0')+':00'
+export const nightHours=nightStartClock+'–'+nightEndClock
 
 export function calendarPeriod(params) {
   const mode=['day','month','range'].includes(params?.get('mode'))?params.get('mode'):'week'
@@ -73,38 +77,199 @@ export function staffingPool(people){
   return people.filter(person=>person.role==='employee'||person.role==='manager'&&!employeeTeams.has(person.team_id))
 }
 
-function nightMs(from,until){
+export function nightMs(from,until){
   let total=0
   for(let cursor=from;cursor<until;){
     const dayStart=Math.floor(cursor/millisPerDay)*millisPerDay,dayEnd=dayStart+millisPerDay
-    total+=Math.max(0,Math.min(until,dayStart+6*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+22*3600000))
+    total+=Math.max(0,Math.min(until,dayStart+nightEnd*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+nightStart*3600000))
     cursor=Math.min(until,dayEnd)
   }
   return total
 }
 
+// What a person has done so far, in minutes. "hard" and "night" leave out standby that allows sleep,
+// "tasks" counts each task on its own, and "turns" only the tasks of a rotation.
+const noLoad=()=>({minutes:0,hard:0,night:0,sleepNight:0,turns:new Map(),tasks:new Map()})
+export function addLoad(load,{minutes,hard,night,sleepNight,turn,task},sign=1){
+  load.minutes+=sign*minutes
+  load.hard+=sign*hard
+  load.night+=sign*night
+  load.sleepNight+=sign*sleepNight
+  if(turn!==undefined)load.turns.set(turn,(load.turns.get(turn)||0)+sign*minutes)
+  if(task!==undefined)load.tasks.set(task,(load.tasks.get(task)||0)+sign*minutes)
+}
+
 // Someone who joined later starts from the average load the team had at that moment, not from zero.
 // Work done before joining is replaced by that average, so it is not counted twice.
 function startingLoads(candidates,normalPool,worked){
-  const sum=(candidate,until)=>(worked.get(candidate.person.id)||[]).reduce((load,item)=>
-    item.start>=candidate.joined&&item.start<until?{minutes:load.minutes+item.minutes,night:load.night+item.night}:load,
-    {minutes:candidate.minutes,night:candidate.night})
+  const sum=(candidate,until)=>{
+    const load={...candidate.load,turns:new Map(candidate.load.turns),tasks:new Map(candidate.load.tasks)}
+    for(const item of worked.get(candidate.person.id)||[])if(item.start>=candidate.joined&&item.start<until)addLoad(load,item)
+    return load
+  }
   for(const team of candidates.values())for(const candidate of [...team].sort((a,b)=>a.joined<b.joined?-1:a.joined>b.joined?1:0)){
     const peers=team.filter(peer=>normalPool.has(peer.person.id)&&peer.joined<candidate.joined).map(peer=>sum(peer,candidate.joined))
     if(!peers.length)continue
-    candidate.minutes=peers.reduce((total,load)=>total+load.minutes,0)/peers.length
-    candidate.night=peers.reduce((total,load)=>total+load.night,0)/peers.length
+    const averages=key=>new Map([...new Set(peers.flatMap(load=>[...load[key].keys()]))].map(id=>[id,average(load=>load[key].get(id)||0)]))
+    const average=read=>peers.reduce((total,load)=>total+read(load),0)/peers.length
+    candidate.load={minutes:average(load=>load.minutes),hard:average(load=>load.hard),night:average(load=>load.night),sleepNight:average(load=>load.sleepNight),
+      turns:averages('turns'),tasks:averages('tasks')}
   }
 }
 
-export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[]) {
+// The longest automatic shift of a task that has no ceiling of its own.
+export const defaultCeilingMinutes=240
+
+// Standby tasks that take their people straight from another task: task id to the id of the task before it.
+export function rotationLinks(tasks){
+  const byId=new Map(tasks.filter(task=>task.headcount&&!task.all_present).map(task=>[task.id,task]))
+  return new Map([...byId.values()].filter(task=>byId.get(task.follows_task_id)?.team_id===task.team_id)
+    .map(task=>[task.id,task.follows_task_id]))
+}
+
+// What one person is booked for, kept by day so that long schedules stay quick to search.
+export class Diary {
+  #days=new Map()
+  #items=new Set()
+  add(item){
+    this.#items.add(item)
+    for(let day=Math.floor(item.start/millisPerDay);day<=Math.floor(item.stop/millisPerDay);day++){
+      if(!this.#days.has(day))this.#days.set(day,new Set())
+      this.#days.get(day).add(item)
+    }
+  }
+  delete(item){
+    this.#items.delete(item)
+    for(let day=Math.floor(item.start/millisPerDay);day<=Math.floor(item.stop/millisPerDay);day++)this.#days.get(day)?.delete(item)
+  }
+  // Everything close enough to matter for the rest before and after this shift.
+  near(shift,margin=8*3600000){
+    const found=new Set()
+    for(let day=Math.floor((shift.start-margin)/millisPerDay);day<=Math.floor((shift.stop+margin)/millisPerDay);day++)
+      for(const item of this.#days.get(day)||[])found.add(item)
+    return found
+  }
+  [Symbol.iterator](){return this.#items.values()}
+}
+
+const restMs=8*3600000
+// The longest stretch of active work without rest, in one task or across tasks that follow each other.
+const activeMinutes=480
+// A night's sleep. Standby that allows sleep is planned in stretches of at least this length when the ceiling allows it.
+const sleepMinutes=360
+// A rotation with standby that allows sleep: at most this long on duty in one stretch, standby included, and then
+// at least this long fully off. The planner aims for more time off when there are enough people. A manager can set
+// other limits. Only an open place can make a stretch longer, and never longer than a day.
+export const defaultStretchMinutes=1080,defaultOffMinutes=240,longestStretchMinutes=1440
+const standbyLabel=task=>task.standby?`<small class="standby-label">${task.sleep?'כוננות עם שינה':'כוננות'}</small>`:''
+export const allowsSleep=task=>Boolean(task?.standby&&task.sleep)
+
+// The rest rules for a set of tasks. A person is in one place at a time and gets 8 hours of rest between active shifts.
+// Standby that allows sleep is not active work. Standby that does not is active work, but it may start straight after
+// the task it follows, up to 8 active hours in a row. Where a rotation has standby that allows sleep, the whole
+// stretch on duty is limited too. A break shorter than the time off does not end a stretch.
+export function restRules(tasks){
+  const links=rotationLinks(tasks),byId=new Map(tasks.map(task=>[task.id,task]))
+  const resting=item=>allowsSleep(byId.get(item.task?.id))
+  const follows=(a,b)=>a.stop===b.start&&b.task!==undefined&&links.has(b.task.id)&&links.get(b.task.id)===a.task?.id
+  const overlaps=(a,b)=>a.start<b.stop&&b.start<a.stop
+  const conflicts=(a,b)=>overlaps(a,b)||!resting(a)&&!resting(b)&&a.start<b.stop+restMs&&b.start<a.stop+restMs&&!follows(a,b)&&!follows(b,a)
+  // Whether a shift can join what a person already has. Only the nearest active items count,
+  // so someone who works through a rotation is not blocked by its first shift.
+  const limits=stretchLimits(tasks)
+  // The unbroken stretch on duty that this shift would be part of.
+  function stretch(diary,shift,off=limits.off) {
+    const items=[...diary.near(shift,2*longestStretchMinutes*60000)].filter(item=>item!==shift)
+    const later=items.filter(item=>item.start>=shift.stop).sort((a,b)=>a.start-b.start)
+    const earlier=items.filter(item=>item.stop<=shift.start).sort((a,b)=>b.stop-a.stop)
+    let {start,stop}=shift
+    const before=[],after=[]
+    for(const item of later){if(item.start-stop>=off)break;stop=Math.max(stop,item.stop);after.push(item)}
+    for(const item of earlier){if(start-item.stop>=off)break;start=Math.min(start,item.start);before.push(item)}
+    return {length:stop-start,before,after}
+  }
+  // "longest" is the limit for one stretch. The last resort before an open place allows more.
+  const clashes=(diary,shift,longest=limits?.longest,off=limits?.off)=>restClash(diary,shift)||Boolean(limits)&&stretch(diary,shift,off).length>longest
+  function restClash(diary,shift) {
+    const active=[]
+    for(const item of diary.near(shift,restMs)){
+      if(overlaps(item,shift))return true
+      if(!resting(item))active.push(item)
+    }
+    if(resting(shift)||!active.length)return false
+    let length=shift.stop-shift.start
+    for(const forward of [false,true]){
+      let edge=shift
+      const side=active.filter(item=>forward?item.start>=shift.stop:item.stop<=shift.start)
+        .sort((a,b)=>forward?a.start-b.start:b.stop-a.stop)
+      for(const [i,item] of side.entries()){
+        if(forward?follows(edge,item):follows(item,edge)){length+=item.stop-item.start;edge=item}
+        else{
+          if(!i&&conflicts(edge,item))return true
+          break
+        }
+      }
+    }
+    return length>activeMinutes*60000
+  }
+  // What a person would have to give up to take this shift.
+  function inTheWay(diary,shift) {
+    const found=new Set([...diary.near(shift)].filter(other=>conflicts(shift,other)))
+    if(limits&&!found.size){
+      const {length,before,after}=stretch(diary,shift)
+      if(length>limits.longest)for(const item of after.length?after:before)found.add(item)
+    }
+    return found
+  }
+  return {links,resting,follows,conflicts,clashes,inTheWay,limits}
+}
+
+// The strictest limits among the rotations of these tasks, in milliseconds, or null when nobody may sleep on standby.
+export function stretchLimits(tasks){
+  const links=rotationLinks(tasks),byId=new Map(tasks.map(task=>[task.id,task])),firsts=new Set()
+  for(const id of links.keys()){
+    if(!allowsSleep(byId.get(id)))continue
+    let first=id
+    for(let steps=0;links.has(first)&&steps<links.size;steps++)first=links.get(first)
+    firsts.add(byId.get(first))
+  }
+  if(!firsts.size)return null
+  const least=Math.max(...[...firsts].map(task=>task.off_minutes||defaultOffMinutes))*60000
+  return {least,longest:Math.min(...[...firsts].map(task=>task.stretch_minutes||defaultStretchMinutes))*60000,
+    off:Math.max(least,...[...firsts].map(task=>task.off_minutes?0:(task.aim_minutes||0)*60000))}
+}
+
+// All tasks of a rotation change shifts at the same moments, set by the first task.
+function rotationGrid(first,rotation,date){
+  const minutes=time=>Number(time.slice(0,2))*60+Number(time.slice(3))
+  const [from,to]=first.start_at?['00:00','24:00']:[first.start_time,first.end_time]
+  const length=minutes(to)-minutes(from),ceiling=first.ceiling_minutes||defaultCeilingMinutes
+  const active=rotation.filter(task=>!allowsSleep(task)).length
+  const longest=Math.min(ceiling,active>1?activeMinutes/active:rotation.some(allowsSleep)?sleepMinutes:ceiling)
+  return {anchor:Date.parse(date+'T'+from+'Z'),duration:(first.day_minutes?.get(date)||first.max_shift_minutes||Math.ceil(length/Math.ceil(length/longest)))*60000}
+}
+
+// When someone is away, in the same local time as shifts. Without exact times it is whole days.
+export const absenceSpan=({starts,stops,start_date,end_date})=>
+  ({starts:starts??Date.parse(start_date+'T00:00Z'),stops:stops??Date.parse(end_date+'T00:00Z')+millisPerDay})
+
+export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],{previous=null,hold=()=>false,activeFirst=false,relax=false,improve=null}={}) {
   const shifts=[]
   const hour=3600000
   const candidates=new Map()
   const normalPool=new Set(staffingPool(people).map(person=>person.id))
   for(const person of people.filter(person=>['employee','manager'].includes(person.role))){
     if(!candidates.has(person.team_id))candidates.set(person.team_id,[])
-    candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,minutes:0,night:0,lastEnd:-Infinity})
+    candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,load:noLoad()})
+  }
+  const rules=restRules(tasks),{links,resting}=rules,taskById=new Map(tasks.map(task=>[task.id,task]))
+  const clashes=(diary,shift)=>rules.clashes(diary,shift,relax&&rules.limits?longestStretchMinutes*60000:undefined)
+  const rotating=new Set([...links.keys(),...links.values()])
+  // The path from a task back to the first task of its rotation.
+  const pathToFirst=id=>{
+    const path=[id]
+    while(links.has(path.at(-1))&&!path.includes(links.get(path.at(-1))))path.push(links.get(path.at(-1)))
+    return path
   }
   const lockedUntil=new Map()
   for(const row of locked)lockedUntil.set(row.task_id,Math.max(row.stops,lockedUntil.get(row.task_id)??-Infinity))
@@ -113,14 +278,21 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     if(!unavailable.has(absence.account_id))unavailable.set(absence.account_id,[])
     unavailable.get(absence.account_id).push(absence)
   }
-  const isAbsent=(person,date)=>(unavailable.get(person.id)||[]).some(absence=>absence.start_date<=date&&date<=absence.end_date)
+  const isAbsent=(person,shift)=>(unavailable.get(person.id)||[]).some(absence=>{
+    const {starts,stops}=absenceSpan(absence)
+    return shift.start<stops&&shift.stop>starts
+  })
+  // Someone who leaves for part of the day still works the rest of it.
+  const isAwayAll=(person,start,stop)=>(unavailable.get(person.id)||[]).some(absence=>{
+    const {starts,stops}=absenceSpan(absence)
+    return starts<=start&&stop<=stops
+  })
   for(const task of tasks){
     if(!task.headcount)continue
     const last=asDate(task.end_date<end?task.end_date:end)
     for(let day=asDate(task.start_date);day<=last;day=plus(day,1)){
       const date=dateKey(day),window=taskWindowOnDay(task,date)
       if(!window)continue
-      const midnight=Date.parse(date+'T00:00Z')
       const begin=Date.parse(date+'T'+window[0]+'Z')
       const finish=Date.parse(date+'T'+window[1]+'Z')
       const concurrent=tasks.filter(other=>other.headcount&&other.team_id===task.team_id).reduce((needed,other)=>{
@@ -128,63 +300,72 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
         return overlap&&overlap[0]<window[1]&&overlap[1]>window[0]?needed+other.headcount:needed
       },0)
       const teamMembers=candidates.get(task.team_id)||[]
-      const present=teamMembers.filter(({person})=>!isAbsent(person,date))
+      const present=teamMembers.filter(({person})=>!(task.all_present?isAbsent(person,{start:begin,stop:finish}):isAwayAll(person,begin,finish)))
       const available=present.filter(({person})=>normalPool.has(person.id)).length
-      const minimumSegments=Math.ceil((finish-begin)/(8*hour))
+      // The rest rule keeps one person off consecutive shifts, so limiting the shift limits the person.
+      const longest=(task.ceiling_minutes||defaultCeilingMinutes)*60000
+      const minimumSegments=Math.ceil((finish-begin)/longest)
       const rotations=available>=2*concurrent&&finish-begin>=4*hour?2:1
       const automaticMinutes=Math.ceil((finish-begin)/60000/Math.max(minimumSegments,rotations))
-      const shiftDuration=task.all_present?finish-begin:(task.max_shift_minutes||automaticMinutes)*60000
-      for(let segment=begin;segment<finish;segment+=shiftDuration){
+      const first=pathToFirst(task.id).at(-1)
+      const grid=rotating.has(task.id)?rotationGrid(taskById.get(first),tasks.filter(other=>pathToFirst(other.id).at(-1)===first),date):null
+      const shiftDuration=task.all_present?finish-begin:grid?grid.duration:(task.day_minutes?.get(date)||task.max_shift_minutes||automaticMinutes)*60000
+      const beforeBegin=grid?((begin-grid.anchor)%shiftDuration+shiftDuration)%shiftDuration:0
+      for(let segment=begin-beforeBegin;segment<finish;segment+=shiftDuration){
         const stop=Math.min(segment+shiftDuration,finish)
         // Time already covered by a locked shift of this task is not planned again.
-        const start=Math.max(segment,lockedUntil.get(task.id)??segment)
+        const start=Math.max(segment,begin,lockedUntil.get(task.id)??segment)
         if(start>=stop)continue
-        const night=Math.max(0,Math.min(stop,midnight+6*hour)-start)+Math.max(0,stop-Math.max(start,midnight+22*hour))
+        const night=nightMs(start,stop)
         shifts.push({task,date,start,stop,night,
           excused:task.all_present?teamMembers.length-present.length:0,
           required:task.all_present?present.length:task.headcount})
       }
     }
   }
-  shifts.sort((a,b)=>a.start-b.start||Boolean(b.task.all_present)-Boolean(a.task.all_present)||a.task.id-b.task.id)
+  // The first task of a rotation picks before the tasks after it, because its people stay on for the whole rotation.
+  const position=new Map(tasks.map(task=>[task.id,pathToFirst(task.id).length]))
+  // With "activeFirst", standby gets only the people that active tasks leave free in the whole period.
+  shifts.sort((a,b)=>(activeFirst?Boolean(a.task.standby)-Boolean(b.task.standby):0)||a.start-b.start||Boolean(b.task.all_present)-Boolean(a.task.all_present)||
+    position.get(a.task.id)-position.get(b.task.id)||a.task.id-b.task.id)
   const overridesByKey=new Map(overrides.map(row=>[shiftKey(row.task_id,row.starts,row.stops),row.people]))
   const reservations=new Map()
-  const rest=8*hour
-  const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest
+  const diaryOf=id=>{
+    if(!reservations.has(id))reservations.set(id,new Diary())
+    return reservations.get(id)
+  }
   for(const event of events){
-    const booked=reservations.get(event.id)||[]
-    booked.push({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
-    reservations.set(event.id,booked)
+    diaryOf(event.id).add({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
   }
   const everyone=new Map([...candidates.values()].flat().map(candidate=>[candidate.person.id,candidate]))
   const worked=new Map()
-  const remember=(id,start,stop,night)=>{
-    if(!worked.has(id))worked.set(id,[])
-    worked.get(id).push({start,minutes:(stop-start)/60000,night:night/60000})
+  const loadOf=({start,stop,task,night=nightMs(start,stop)})=>{
+    const minutes=(stop-start)/60000,asleep=resting({task})
+    return {minutes,hard:asleep?0:minutes,night:asleep?0:night/60000,sleepNight:asleep?night/60000:0,turn:rotating.has(task?.id)?task.id:undefined,task:task?.id}
   }
+  const remember=(id,item)=>{
+    if(!worked.has(id))worked.set(id,[])
+    worked.get(id).push({start:item.start,...loadOf(item)})
+  }
+  const lockedItem=row=>({start:row.starts,stop:row.stops,task:{id:row.task_id}})
   for(const row of locked)for(const id of row.people){
-    const booked=reservations.get(id)||[]
-    booked.push({start:row.starts,stop:row.stops})
-    reservations.set(id,booked)
-    remember(id,row.starts,row.stops,row.night)
+    diaryOf(id).add({start:row.starts,stop:row.stops,task:{id:row.task_id}})
+    remember(id,lockedItem(row))
   }
   const activities=events.map(event=>({id:event.id,start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')}))
     .sort((a,b)=>a.start-b.start)
-  for(const activity of activities)remember(activity.id,activity.start,activity.stop,nightMs(activity.start,activity.stop))
+  for(const activity of activities)remember(activity.id,activity)
   startingLoads(candidates,normalPool,worked)
-  const add=(id,start,minutes,night)=>{
+  const add=(id,item)=>{
     const candidate=everyone.get(id)
-    if(!candidate||start<candidate.joined)return
-    candidate.minutes+=minutes
-    candidate.night+=night
+    if(candidate&&item.start>=candidate.joined)addLoad(candidate.load,loadOf(item))
   }
-  for(const row of locked)for(const id of row.people)add(id,row.starts,(row.stops-row.starts)/60000,row.night/60000)
+  for(const row of locked)for(const id of row.people)add(id,lockedItem(row))
   // An activity counts from a week ahead, so a distant one does not change the shifts planned now.
   let counted=0
   const countActivities=moment=>{
     for(;counted<activities.length&&activities[counted].start<=moment+7*millisPerDay;counted++){
-      const {id,start,stop}=activities[counted]
-      add(id,start,(stop-start)/60000,nightMs(start,stop)/60000)
+      add(activities[counted].id,activities[counted])
     }
   }
   for(const shift of shifts){
@@ -195,32 +376,147 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     for(const candidate of candidates.get(shift.task.team_id)||[]){
       if(shift.pinned.length>=shift.task.headcount)break
       const person=candidate.person
-      if(!selected.includes(person.id)||isAbsent(person,shift.date))continue
-      const booked=reservations.get(person.id)||[]
-      if(booked.some(other=>conflicts(shift,other)))continue
-      booked.push(shift)
-      reservations.set(person.id,booked)
+      if(!selected.includes(person.id)||isAbsent(person,shift))continue
+      const diary=diaryOf(person.id)
+      if(rules.clashes(diary,shift,undefined,rules.limits?.least))continue
+      diary.add(shift)
       shift.pinned.push(candidate)
     }
   }
+  // People stay in the shifts to hold as long as the rules allow it. In the others they only come first.
+  if(previous)for(const shift of shifts){
+    if(shift.pinned||!hold(shift))continue
+    const before=previous.get(shiftKey(shift.task.id,shift.start,shift.stop))
+    shift.kept=[]
+    if(before||shift.task.all_present)for(const candidate of candidates.get(shift.task.team_id)||[]){
+      const person=candidate.person
+      if(shift.kept.length>=shift.required)break
+      if(!shift.task.all_present&&!(before.includes(person.id)&&normalPool.has(person.id))||isAbsent(person,shift))continue
+      const diary=diaryOf(person.id)
+      if(clashes(diary,shift))continue
+      diary.add(shift)
+      shift.kept.push(candidate)
+    }
+  }
+  const before=new Map()
+  if(previous)for(const shift of shifts)if(!shift.kept)for(const id of previous.get(shiftKey(shift.task.id,shift.start,shift.stop))||[]){
+    if(!before.has(id))before.set(id,[])
+    before.get(id).push(shift)
+  }
+  // Best is someone who already has this shift, then someone who gives up nothing for it.
+  const disturbance=(id,shift)=>{
+    const own=before.get(id)||[]
+    return own.includes(shift)?0:own.some(other=>other.start>=shift.start&&rules.conflicts(shift,other))?2:1
+  }
+  // Turns at this task come first, then nights for a night shift, then all the hours.
+  const byLoad=shift=>{
+    const {turn,night,hard}=loadOf(shift)
+    return (a,b)=>(turn===undefined?0:(a.turns.get(turn)||0)-(b.turns.get(turn)||0))||(night?a.night-b.night:0)||
+      (hard?a.hard-b.hard:0)||a.minutes-b.minutes
+  }
+  // Who finished each shift, by task and end time, for the standby task that follows it.
+  const finished=new Map(locked.map(row=>[row.task_id+':'+row.stops,row.people]))
   for(const shift of shifts){
     countActivities(shift.start)
+    const arriving=new Set(links.has(shift.task.id)?finished.get(links.get(shift.task.id)+':'+shift.start):[])
     const available=(candidates.get(shift.task.team_id)||[]).filter(candidate=>
-      (shift.task.all_present||normalPool.has(candidate.person.id))&&candidate.lastEnd+rest<=shift.start&&!isAbsent(candidate.person,shift.date)&&
-      !(reservations.get(candidate.person.id)||[]).some(other=>conflicts(shift,other)))
-    available.sort((a,b)=>(shift.night?a.night-b.night:0)||a.minutes-b.minutes||a.person.id.localeCompare(b.person.id))
+      (shift.task.all_present||normalPool.has(candidate.person.id))&&!isAbsent(candidate.person,shift)&&
+      !clashes(diaryOf(candidate.person.id),shift))
+    // Someone who has just finished another shift goes home first when others are free.
+    const justFinished=new Set(available.filter(({person})=>!arriving.has(person.id)&&
+      [...diaryOf(person.id).near(shift,0)].some(item=>item.stop===shift.start)).map(({person})=>person.id))
+    const cost=new Map(before.size?available.map(({person})=>[person.id,disturbance(person.id,shift)]):[])
+    available.sort((a,b)=>arriving.has(b.person.id)-arriving.has(a.person.id)||
+      (cost.size?cost.get(a.person.id)-cost.get(b.person.id):0)||justFinished.has(a.person.id)-justFinished.has(b.person.id)||
+      byLoad(shift)(a.load,b.load)||a.person.id.localeCompare(b.person.id))
     const assigned=shift.pinned?
       [...shift.pinned,...available.slice(0,shift.pinnedCount-shift.pinned.length)]:
-      available.slice(0,shift.required)
+      [...shift.kept||[],...available.slice(0,shift.required-(shift.kept?.length||0))]
     for(const candidate of assigned){
-      candidate.lastEnd=shift.stop
-      candidate.minutes+=(shift.stop-shift.start)/60000
-      candidate.night+=shift.night/60000
+      diaryOf(candidate.person.id).add(shift)
+      addLoad(candidate.load,loadOf(shift))
     }
     shift.people=assigned.map(candidate=>candidate.person)
+    finished.set(shift.task.id+':'+shift.stop,shift.people.map(person=>person.id))
     shift.missing=shift.required-assigned.length
   }
+  improve?.({shifts,candidates,normalPool,reservations,rules,isAbsent,loadOf})
   return shifts
+}
+
+const minuteOfDay=time=>Number(time.slice(0,2))*60+Number(time.slice(3))
+const onLine=window=>`--from:${+(minuteOfDay(window[0])/14.4).toFixed(3)}%;--span:${+((minuteOfDay(window[1])-minuteOfDay(window[0]))/14.4).toFixed(3)}%`
+const localClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+const missingLabel=count=>count===1?'חסר מקום אחד':`חסרים ${count} מקומות`
+const fullName=person=>person.first_name+' '+person.last_name
+// Some teams register the team as everyone's last name. Repeating it in every shift only hides the other names.
+const nameInTeam=(person,team)=>person.last_name===team&&person.first_name?person.first_name:fullName(person)
+// How many lines the names of a row need in a lane of this width, so that nobody is cut off.
+function nameLines(items,laneWidth){
+  let most=2
+  for(const {task,window,shift} of items)if(shift){
+    const room=(minuteOfDay(window[1])-minuteOfDay(window[0]))/1440*laneWidth-16
+    let lines=1,used=0
+    for(const person of shift.people){
+      const width=(nameInTeam(person,task.team_name).length+2)*6.3
+      if(used&&used+width>room){lines++;used=0}
+      used+=width
+    }
+    most=Math.max(most,lines)
+  }
+  return Math.min(most,5)
+}
+
+// Tasks in a fixed order, so a task keeps its row in the week overview and in every day.
+function taskRows(days,itemsFor){
+  const rows=new Map()
+  for(const date of days)for(const item of itemsFor(date)){
+    if(!rows.has(item.task.id))rows.set(item.task.id,{task:item.task,days:new Map()})
+    const row=rows.get(item.task.id)
+    if(!row.days.has(date))row.days.set(date,[])
+    row.days.get(date).push(item)
+  }
+  return [...rows.values()].sort((a,b)=>a.task.team_id-b.task.team_id||a.task.id-b.task.id)
+}
+
+// The whole week at a glance: when each task runs and where people are missing. Names are in the day below.
+function renderWeekOverview({days,rows,eventsOn,absencesOn,dayHref,todayKey,shownDay}){
+  const cells=render=>days.map(date=>`<td data-day="${date}"${date===shownDay?' class="is-shown"':''}>${render(date)}</td>`).join('')
+  const bars=items=>items?`<div class="week-bars">${items.map(({window,shift})=>{
+    const missing=shift?.missing||0
+    return `<i style="${onLine(window)}" title="${window.join('–')}${missing?` · חסרים ${missing}`:''}"${missing?' class="has-gap"':shift?'':' class="is-open"'}>${missing?`<b>${missing}</b>`:''}</i>`
+  }).join('')}</div>`:''
+  const counted=(label,on)=>days.some(date=>on(date).length)?`<tr class="week-count"><th scope="row">${label}</th>${cells(date=>on(date).length||'')}</tr>`:''
+  return `<div class="week-overview"><table><thead><tr><td></td>${days.map(date=>{
+    const day=asDate(date)
+    return `<th scope="col" data-day="${date}"${date===shownDay?' class="is-shown"':''}><a href="${dayHref(date)}"${date===shownDay?' aria-current="true"':''}${date===todayKey?' class="is-today"':''} aria-label="${dayTitle.format(day)}"><span>${weekday.format(day).replace('יום ','')}</span> <b>${day.getUTCDate()}</b></a></th>`
+  }).join('')}</tr></thead><tbody>${rows.map(({task,days:byDay})=>
+    `<tr class="${teamTone(task.team_id)}"><th scope="row" title="${escape(task.title)}">${escape(task.title)}</th>${cells(date=>bars(byDay.get(date)))}</tr>`).join('')}
+    ${counted('פעילויות',eventsOn)}${counted('היעדרויות',absencesOn)}</tbody></table></div>`
+}
+
+// One day along a 24 hour axis. Tasks that run at the same time are one above the other, with the people inside.
+function renderDayLine({date,rows,eventsOn,absencesOn,shiftHref,todayKey,selected,showTeam,hidden,viewer}){
+  const present=rows.filter(row=>row.days.has(date)),events=eventsOn(date),absences=absencesOn(date)
+  const missing=present.flatMap(row=>row.days.get(date)).reduce((sum,{shift})=>sum+(shift?.missing||0),0)
+  const block=(task,{window,shift})=>{
+    const time=`<bdi class="line-time" dir="ltr">${window[0]}<span>–${window[1]}</span></bdi>`
+    if(!shift)return `<li class="is-open" style="${onLine(window)}"><div>${time}<small>שיבוץ טרם הופעל</small></div></li>`
+    const names=shift.people.map(p=>`<span${p.id===viewer?' class="is-me"':''}>${escape(nameInTeam(p,task.team_name))}</span>`)
+    const title=[window.join('–'),escape(task.title),shift.people.map(p=>escape(fullName(p))).join(', ')||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · ')
+    return `<li class="workspace-shift-card${shift.missing?' has-gap':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
+      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span></a></li>`
+  }
+  const now=date===todayKey?`<span class="line-now" style="--from:${+(minuteOfDay(localClock.format(new Date()))/14.4).toFixed(2)}%" title="עכשיו"></span>`:''
+  const extra=(label,items)=>items.length?`<div class="line-row line-extra"><div class="line-task"><strong>${label}</strong></div><ul>${items.join('')}</ul></div>`:''
+  return `<section class="day-line" id="day-${date}" data-day-line="${date}" aria-label="${dayTitle.format(asDate(date))}"${hidden?' hidden':''}>
+    <div class="line-title"><h3>${dayTitle.format(asDate(date))}</h3>${missing?`<strong class="line-gap">${missingLabel(missing)}</strong>`:''}</div>
+    ${present.length||events.length||absences.length?`<div class="line-board">${present.length?`<div class="line-axis" aria-hidden="true"><div>${[0,4,8,12,16,20].map(hour=>`<span style="--from:${hour/.24}%">${String(hour).padStart(2,'0')}:00</span>`).join('')}</div></div>`:''}
+    ${present.map(({task,days})=>`<div class="line-row ${teamTone(task.team_id)}"><div class="line-task"><strong>${escape(task.title)}</strong>${standbyLabel(task)}${showTeam?`<small>${escape(task.team_name)}</small>`:''}</div><ul class="line-lane" style="--lines:${nameLines(days.get(date),1080)};--lines-narrow:${nameLines(days.get(date),620)}">${days.get(date).map(item=>block(task,item)).join('')}${now?`<li class="line-now-mark" aria-hidden="true">${now}</li>`:''}</ul></div>`).join('')}
+    ${extra('פעילויות',events.map(event=>{
+      const waiting=event.my_reply==='pending',sameDay=event.start_at.slice(0,10)===event.end_at.slice(0,10)
+      return `<li class="line-chip workspace-one-off ${teamTone(event.team_id)}">${sameDay?`<bdi dir="ltr">${event.start_at.slice(11)}–${event.end_at.slice(11)}</bdi>`:timeSpan(event.start_at,event.end_at)} <strong>${escape(event.title)}</strong>${waiting?' <a href="/notifications">מענה לזימון</a>':''}</li>`
+    }))}${extra('היעדרויות',absences.map(item=>`<li class="line-chip workspace-absence">${escape(item.first_name+' '+item.last_name)}</li>`))}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
 }
 
 export function renderWorkspaceCalendar(workspace,account,context,params) {
@@ -262,7 +558,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     `<li><bdi>${changeTime.format(change.at)}</bdi> · ${changeLabels[change.action]||''}${change.actor?' · '+escape(change.actor):''}<br>${nameList(change.before)} ← ${nameList(change.after)}</li>`).join('')}</ol></details>`:''
   const editor=selected?`<dialog open class="panel shift-dialog" id="shift-editor" aria-labelledby="shift-title">
     <div class="shift-dialog-heading"><h2 id="shift-title">${escape(selected.task.title)}</h2><a class="dialog-close" href="${calendarLink}" data-shift-close aria-label="סגירה"></a></div>
-    <p><span class="team-chip ${teamTone(selected.task.team_id)}">${escape(selected.task.team_name)}</span> ${dateSpan(selected.date)} · <bdi dir="ltr">${shiftClock(selected.start,selected.date)}–${shiftClock(selected.stop,selected.date)}</bdi></p>
+    <p><span class="team-chip ${teamTone(selected.task.team_id)}">${escape(selected.task.team_name)}</span>${standbyLabel(selected.task)} ${dateSpan(selected.date)} · <bdi dir="ltr">${shiftClock(selected.start,selected.date)}–${shiftClock(selected.stop,selected.date)}</bdi></p>
     ${attendance}${lockNote}
     ${personal?'':`<p>שובצו ${selected.people.length} מתוך ${selected.required}${selected.missing?` · <strong class="workspace-staffing-gap">חסרים: ${selected.missing}</strong>`:''}</p>
     ${selected.people.length?`<ul class="shift-people">${selected.people.map(p=>`<li>${escape(p.first_name)} ${escape(p.last_name)}</li>`).join('')}</ul>`:selected.task.all_present?'<p>אין משתתפים משובצים.</p>':'<p>המשבצת פנויה.</p>'}`}
@@ -280,6 +576,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const href=day=>`/calendar?mode=${mode}&amp;scope=${scope}&amp;date=${dateKey(day)}`
   const periods={day:'יומי',week:'שבועי',month:'חודשי',range:'טווח תאריכים'}
   const stepLabels={day:['היום הקודם','היום הבא'],week:['השבוע הקודם','השבוע הבא'],month:['החודש הקודם','החודש הבא']}[mode]
+  // A personal week holds few items, so it keeps the detailed cards.
+  const compact=!personal&&mode!=='month'
   const title=mode==='day'?dayTitle.format(start):mode==='month'?monthTitle.format(start):labels.formatRange(start,end)
   const showsToday=start<=current&&current<=end
   const toolbar=`<div class="view-toolbar">
@@ -292,18 +590,20 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const controls=`<form class="view-form" method="get" action="/calendar" data-auto-submit><input type="hidden" name="mode" value="${mode}">
     <label>לוח<select name="scope">${choices.map(([id,text])=>`<option value="${id}"${id===scope?' selected':''}>${escape(text)}</option>`).join('')}</select></label>${mode==='day'?workspacePicker({name:'date',label:'תאריך',kind:'date',value:startKey}):`<input type="hidden" name="date" value="${anchorKey}">`}
     ${mode==='range'?workspacePicker({name:'from',label:'מתאריך',kind:'date',value:params?.get('from')||startKey,next:'to'})+workspacePicker({name:'to',label:'עד תאריך',kind:'date',value:params?.get('to')||endKey}):''}<button>הצגה</button><a class="view-link" href="${workloadLink}">עומסים בטווח הזה</a></form>`
-  const legend=owner&&!team&&teams.length>1?`<nav class="team-legend" aria-label="סינון הלוח לפי צוות">${teams.map(item=>
+  const legend=owner&&!team&&teams.length>1&&!compact&&!personal?`<nav class="team-legend" aria-label="סינון הלוח לפי צוות">${teams.map(item=>
     `<a class="team-chip ${teamTone(item.id)}" href="/calendar?mode=${mode}&amp;scope=team-${item.id}&amp;date=${anchorKey}${mode==='range'?`&amp;from=${startKey}&amp;to=${endKey}`:''}">${escape(item.name)}</a>`).join('')}</nav>`:''
+  const itemsFor=date=>[
+    ...personal?[]:tasks.flatMap(task=>{const window=task.headcount?null:taskWindowOnDay(task,date);return window?[{task,window}]:[]}),
+    ...(shiftsByDay.get(date)||[]).map(shift=>({task:shift.task,window:[shiftClock(shift.start,date),shiftClock(shift.stop,date)],shift}))
+  ].sort((a,b)=>a.window[0].localeCompare(b.window[0]))
   const days=[],strip=[]
   for(let day=start;day<=end;day=plus(day,1)){
     const date=dateKey(day),after=dateKey(plus(day,1))+'T00:00'
-    const taskItems=personal?[]:tasks.flatMap(task=>{const window=task.headcount?null:taskWindowOnDay(task,date);return window?[{task,window}]:[]})
-    const shiftItems=(shiftsByDay.get(date)||[]).map(shift=>({task:shift.task,window:[shiftClock(shift.start,date),shiftClock(shift.stop,date)],shift}))
-    const items=[...taskItems,...shiftItems].sort((a,b)=>a.window[0].localeCompare(b.window[0])).map(({task,window,shift})=>{
+    const items=itemsFor(date).map(({task,window,shift})=>{
       const names=shift&&!personal&&shift.people.length?`<small class="event-people">${shift.people.map(p=>escape(p.first_name)+' '+escape(p.last_name)).join(', ')}</small>`:''
       const gap=shift&&!personal&&shift.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${shift.missing}</strong>`:
         !shift?'<small>שיבוץ טרם הופעל</small>':''
-      const content=`<bdi dir="ltr">${escape(window[0])}–${escape(window[1])}</bdi><strong>${escape(task.title)}</strong>${teamLabel(task)}${names}${gap}`
+      const content=`<bdi dir="ltr">${escape(window[0])}–${escape(window[1])}</bdi><strong>${escape(task.title)}</strong>${standbyLabel(task)}${teamLabel(task)}${names}${gap}`
       const link=shift?`${calendarLink}&amp;staff=${task.id}&amp;starts=${shift.start}&amp;stops=${shift.stop}#shift-editor`:''
       return `<li class="workspace-event ${teamTone(task.team_id)}${link?' workspace-shift-card':''}">${link?`<a class="workspace-shift-link" href="${link}">${content}</a>`:content}</li>`
     }).concat(
@@ -317,10 +617,27 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     const heading=`<span>${weekday.format(day)}</span> <b>${day.getUTCDate()}</b> <small>${monthShort.format(day)}</small>`
     days.push(`<section id="day-${date}" class="workspace-day${items.length?'':' is-empty'}"${date===dateKey(current)?' aria-current="date"':''}>${mode==='day'?'':`<h3><a href="${dayUrl}" aria-label="${dayTitle.format(day)}">${heading}</a></h3>`}${items.length?`<ul>${items.join('')}</ul>`:''}</section>`)
   }
+  const board=()=>{
+    const dates=[],todayKey=dateKey(current)
+    for(let day=start;day<=end;day=plus(day,1))dates.push(dateKey(day))
+    const eventsOn=date=>events.filter(event=>event.start_at<dateKey(plus(asDate(date),1))+'T00:00'&&event.end_at>date+'T00:00')
+    const absencesOn=date=>absences.filter(item=>item.start_date<=date&&date<=item.end_date)
+    const shared={eventsOn,absencesOn,todayKey}
+    const dayLine=(date,rows,hidden)=>renderDayLine({...shared,date,rows,hidden,selected,viewer:account.id,showTeam:owner&&!team,
+      shiftHref:shift=>shiftLink(shift,{...Object.fromEntries(viewParams),date:shift.date})})
+    if(mode==='day')return `<div class="schedule-board">${dayLine(startKey,taskRows(dates,itemsFor),false)}</div>`
+    const weeks=Array.from({length:Math.ceil(dates.length/7)},(_,week)=>dates.slice(week*7,week*7+7))
+    return weeks.map(days=>{
+      const rows=taskRows(days,itemsFor),shownDay=mode==='week'?anchorKey:null
+      const dayHref=date=>mode==='week'?href(asDate(date)):`/calendar?mode=day&amp;scope=${scope}&amp;date=${date}`
+      return `<div class="schedule-board"${mode==='week'?' data-week-board':''}>${renderWeekOverview({...shared,days,rows,dayHref,shownDay})}${mode==='week'?days.map(date=>dayLine(date,rows,date!==shownDay)).join(''):''}</div>`
+    }).join('')
+  }
   const blank=mode==='month'?'<div class="workspace-day workspace-day-pad" aria-hidden="true"></div>'.repeat(start.getUTCDay()):''
-  return `<section class="panel view-filters">${toolbar}${controls}</section>${legend}${editor}
+  const isEmpty=!(shiftsByDay.size||!personal&&tasks.some(task=>!task.headcount&&task.end_date>=startKey)||events.length||absences.length)
+  return `<section class="panel view-filters calendar-filters">${toolbar}${controls}</section>${legend}${editor}
     ${invalid?'<p class="formError" role="alert">בחרו טווח תאריכים תקין של עד 366 ימים.</p>':''}
-    ${shiftsByDay.size||!personal&&tasks.some(task=>!task.headcount&&task.end_date>=startKey)||events.length||absences.length?'':'<p class="panel empty">אין פריטים בלוח בטווח הזה.</p>'}${mode==='week'?`<nav class="day-strip" aria-label="מעבר ליום בשבוע">${strip.join('')}</nav>`:''}<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`
+    ${isEmpty?'<p class="panel empty">אין פריטים בלוח בטווח הזה.</p>':''}${mode==='week'&&!compact&&!isEmpty?`<nav class="day-strip" aria-label="מעבר ליום בשבוע">${strip.join('')}</nav>`:''}${compact||personal&&mode!=='month'&&isEmpty?isEmpty?'':board():`<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`}`
 }
 
 export function workloadTotals(workspace,account,context,first,last,team){
@@ -328,17 +645,39 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const totals=new Map()
   function forPerson(person){
     const key=person.team_id+':'+person.id
-    if(!totals.has(key))totals.set(key,{person,hours:0,night:0,eventHours:0,eventNight:0})
+    if(!totals.has(key))totals.set(key,{person,hours:0,night:0,eventHours:0,eventNight:0,standby:0,items:new Map()})
     return totals.get(key)
+  }
+  // Every hour added to a person's total is also added to one item, so the items always sum to the total.
+  function addItem(total,key,title,hours,night,event=false,standby=0){
+    const item=total.items.get(key)||{title,event,hours:0,night:0,standby:0}
+    item.standby+=standby
+    item.hours+=hours
+    item.night+=night
+    total.items.set(key,item)
   }
   for(const person of roster){
     if((!team||person.team_id===team.id)&&(context.role!=='employee'||person.id===account.id))forPerson(person)
   }
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
-  let covered=0,needed=0
+  let covered=0,needed=0,standbyHours=0
+  // The largest share one shift can add to each measure, by team. People cannot always be closer than that.
+  const oneShift=new Map()
+  function measure(shift){
+    const key=shift.task.team_id
+    if(!oneShift.has(key))oneShift.set(key,{active:0,night:0,all:0,tasks:new Map()})
+    const most=oneShift.get(key),hours=(shift.stop-shift.start)/3600000
+    most.all=Math.max(most.all,hours)
+    if(!shift.task.sleep){
+      most.active=Math.max(most.active,hours)
+      most.night=Math.max(most.night,shift.night/3600000)
+    }
+    if(!shift.task.all_present)most.tasks.set(shift.task.id,{title:shift.task.title,hours:Math.max(most.tasks.get(shift.task.id)?.hours||0,hours)})
+  }
   const person=context.role==='employee'?account.id:null
   for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last,person})){
+    measure(shift)
     covered+=shift.people.length
     needed+=shift.required
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
@@ -346,7 +685,16 @@ export function workloadTotals(workspace,account,context,first,last,team){
       if(context.role==='employee'&&person.id!==account.id)continue
       const total=forPerson(person)
       total.hours+=(shift.stop-shift.start)/3600000
+      // Standby that allows sleep is part of the total, but it is shown apart from active day and night hours.
+      if(shift.task.sleep){
+        const standby=(shift.stop-shift.start)/3600000
+        total.standby+=standby
+        standbyHours+=standby
+        addItem(total,'task-'+shift.task.id,shift.task.title,standby,0,false,standby)
+        continue
+      }
       total.night+=shift.night/3600000
+      addItem(total,'task-'+shift.task.id,shift.task.title,(shift.stop-shift.start)/3600000,shift.night/3600000)
     }
   }
   for(const assignment of workspace.eventAssignments(context,first,last,person)){
@@ -361,9 +709,26 @@ export function workloadTotals(workspace,account,context,first,last,team){
     const night=nightMs(from,until)/3600000
     total.night+=night
     total.eventNight+=night
+    addItem(total,'event-'+assignment.event_id,assignment.title,(until-from)/3600000,night,true)
   }
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
   const totalHours=entries.reduce((sum,total)=>sum+total.hours,0)
-  return {entries,maximum,totalHours,teamsWithoutStaff,covered,needed}
+  return {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,oneShift}
+}
+
+// The lowest and highest share in a team for each measure that planning keeps even, and whether one shift explains the gap.
+export function balanceSummary(members,most){
+  if(!most||members.length<2)return []
+  const row=(kind,label,read,shift)=>{
+    const values=members.map(read),low=Math.min(...values),high=Math.max(...values)
+    return {kind,label,low,high,even:high-low<=shift+0.01}
+  }
+  const standby=members.some(total=>total.standby)
+  return [
+    row('active',standby?'שעות פעילות':'סה״כ שעות',total=>total.hours-total.standby,most.active),
+    row('night','שעות לילה',total=>total.night,most.night),
+    ...[...most.tasks].map(([id,{title,hours}])=>row('task',title,total=>total.items.get('task-'+id)?.hours||0,hours)),
+    ...(standby?[row('all','סה״כ שעות כולל כוננות',total=>total.hours,most.all)]:[])
+  ]
 }

@@ -1,4 +1,6 @@
+import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
+import { Diary, defaultCeilingMinutes, restRules } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
@@ -46,7 +48,11 @@ export function accountWorkspace(db,clock=Date.now) {
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
     try {const result=callback();db.exec('COMMIT');return result}
-    catch(error){db.exec('ROLLBACK');throw error}
+    catch(error){
+      db.exec('ROLLBACK')
+      if(error instanceof PlanRefused)return error.message
+      throw error
+    }
   }
   // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
   function replacementPreview(event,movable){
@@ -75,11 +81,40 @@ export function accountWorkspace(db,clock=Date.now) {
       return error
     })
   }
+  const addCeilings=()=>db.prepare(`INSERT INTO account_task_ceilings SELECT s.task_id,? FROM account_task_staffing s
+    WHERE s.task_id NOT IN (SELECT task_id FROM account_task_ceilings) AND s.task_id NOT IN (SELECT task_id FROM account_task_coverage)
+      AND s.task_id NOT IN (SELECT task_id FROM account_task_full_attendance)`).run(defaultCeilingMinutes).changes
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
+    openPlaces:()=>shifts.openPlaces(),
+    explainGaps:team=>shifts.explainGaps(team),
+    // How long people are on duty without a real break, for the teams that this person can see.
+    stretches:(context,range)=>shifts.stretches(context,range),
+    passedLimits:context=>shifts.passedLimits(context),
+    // What approving a request would do to the schedule. Nothing is saved.
+    approvalEffect(id,request) {
+      const context=this.context(id)
+      if(context.role==='employee'&&!context.rights.includes('approve'))return null
+      const pending=this.requests(id,context).find(row=>row.id===request&&row.account_id!==id&&!row.cancelled&&['review','final'].includes(row.status))
+      if(!pending)return null
+      db.exec('SAVEPOINT effect')
+      try{
+        db.prepare("UPDATE account_requests SET status='approved' WHERE id=?").run(request)
+        return shifts.effect(pending.account_id,pending.team_id)
+      }finally{db.exec('ROLLBACK TO effect; RELEASE effect')}
+    },
     syncShifts:(actor,action)=>shifts.sync(actor,action),
-    importShifts(){atomic(()=>{if(shifts.needsImport())shifts.sync(null,'import')})},
+    // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
+    importShifts(){
+      atomic(()=>{
+        const capped=addCeilings()
+        if(shifts.needsImport())shifts.sync(null,'import')
+        else if(capped)shifts.sync(null,'ceiling',undefined,true)
+        // A plan saved by an older version may break a rule that was added since.
+        else if(shifts.outdated())shifts.sync(null,'rules',undefined,true)
+      })
+    },
     appointManager(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
       return reschedule(actor,'roster',()=>{
@@ -299,11 +334,17 @@ export function accountWorkspace(db,clock=Date.now) {
       `).all(end,start,id,context.role,context.team?.team_id??null,context.role)
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
+      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,z.task_id IS NOT NULL AS sleep,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present,x.longest_minutes AS stretch_minutes,x.off_minutes FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
         LEFT JOIN account_task_intervals i ON i.task_id=q.id
         LEFT JOIN account_task_staffing s ON s.task_id=q.id
         LEFT JOIN account_task_coverage c ON c.task_id=q.id
+        LEFT JOIN account_task_ceilings l ON l.task_id=q.id
+        LEFT JOIN account_task_standby w ON w.task_id=q.id
+        LEFT JOIN account_task_sleep z ON z.task_id=q.id AND w.task_id IS NOT NULL
+        LEFT JOIN account_tasks b ON b.id=w.follows_task_id AND b.cancelled_at IS NULL AND b.team_id=q.team_id
+          AND b.id NOT IN (SELECT task_id FROM account_task_full_attendance)
         LEFT JOIN account_task_full_attendance f ON f.task_id=q.id
+        LEFT JOIN account_task_stretch x ON x.task_id=q.id
         WHERE q.cancelled_at IS NULL AND q.team_id NOT IN (SELECT team_id FROM account_team_archives)
           AND q.start_date<=? AND q.end_date>=? AND (i.end_at IS NULL OR i.end_at>?) AND (?='owner' OR q.team_id=?)
         ORDER BY q.start_date,COALESCE(substr(i.start_at,12),q.start_time),q.id`).all(end,start,start+'T00:00',context.role,context.team?.team_id??null)
@@ -322,16 +363,31 @@ export function accountWorkspace(db,clock=Date.now) {
         data.set('headcount',existing.headcount||1)
         data.set('durationMode',existing.max_shift_minutes?'preferred':'automatic')
         data.set('shiftHours',(existing.max_shift_minutes||0)/60)
+        data.set('ceilingHours',(existing.ceiling_minutes||defaultCeilingMinutes)/60)
+        data.delete('standby')
       }
       const allPresent=data.get('allPresent')==='1'
       const staffing=data.get('headcount')?.trim()||'1'
       const headcount=Number(staffing)
       if(!/^\d+$/.test(staffing)||headcount<1||headcount>20)return 'יש לבחור בין 1 ל־20 עובדים למשמרת.'
-      const durationMode=data.get('durationMode')||'automatic'
+      const standby=!allPresent&&data.get('standby')==='1'
+      const sleep=standby&&data.get('sleep')==='1'
+      const follows=standby&&data.get('follows')?Number(data.get('follows')):null
+      // A task that takes over from another one changes shifts together with it, so it has no length of its own.
+      const durationMode=follows===null&&data.get('durationMode')||'automatic'
       const shiftHours=Number(data.get('shiftHours'))
       if(!['automatic','preferred'].includes(durationMode))return 'יש לבחור איך לקבוע את משך השיבוץ.'
       if(durationMode==='preferred'&&(!Number.isInteger(shiftHours*2)||shiftHours<1||shiftHours>8))
         return 'יש להזין משך מועדף בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
+      const capped=durationMode==='automatic'&&!allPresent
+      const ceilingHours=Number(follows===null?data.get('ceilingHours')??defaultCeilingMinutes/60:defaultCeilingMinutes/60)
+      if(capped&&(!Number.isInteger(ceilingHours*2)||ceilingHours<1||ceilingHours>8))
+        return 'בשיבוץ אוטומטי חובה להזין תקרה בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
+      // An empty field goes back to the default limit. Without the fields the rotation keeps its limits.
+      const limited=sleep&&follows!==null&&data.has('stretchHours')&&data.has('offHours')
+      const stretch=['stretchHours','offHours'].map(name=>limited&&data.get(name).trim()?Number(data.get(name)):null)
+      if(stretch.some(hours=>hours!==null&&(!Number.isInteger(hours*2)||hours<1||hours>24)))
+        return 'יש להזין רצף בסבב וזמן חופש בין שעה ל־24 שעות, בקפיצות של חצי שעה.'
       if(!title||title.length>100||!start||!end||start>end||!fromTime||!toTime||!['daily','continuous'].includes(mode)||!Number.isSafeInteger(team))
         return 'יש להזין שם, צוות וטווח תאריכים ושעות תקין.'
       if(context.role!=='owner'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
@@ -341,6 +397,15 @@ export function accountWorkspace(db,clock=Date.now) {
       const windowHours=(Date.parse((mode==='daily'?start+'T'+toTime:endAt)+'Z')-Date.parse(startAt+'Z'))/3600000
       if(allPresent&&(windowHours>8||mode==='continuous'&&start!==end))return 'השתתפות כל הצוות אפשרית בחלון של עד 8 שעות בתוך אותו יום, או בחלון כזה שחוזר מדי יום.'
       if(Date.parse(end)-Date.parse(start)>365*86400000)return 'אפשר לשבץ משימה בטווח של עד 366 ימים.'
+      if(follows!==null){
+        const others=this.tasks({role:'owner'}).filter(task=>task.id!==editId&&task.team_id===team)
+        const before=others.find(task=>task.id===follows)
+        if(!before||before.all_present)return 'יש לבחור משימה קודמת מאותו צוות.'
+        const taken=others.find(task=>task.follows_task_id===follows)
+        if(taken)return `אחרי ״${before.title}״ כבר עוברים אל ״${taken.title}״. אפשר לבחור את המשימה האחרונה בסבב.`
+        for(let task=before;task;task=others.find(other=>other.id===task.follows_task_id))
+          if(editId!==null&&task.follows_task_id===editId)return 'הסדר שנבחר חוזר לאותה משימה. יש לבחור משימה קודמת אחרת.'
+      }
       return reschedule(id,'task',()=>{
         // Existing task rows keep the daily envelope; continuous tasks have exact endpoints in their own table.
         const times=mode==='daily'?[fromTime,toTime]:['00:00','24:00']
@@ -362,9 +427,26 @@ export function accountWorkspace(db,clock=Date.now) {
         if(durationMode==='preferred')db.prepare(`INSERT INTO account_task_coverage(task_id,max_shift_minutes) VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET max_shift_minutes=excluded.max_shift_minutes`).run(task.id,shiftHours*60)
         else if(editId!==null)db.prepare('DELETE FROM account_task_coverage WHERE task_id=?').run(task.id)
+        if(capped)db.prepare(`INSERT INTO account_task_ceilings VALUES (?,?)
+          ON CONFLICT(task_id) DO UPDATE SET minutes=excluded.minutes`).run(task.id,ceilingHours*60)
+        else if(editId!==null)db.prepare('DELETE FROM account_task_ceilings WHERE task_id=?').run(task.id)
+        if(standby)db.prepare(`INSERT INTO account_task_standby VALUES (?,?)
+          ON CONFLICT(task_id) DO UPDATE SET follows_task_id=excluded.follows_task_id`).run(task.id,follows)
+        else if(editId!==null)db.prepare('DELETE FROM account_task_standby WHERE task_id=?').run(task.id)
+        if(sleep)db.prepare('INSERT OR IGNORE INTO account_task_sleep VALUES (?)').run(task.id)
+        else if(editId!==null)db.prepare('DELETE FROM account_task_sleep WHERE task_id=?').run(task.id)
+        if(limited){
+          const tasks=this.tasks({role:'owner'})
+          let first=tasks.find(item=>item.id===task.id)
+          while(first.follows_task_id)first=tasks.find(item=>item.id===first.follows_task_id)
+          db.prepare(`INSERT INTO account_task_stretch VALUES (?,?,?)
+            ON CONFLICT(task_id) DO UPDATE SET longest_minutes=excluded.longest_minutes,off_minutes=excluded.off_minutes`)
+            .run(first.id,...stretch.map(hours=>hours===null?null:hours*60))
+        }
         if(allPresent)db.prepare('INSERT OR IGNORE INTO account_task_full_attendance VALUES (?)').run(task.id)
         else if(editId!==null)db.prepare('DELETE FROM account_task_full_attendance WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=?').run(task.id)
+        if(allPresent)db.prepare('UPDATE account_task_standby SET follows_task_id=NULL WHERE follows_task_id=?').run(task.id)
       })
     },
     createTask(id,context,data) {
@@ -387,6 +469,7 @@ export function accountWorkspace(db,clock=Date.now) {
             AND julianday(end_date)-julianday(start_date)<=365
           ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(headcount,id,context.role,context.team?.team_id??null)
         if(!result.changes)return 'יש לבחור משימה פעילה של הצוות שלך, בטווח של עד 366 ימים.'
+        addCeilings()
       })
     },
     shiftOverrides(context) {
@@ -410,17 +493,35 @@ export function accountWorkspace(db,clock=Date.now) {
         const same=row=>row.task_id===taskId&&row.starts===starts&&row.stops===stops
         const others=this.shiftOverrides({role:'owner'}).filter(row=>!same(row))
         const proposed={task_id:taskId,starts,stops,people}
-        const schedule=shifts.plan(clear?others:[...others,proposed])
+        const schedule=shifts.plan(clear?others:[...others,proposed],clear?`${taskId}:${starts}:${stops}`:null)
         const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
-        const rest=8*3600000
-        if(!clear&&(planned.pinned.length!==people.length||others.some(row=>
-          starts<row.stops+rest&&row.starts<stops+rest&&row.people.some(person=>people.includes(person)))))
+        const {clashes}=restRules(this.tasks({role:'owner'}).filter(task=>task.team_id===saved.task.team_id))
+        // A choice made for hours that no longer exist does not hold anyone.
+        const current=new Set(schedule.map(shift=>`${shift.task.id}:${shift.start}:${shift.stop}`))
+        const chosenFor=id=>{
+          const diary=new Diary()
+          for(const row of others.filter(row=>row.people.includes(id)&&current.has(`${row.task_id}:${row.starts}:${row.stops}`)))
+            diary.add({task:{id:row.task_id},start:row.starts,stop:row.stops})
+          return diary
+        }
+        if(!clear&&(planned.pinned.length!==people.length||people.some(id=>clashes(chosenFor(id),{task:{id:taskId},start:starts,stop:stops}))))
           return 'אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.'
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)
         else db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
           ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`).run(taskId,starts,stops,JSON.stringify(people))
         shifts.sync(actor,'staffing',schedule)
+      })
+    },
+    // Plans the upcoming shifts of a team again. Started shifts and manual choices stay as they are.
+    // Returns an error text, or the number of shifts that changed.
+    replan(actor,context,data) {
+      const team=Number(data.get('team'))
+      if(!rights.read(actor).includes('staff')||context.role!=='owner'&&context.team?.team_id!==team||!activeTeam.get(team))return 'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.'
+      return atomic(()=>{
+        const planned=shifts.plan(undefined,null,team),changed=shifts.compare(planned).length
+        shifts.sync(actor,'replan',planned)
+        return changed
       })
     },
     cancelTask(context,data) {
@@ -470,7 +571,7 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     // With a person, only that person's activities are returned, in every team.
     eventAssignments(context,start,end,person=null){
-      return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.team_id,t.name AS team_name,e.start_at,e.end_at
+      return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.id AS event_id,e.title,e.team_id,t.name AS team_name,e.start_at,e.end_at
         FROM event_participants p JOIN account_events e ON e.id=p.event_id
         JOIN accounts a ON a.id=p.account_id JOIN account_teams t ON t.id=e.team_id
         LEFT JOIN account_memberships m ON m.account_id=a.id AND m.team_id=e.team_id
