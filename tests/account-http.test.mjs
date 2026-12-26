@@ -229,6 +229,10 @@ test('deputy labels and pending counts follow live delegated rights', {timeout: 
   const grant={team:'2',target:'deputy',accountId:deputy}
   assert.equal(await queue(managerCookie),1)
   assert.equal(await queue(deputyCookie),0)
+  // A manager hands on only what the main manager gave them, and final approval is not given by default.
+  const manager=(await (await request('/people',ownerCookie)).text()).match(/action="\/people\/approval".*?name="accountId" value="([^"]+)"/)[1]
+  assert.equal((await request('/people/permissions',managerCookie,{...grant,right:'approve'})).status,400)
+  assert.equal((await request('/people/approval',ownerCookie,{team:'2',accountId:manager,enabled:1})).status,303)
   assert.equal((await request('/people/permissions',managerCookie,{...grant,right:'approve'})).status,303)
   assert.equal(await queue(deputyCookie),1)
   assert.equal((await request('/requests',deputyCookie,{

@@ -56,6 +56,9 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await owner.locator('.lead-control select').selectOption(await choice.getAttribute('value'))
   await owner.click('.lead-control button.primary')
   await owner.locator('.org-team-head',{hasText:'מנהל · browser-manager'}).waitFor()
+  await owner.goto(origin+'/people?openTeam=1')
+  await owner.getByRole('button',{name:'האצלת אישור סופי'}).click()
+  await owner.locator('.final-say',{hasText:'מואצל למנהל הצוות'}).waitFor()
 
   await employee.goto(origin+'/requests?new=1')
   await employee.fill('[name=start]','05/04/2090')

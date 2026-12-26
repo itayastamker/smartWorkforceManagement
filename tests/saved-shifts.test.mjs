@@ -57,6 +57,7 @@ test('an approved absence replans only shifts that have not started',t=>{
   const {w,owner,desk}=fixture(t)
   w.createTask('owner',owner,data(desk))
   const before=summary(w.savedShifts(owner))
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   w.submitRequest('anna',w.context('anna'),data({start:'2090-04-07',end:'2090-04-09',reason:'Course'}))
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'approve'})),undefined)
   const after=summary(w.savedShifts(owner))
@@ -416,6 +417,7 @@ test('the order of a rotation stays a single line inside one team',t=>{
 test('a small change keeps the people of every shift it does not touch',t=>{
   const {w,owner}=rotation(t,15,8)
   const before=w.savedShifts(owner)
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'approve'})),undefined)
   const after=w.savedShifts(owner)
@@ -450,6 +452,7 @@ test('open places are explained with changes that were tried, and nothing is sav
 
 test('patrols stay covered with people away, and standby goes short first when nothing else is left',t=>{
   const {w,owner}=rotation(t,15,6)
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   const away=n=>{
     const id='crew'+String(n).padStart(2,'0')
     w.submitRequest(id,w.context(id),data({start:'2090-04-06',end:'2090-04-12',reason:'Course'}))

@@ -481,8 +481,7 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   const approve=data({requestId:1,decision:'approve'})
   assert.ok(w.setApproval('manager',grant))
-  assert.equal(w.canApprove('manager'),true)
-  assert.equal(w.setApproval('owner',data({team:1,accountId:'manager',enabled:0})),undefined)
+  assert.equal(w.canApprove('manager'),false)
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.setApproval('owner',grant),undefined)
   assert.equal(w.setApproval('owner',data({team:2,accountId:'other',enabled:1})),undefined)
@@ -496,7 +495,8 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.equal(w.unread('owner'),1)
   assert.match(w.notifications('owner')[0].message,/employee Sample.*05\/04\/2090.*manager Sample/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
-  assert.equal(w.canApprove('manager'),true)
+  // A new appointment starts without the right.
+  assert.equal(w.canApprove('manager'),false)
 })
 
 test('a person\'s breakdown by task and activity adds up to their totals',t=>{
@@ -662,7 +662,8 @@ test('a single permission save replaces all choices and restricts subdelegation'
     return w.setPermissions(actor,fields)
   }
   const manager=w.context('manager')
-  assert.equal(manager.rights.length,11)
+  assert.equal(manager.rights.length,10)
+  assert.ok(!manager.rights.includes('approve'))
   w.appointDeputy('owner',data({team:1,accountId:'employee'}))
   assert.ok(save('manager','manager',[]))
   assert.ok(save('other','deputy',['approve']))

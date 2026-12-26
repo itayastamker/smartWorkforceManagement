@@ -8,7 +8,8 @@ const data=values=>new URLSearchParams(values)
 const people=['anna','ben','carl','dana','eli','fay']
 
 // 9 to 15 April 2090 is a Sunday to Saturday. Israel is on UTC+3, so 09:00Z is noon.
-function fixture(t,now='2090-04-11T09:00Z') {
+// Most tests let the team manager approve alone, which the main manager has to allow first.
+function fixture(t,now='2090-04-11T09:00Z',delegated=true) {
   const db=openAccountDatabase(':memory:')
   t.after(()=>db.close())
   const add=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)')
@@ -17,6 +18,7 @@ function fixture(t,now='2090-04-11T09:00Z') {
   for(const id of people)db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
   const clock={now:Date.parse('2090-04-08T09:00Z')}
   const w=accountWorkspace(db,()=>clock.now),owner=w.context('owner')
+  if(delegated)assert.equal(w.setApproval('owner',data({team:1,accountId:'manager',enabled:1})),undefined)
   assert.equal(w.createTask('owner',owner,data({title:'Desk',team:1,mode:'daily',start:'2090-04-09',end:'2090-04-15',fromTime:'07:00',toTime:'19:00',
     headcount:1,durationMode:'preferred',shiftHours:4})),undefined)
   clock.now=Date.parse(now)
@@ -216,19 +218,27 @@ test('a deputy decides only with the right to, and never on their own request',t
 })
 
 test('final approval can be delegated to a team manager and taken back, and a rejection may give a reason',t=>{
-  const {w,owner,ask,last,decide,messages}=fixture(t)
+  const {w,owner,ask,last,decide,messages}=fixture(t,undefined,false)
   const delegate=(actor,enabled)=>w.setApproval(actor,data({team:1,accountId:'manager',enabled}))
-  assert.equal(delegate('owner',0),undefined)
+  assert.equal(w.canApprove('manager'),false)
+  // Without it, a deputy cannot get the right either.
+  assert.equal(w.appointDeputy('owner',data({team:1,accountId:'eli'})),undefined)
+  const deputyRight=data({team:1,accountId:'eli',target:'deputy',right:'approve'})
+  for(const actor of ['owner','manager'])assert.ok(w.setPermissions(actor,deputyRight))
   assert.ok(delegate('manager',1))
   assert.equal(ask('anna','2090-04-13'),undefined)
   assert.match(decide('approve'),/אין הרשאה/)
   assert.equal(delegate('owner',1),undefined)
+  assert.equal(w.setPermissions('manager',deputyRight),undefined)
+  assert.equal(w.canDeputyApprove('eli'),true)
   assert.equal(decide('approve'),undefined)
   assert.equal(w.history(last()).length,2)
   assert.match(messages('owner'),/anna Sample .*manager Sample, בסמכות שהואצלה/)
   // Taking it back leaves approved requests as they are.
   assert.equal(ask('ben','2090-04-13'),undefined)
   assert.equal(delegate('owner',0),undefined)
+  assert.equal(w.canDeputyApprove('eli'),false)
+  assert.ok(w.decide('eli',w.context('eli'),data({requestId:last(),decision:'approve'})))
   assert.match(decide('approve'),/אין הרשאה/)
   assert.equal(w.requests('anna',w.context('anna'))[0].status,'approved')
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:last(),decision:'reject',rejection:'Too few people'})),undefined)
