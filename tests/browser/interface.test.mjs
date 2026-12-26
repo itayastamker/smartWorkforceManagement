@@ -90,7 +90,7 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   await page.locator('.avatar img').first().waitFor({state:'detached'})
   await page.goto(origin+'/calendar')
 
-  // Overlapping tasks never make the weekly board taller than the screen, and every task keeps its title.
+  // With twelve overlapping tasks the week stays on one screen, and the chosen day shows who works when.
   await page.goto(origin+'/tasks?new=1')
   const added=await page.evaluate(async()=>{
     const team=document.querySelector('.task-create-form [name=team]').value
@@ -105,29 +105,30 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   })
   assert.ok(added.every(status=>status===200),String(added))
   const nextWeek=new Date(Date.now()+7*86400000).toISOString().slice(0,10)
-  for(const [width,height] of [[1280,800],[1024,800],[390,800]]){
-    await page.setViewportSize({width,height})
+  const shown=page.locator('.day-line:not([hidden])')
+  for(const width of [1280,1024,390]){
+    await page.setViewportSize({width,height:800})
     await page.goto(`${origin}/calendar?date=${nextWeek}`)
-    const board=await page.locator('.week-board').boundingBox()
-    assert.ok(board.height<=height,`the weekly board is ${board.height}px tall at ${width}px`)
-    assert.equal(await page.locator('.week-board tbody th',{hasText:'עמדה'}).count(),12)
-    const [label,day]=await Promise.all(['.board-corner','[data-board-focus]'].map(part=>page.locator(part).boundingBox()))
-    if(width>390)assert.equal(await page.locator('.week-board').evaluate(element=>element.scrollWidth-element.clientWidth),0,`the week should fit at ${width}px`)
-    const clipped=await page.locator('.day-lane .workspace-shift-link').evaluateAll(links=>links.filter(link=>{
-      const box=link.getBoundingClientRect()
-      return [...link.children].some(part=>{
-        const text=document.createRange()
-        text.selectNodeContents(part)
-        const {left,right}=text.getBoundingClientRect()
-        return left<box.left-.5||right>box.right+.5
-      })
-    }).length)
-    assert.equal(clipped,0,`text is cut off in ${clipped} shifts at ${width}px`)
-    if(width===390)assert.ok(Math.abs(day.x+day.width-label.x)<2,'the chosen day should open beside the task names')
+    const overview=page.locator('.week-overview')
+    assert.ok((await overview.boundingBox()).height<=320)
+    assert.equal(await overview.evaluate(element=>element.scrollWidth-element.clientWidth),0,`the week should fit at ${width}px`)
+    assert.equal(await overview.locator('tbody th',{hasText:'עמדה'}).count(),12)
+    if(width>800)assert.ok((await shown.locator('.line-board').boundingBox()).height<=800,`the day should fit the screen at ${width}px`)
+    assert.equal(await shown.count(),1)
+    assert.equal(await shown.getAttribute('data-day-line'),nextWeek)
   }
   await page.setViewportSize({width:1280,height:800})
-  assert.match(await page.locator('.week-board tbody tr',{hasText:'עמדה 11'}).innerText(),/\d+ משמרות/)
-  await page.locator('.week-board .has-gap .workspace-shift-link').first().click()
+  // Tasks that run at the same hours line up, one above the other.
+  const starts=await shown.locator('.line-row',{hasText:/עמדה [01](?!\d)/}).locator('.line-lane>li:first-child').evaluateAll(items=>items.map(item=>item.getBoundingClientRect().right))
+  assert.equal(starts.length,2)
+  assert.ok(Math.abs(starts[0]-starts[1])<1)
+  assert.match(await shown.locator('.line-names').allInnerTexts().then(texts=>texts.join('')),/\p{L}/u)
+  // Choosing another day swaps the names in place and keeps the choice in the address.
+  const other=page.locator('.week-overview thead th:not(.is-shown)').first(),otherDay=await other.getAttribute('data-day')
+  await other.locator('a').click()
+  assert.equal(await shown.getAttribute('data-day-line'),otherDay)
+  assert.equal(new URL(page.url()).searchParams.get('date'),otherDay)
+  await shown.locator('.has-gap .workspace-shift-link').first().click()
   await page.locator('#shift-editor').waitFor()
 
   // A person's hours in each task stay hidden until the row is pressed.
