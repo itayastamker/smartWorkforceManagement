@@ -3,9 +3,11 @@ import { DatabaseSync } from 'node:sqlite'
 export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;')
+  // Views that ignore owners list a notice twice for an owner who also manages a team.
   // Earlier views hid activity notices after a promotion or a transfer, and had no shift notices.
   if(db.prepare(`SELECT 1 FROM sqlite_master WHERE name='workspace_notices' AND sql LIKE '%m.role=''employee''%'
-    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'`).get())
+    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'
+    OR name='workspace_notices' AND sql NOT LIKE '%workspace_owner%'`).get())
     db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
   db.exec(`
     CREATE TABLE IF NOT EXISTS accounts (
@@ -191,7 +193,8 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN account_memberships m ON m.account_id=n.account_id
         LEFT JOIN event_participants p ON p.event_id=n.event_id AND p.account_id=n.account_id
         LEFT JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id
-        WHERE m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted';
+        WHERE m.account_id NOT IN (SELECT account_id FROM workspace_owner)
+          AND (m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted');
     CREATE VIEW IF NOT EXISTS all_workspace_notices AS
       SELECT * FROM workspace_notices
       UNION ALL SELECT account_id,message,created_at,read_at,id,event_date FROM shift_notices

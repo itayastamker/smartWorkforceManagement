@@ -31,3 +31,10 @@ Planned shifts are stored in `saved_shifts` and every page reads them from there
 `shift_changes` records who changed the people on an existing shift, when, and the names before and after, including shifts removed from the plan. New shifts are not logged. People with the staffing right see this in the shift window. A database from before this version stores its first plan when the server opens it, so earlier shifts reflect the team at that moment.
 
 Code that changes the roster, tasks, leave or events outside `accountWorkspace` must call `syncShifts` in its transaction.
+
+## A team managed by the main manager
+
+- The main manager can manage one team directly. "פתיחת צוות בניהולי" on the people page creates it, and the manager list of an existing team offers it as well. It is stored as an ordinary `manager` membership of the owner.
+- The role stays `owner`, so access to all other teams is unchanged. The roster leaves the owner out, so the planner never assigns them.
+- Requests in that team need one decision, by the owner or by a deputy with the right. Other teams keep both steps.
+- Handing the team over or archiving it ends the membership. The owner never becomes an employee.

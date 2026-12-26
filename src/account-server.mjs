@@ -132,7 +132,7 @@ function teamActions(team,count,confirmId){
 function renderDirectory(account,context,params){
   const isOwner=context.role==='owner'
   const teams=isOwner?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
-  const people=workspace.roster(context)
+  const people=workspace.roster(context),ownerLed=workspace.ownerLed()
   const query=(params?.get('q')||'').trim().slice(0,100),lower=query.toLocaleLowerCase('he-IL'),confirmId=params?.get('confirmTeam')
   const openTeam=params?.get('openTeam'),retryPerson=params?.get('transferPerson')
   const matches=p=>!lower||`${p.first_name} ${p.last_name}`.toLocaleLowerCase('he-IL').includes(lower)
@@ -175,17 +175,18 @@ function renderDirectory(account,context,params){
       <p>בחרו אדם וסמנו את הפעולות המותרות לו. ביטול הרשאה למנהל מסיר אותה גם מהסגן. השינויים ייכנסו לתוקף לאחר השמירה.</p>
       ${params?.get('saved')==='1'?'<p role="status">ההרשאות עודכנו</p>':''}
       ${teams.map(team=>{
-        const manager=people.find(p=>p.team_id===team.id&&p.role==='manager')
+        const direct=ownerLed.find(p=>p.led_team===team.id)
+        const manager=direct||people.find(p=>p.team_id===team.id&&p.role==='manager')
         const deputy=people.find(p=>p.team_id===team.id&&p.deputy)
         const allowed=manager?workspace.context(manager.id).rights:[]
         return `<section class="panel"><h3>${esc(team.name)}</h3>
-          ${!manager?'<p>טרם מונה מנהל</p>':isOwner?checklist(team,manager,allowed):`<p>הרשאות פעילות למנהל · ${allowed.length} מתוך ${keys.length}</p>`}
+          ${!manager?'<p>טרם מונה מנהל</p>':direct?`<p>בניהול ישיר של המנהל הראשי · ${displayName(direct)}. כל ההרשאות פעילות.</p>`:isOwner?checklist(team,manager,allowed):`<p>הרשאות פעילות למנהל · ${allowed.length} מתוך ${keys.length}</p>`}
           ${!deputy?'<p>טרם מונה סגן</p>':manager&&(isOwner||allowed.includes('delegate'))?checklist(team,deputy,allowed,true):'<p>נדרשת הרשאת האצלה מהמנהל הראשי.</p>'}
           ${isOwner?`<a href="/people?openTeam=${team.id}#team-${team.id}">ניהול מינויים במסגרת</a>`:''}</section>`
       }).join('')||'<p>אין מסגרות פעילות.</p>'}
     </dialog>`:''
   const cards=teams.map(team=>{
-    const members=people.filter(p=>p.team_id===team.id),leader=members.find(p=>p.role==='manager'),teamMatch=team.name.toLocaleLowerCase('he-IL').includes(lower)
+    const members=people.filter(p=>p.team_id===team.id),direct=ownerLed.find(p=>p.led_team===team.id),leader=direct||members.find(p=>p.role==='manager'),teamMatch=team.name.toLocaleLowerCase('he-IL').includes(lower)
     const deputy=members.find(p=>p.deputy)
     const slot=(person,role,style)=>person?card(person,style):`<div class="org-vacant ${style}"><strong>${role}</strong><small>טרם מונה</small></div>`
     const managerControl=isOwner?`<details class="lead-control"><summary>${leader?'החלפת מנהל מסגרת':'מינוי מנהל מסגרת'}</summary>
@@ -193,10 +194,11 @@ function renderDirectory(account,context,params){
         <input type="hidden" name="team" value="${team.id}"><input type="hidden" name="previousManager" value="${esc(leader?.id||'')}">
         <label>מנהל המסגרת<select name="accountId"${leader?'':' required'}>
           <option value="">${leader?'הסרת המינוי':'בחירת מנהל'}</option>
+          ${direct?`<option value="${esc(direct.id)}" selected>${displayName(direct)} · מנהל ראשי</option>`:ownerLed.length?'':`<option value="${esc(account.id)}">${displayName(account)} · מנהל ראשי (אני)</option>`}
           ${members.map(p=>`<option value="${esc(p.id)}"${p===leader?' selected':''}>${displayName(p)}${p.deputy?' · סגן':''}</option>`).join('')}
           ${people.filter(p=>p.team_id==null).map(p=>`<option value="${esc(p.id)}">${displayName(p)} · ללא שיוך</option>`).join('')}
         </select></label>
-        <small>${leader?'בהחלפה המנהל הנוכחי חוזר לצוות כעובד והרשאות האישור מתבטלות. ':''}מינוי הסגן למנהל יפנה את תפקיד הסגן.</small>
+        <small>${direct?'בהחלפה הניהול הישיר שלך בצוות יסתיים. ':leader?'בהחלפה המנהל הנוכחי חוזר לצוות כעובד והרשאות האישור מתבטלות. ':''}מינוי הסגן למנהל יפנה את תפקיד הסגן.</small>
         <button class="primary">שמירת מינוי</button>
       </form></details>`:''
     const appointment=isOwner?`<details class="deputy-control"><summary>${deputy?'שינוי מינוי הסגן':'מינוי סגן'}</summary>
@@ -206,7 +208,7 @@ function renderDirectory(account,context,params){
         <button>שמירה</button></form></details>`:''
     const shown=teamMatch?members:members.filter(matches)
     if(!teamMatch&&!shown.length)return ''
-    return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${members.length} חברי צוות</small></summary><div class="org-team-content">
+    return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${members.length+(direct?1:0)} חברי צוות</small></summary><div class="org-team-content">
       <div class="org-command">${slot(leader,'מנהל צוות','org-lead')}${managerControl}${slot(deputy,'סגן מנהל הצוות','org-deputy')}${appointment}</div><ul class="org-members">${shown.filter(p=>p!==leader&&!p.deputy).map(p=>`<li>${card(p)}</li>`).join('')}</ul>${isOwner?teamActions(team,members.length,confirmId):''}</div></details></li>`
   }).join('')
   const tree=cards?`<ul class="people-tree org-teams">${cards}</ul>`:`<p class="panel empty">${query?'לא נמצאו אנשים או צוותים שתואמים לחיפוש.':isOwner?'אין צוותים. אפשר ליצור צוות בניהול השיוכים.':'החשבון שלך עדיין לא משויך לצוות.'}</p>`
@@ -215,7 +217,11 @@ function renderDirectory(account,context,params){
   const pending=people.filter(p=>p.team_id==null&&matches(p)).map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
   const archives=workspace.archivedTeams().map(team=>`<article class="account-row"><strong>${esc(team.name)}</strong><form method="post" action="/people/teams/restore"><input type="hidden" name="teamId" value="${team.id}"><button>שחזור צוות</button></form></article>`).join('')
   const invitations=pilot?pilotInvitations(teams,pilot.pending(account.space),account.issued):''
-  return `${invitations}<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>${tree}
+  return `${invitations}<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>
+    ${ownerLed.length?'':`<details class="panel own-team"><summary>פתיחת צוות בניהולי</summary>
+      <p>לאנשים שכפופים ישירות אליך, בלי מנהל צוות ביניכם. אפשר למנות בצוות סגן ולתת לו הרשאות, ליצור משימות ולוח, ולאשר בקשות ישירות. הגישה שלך לכל שאר הצוותים לא משתנה. המערכת לא תשבץ אותך למשמרות.</p>
+      <form method="post" action="/people/teams"><input type="hidden" name="lead" value="1"><label>שם הצוות<input name="name" maxlength="80" required></label><button class="primary">פתיחת הצוות</button></form>
+      <p class="muted">כדי לנהל ישירות צוות שכבר קיים, פותחים אותו ובוחרים בך תחת ״מינוי מנהל מסגרת״.</p></details>`}${tree}
     <details class="panel"${query?' open':''}><summary>ניהול צוותים ושיוכים</summary><form method="post" action="/people/teams"><label>שם צוות חדש<input name="name" maxlength="80" required></label><button>יצירת צוות</button></form>
     <h2>חשבונות ללא שיוך</h2>${pending||'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}`
 }
@@ -240,6 +246,11 @@ function activeRequests(account,context){
   ))
 }
 
+// In the team that the main manager manages, requests come straight to them.
+function ownTeamReview(context,r){
+  return context.role==='owner'&&r.status==='review'&&r.team_id===context.team?.team_id
+}
+
 function deputyCanReview(context,r){
   return context.deputy && !r.cancelled && r.status==='review' && r.account_id!==context.accountId &&
     context.rights.some(key=>key==='approve'||key==='reject')
@@ -251,7 +262,7 @@ function renderOverview(account,context){
   const absenceOwners=new Set(requests.filter(r=>r.status==='approved'&&r.start_date<=today).map(r=>r.account_id))
   const absent=people.filter(p=>absenceOwners.has(p.id)).length
   const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
-    context.role==='owner'?r.status==='final':deputyCanReview(context,r)).length
+    context.role==='owner'?r.status==='final'||ownTeamReview(context,r):deputyCanReview(context,r)).length
   const counters=[['neutral','כלל האנשים',people.length],['green','אנשים בזמינות',people.length-absent],['blue','אנשים נעדרים באישור',absent],['amber','בקשות לטיפול',awaiting]]
   const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
   const welcome=pilot?pilotWelcome(context.role==='owner',workspace.tasks(context).length>0):''
@@ -624,13 +635,14 @@ function renderWorkspace(view,account,context,params) {
       return selected===r.status
     })
     const rows=visible.map(r=>{
-      const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
+      const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final',own=!r.cancelled&&ownTeamReview(context,r)
       const deputy=deputyCanReview(context,r)
       const buttons=[
         (first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':'',
         first?'<button name="decision" value="forward">העברה לאישור סופי</button>':'',
+        own?'<button class="primary" name="decision" value="approve">אישור</button>':'',
         final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
-        (first||deputy||final)&&context.rights.includes('reject')?'<button name="decision" value="reject">דחייה</button>':''
+        (first||deputy||final||own)&&context.rights.includes('reject')?'<button name="decision" value="reject">דחייה</button>':''
       ].join('')
       const controls=buttons?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls">${buttons}</div></form>`:''
       const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>ביטול בקשה</button></form>`:''
@@ -704,7 +716,7 @@ const workspacePosts={
   '/people/deputy-approval':{view:'people',update:(account,context,data)=>workspace.setDeputyApproval(account.id,data)},
   '/people/deputy':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointDeputy(account.id,data)},
   '/people/approval':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.setApproval(account.id,data)},
-  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data)},
+  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data,account.id)},
   '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.renameTeam(data)},
   '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.archiveTeam(account.id,data)},
   '/people/teams/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.restoreTeam(account.id,data)},
