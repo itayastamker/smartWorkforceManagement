@@ -155,7 +155,7 @@ document.querySelectorAll('.wl-expand').forEach(button=>button.addEventListener(
   button.setAttribute('aria-expanded',String(!open))
   document.getElementById(button.getAttribute('aria-controls')).hidden=open
 }))
-const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
+const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
   if(error)(workspaceDialog.querySelector('.shift-edit-options, form')||workspaceDialog.firstElementChild).before(error)

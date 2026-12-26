@@ -118,6 +118,16 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
     assert.equal(await shown.getAttribute('data-day-line'),nextWeek)
   }
   await page.setViewportSize({width:1280,height:800})
+  await page.goto(`${origin}/calendar?date=${nextWeek}`)
+  assert.equal(await shown.locator('.line-names').evaluateAll(all=>all.filter(names=>names.scrollHeight>names.clientHeight+1).length),0,'names should not be cut')
+  // The reasons for open places open over the calendar, which does not move.
+  const boardTop=async()=>(await page.locator('.week-overview').boundingBox()).y,before=await boardTop()
+  await page.click('.gap-advice a')
+  await page.locator('#gaps').waitFor()
+  assert.equal(await boardTop(),before)
+  await page.keyboard.press('Escape')
+  await page.waitForURL(url=>!url.searchParams.has('why'))
+  assert.equal(await page.locator('#gaps').count(),0)
   // Tasks that run at the same hours line up, one above the other.
   const starts=await shown.locator('.line-row',{hasText:/עמדה [01](?!\d)/}).locator('.line-lane>li:first-child').evaluateAll(items=>items.map(item=>item.getBoundingClientRect().right))
   assert.equal(starts.length,2)

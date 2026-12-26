@@ -311,7 +311,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .line-task strong{font-weight:600;overflow-wrap:anywhere}
 .line-task small{color:var(--muted);font-size:.82rem}
 .line-row ul{list-style:none;margin:0;padding:0}
-.line-lane{position:relative;height:62px;background:repeating-linear-gradient(to left,var(--line) 0 1px,transparent 1px calc(100%/6))}
+.line-lane{position:relative;height:calc(30px + var(--lines)*16px);min-height:62px;background:repeating-linear-gradient(to left,var(--line) 0 1px,transparent 1px calc(100%/6))}
 .line-lane>li:not(.line-now-mark){position:absolute;inset-block:3px;inset-inline-start:var(--from);width:var(--span);padding-inline-end:3px;container-type:inline-size}
 .line-lane :is(.workspace-shift-link,.is-open>div){display:block;height:100%;padding:3px 9px;border-radius:7px;overflow:hidden;background:var(--tone-bg);color:var(--tone-ink);font-size:.84rem;line-height:1.3}
 .line-lane .is-open>div{border:1px dashed var(--tone);background:var(--surface)}
@@ -320,7 +320,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .line-lane .has-gap .workspace-shift-link:is(:hover,[aria-current]){box-shadow:inset 0 0 0 2px var(--bad)}
 .line-head{display:flex;flex-wrap:wrap;gap:0 10px;max-height:1.35em;overflow:hidden}
 .line-time{font-size:.8rem;font-variant-numeric:tabular-nums;white-space:nowrap}
-.line-names{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:600}
+.line-names{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--lines);overflow:hidden;font-weight:600}
+.line-names .is-me{border-radius:3px;background:var(--tone);color:var(--surface);padding-inline:3px}
 .line-names span{white-space:nowrap}
 .line-lane small{display:block}
 @container (max-width:240px){.line-lane .line-names{font-size:.76rem}}
@@ -340,6 +341,9 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
   .calendar-filters:not(:has(.workspace-picker)) .view-form select{width:11rem}
   .calendar-filters:not(:has(.workspace-picker)) .view-link{margin:0}
 }
+
+@media(max-width:1250px){.line-lane{height:calc(30px + var(--lines-narrow)*16px)}.line-names{-webkit-line-clamp:var(--lines-narrow)}}
+.workspace-calendar-month .standby-label{display:none}
 
 /* Dialogs */
 .shift-dialog,.task-editor-dialog,#access-dialog{padding:0 22px 20px;overflow:auto;max-height:calc(100dvh - 32px)}
@@ -370,18 +374,43 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .task-form-grid,.task-date-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .task-date-pair>legend{padding:0;margin-bottom:6px;font-weight:600;color:var(--muted)}
 .task-duration-choice{display:grid;gap:14px;align-content:start}
-.task-attendance-standard>label{align-content:start}
 .task-duration-choice:not(:has(option[value=preferred]:checked)) .task-duration-hours{display:none}
 .task-duration-choice:not(:has(option[value=automatic]:checked)) .task-duration-ceiling{display:none}
-/* Why places are open */
-.gap-advice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px}
-.gap-advice p{margin:0}
-.gap-advice h2{margin:6px 0 0;font-size:1.02rem}
-.gap-advice[id]{display:grid;justify-content:stretch;justify-items:start}
-.gap-advice ul{display:grid;gap:6px;margin:0;padding-inline-start:20px}
+.task-create-form .task-form-section{gap:12px}
+.task-create-form .task-form-section>legend{margin-bottom:8px}
+.task-create-form .task-form-section+.task-form-section{padding-top:14px}
+.account-form .task-create-form{gap:16px}
+.task-dates,.task-attendance-standard{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.task-dates .task-date-pair{gap:12px}
+.task-dates legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.task-attendance-standard{grid-template-columns:repeat(3,minmax(0,1fr))}
+.task-attendance-standard .task-duration-choice{display:contents}
+.task-attendance-standard label{align-content:start}
+.task-attendance-standard:has(select[name=durationMode]:disabled) .task-duration-choice{display:none}
+.task-attendance-standard:not(:has(select[name=durationMode]:disabled)) .task-joined-note{display:none}
+.task-joined-note{grid-column:2/-1;align-self:center;margin:0}
+.task-special,.task-standby{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+.task-special h3{grid-column:1/-1;margin:4px 0 0;font-size:.95rem;font-weight:600}
+.task-special h3 small{color:var(--muted);font-weight:400}
+.task-special .task-attendance-option{align-items:start;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-s);font-weight:500}
+.task-special .task-attendance-option input{margin-top:3px}
+.task-special .task-attendance-option small{display:block;margin-top:2px;font-weight:400}
+.task-special .task-attendance-option:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
+.task-special .task-attendance-option:has(:disabled){opacity:.55}
+.task-standby{grid-column:1/-1;align-items:start;padding:12px;border-radius:var(--radius-s);background:var(--sunken)}
+.task-standby .task-attendance-option{background:var(--surface)}
+.task-special:not(:has(input[name=standby]:checked)) .task-standby,.task-special:has(input[name=allPresent]:checked) .task-standby{display:none}
+#task-editor-title:focus,#gaps-title:focus{outline:0}
 
-.task-standby{grid-column:1/-1;display:grid;gap:14px}
-.task-standby:not(:has(input[name=standby]:checked)) :is(.task-standby-order,.task-standby-sleep),.task-attendance-standard:has(select[name=durationMode]:disabled) .task-duration-choice{display:none}
+/* Open places: one line above the calendar, and the reasons in a window over it */
+.gap-advice{padding:9px 16px}
+.gap-advice ul{display:flex;flex-wrap:wrap;gap:6px 28px;list-style:none;margin:0;padding:0}
+.gap-advice li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.gap-reasons h3{margin:16px 0 6px;font-size:1.02rem}
+.gap-reasons p{margin:0 0 8px}
+.gap-reasons ul{display:grid;gap:4px;margin:0 0 10px;padding-inline-start:20px}
+.gap-reasons .gap-options{gap:8px;padding:0;list-style:none}
+.gap-options li{padding:9px 12px;border:1px solid var(--line);border-radius:var(--radius-s)}
 .task-attendance:not(:has(input[name=allPresent]:checked)) .task-attendance-note,.task-attendance:has(input[name=allPresent]:checked) .task-attendance-standard{display:none}
 .task-demand-summary{display:block;padding:13px 16px;border-radius:var(--radius-s);background:var(--accent-soft);color:var(--accent-ink);font-weight:500}
 
@@ -525,6 +554,7 @@ dd{margin:0;overflow-wrap:anywhere}
 .wl-stats>div{padding:14px 22px}
 .wl-stats>div+div{border-inline-start:1px solid var(--line)}
 .wl-stats dd{font-size:1.7rem;font-weight:600;line-height:1.3}
+.wl-stats dd small{color:var(--muted);font-size:.88rem;font-weight:400}
 .wl-results{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
 .wl-heading{justify-content:space-between}
 .wl-empty{color:var(--muted)}
@@ -539,8 +569,6 @@ dd{margin:0;overflow-wrap:anywhere}
 .workload-track .extra{background:#e0a04c}
 .workload-track .sleep,.workload-legend span.sleep::before{background:#93bf74}
 .standby-label{color:var(--muted);font-weight:400}
-.task-standby-sleep{flex-wrap:wrap}
-.task-standby-sleep small{flex-basis:100%}
 .workload-track i[style="width:0%"]{display:none}
 .wl-report details{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
 .workspace-main .wl-disclosure{display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:18px;width:100%;padding:13px 18px;border:0;border-radius:0;text-align:start}
@@ -646,6 +674,11 @@ dd{margin:0;overflow-wrap:anywhere}
   .view-modes a{flex:1 1 auto;min-height:40px;padding-inline:6px;font-size:.9rem}
   .view-form>label,.view-form>.workspace-picker{flex:1 1 100%}
   .view-form button{flex:1}
+  .workload-filters .view-form>label{flex:1 1 40%;min-width:0}
+  .workload-filters .view-form>label:has(select[name=date]){flex:1 1 60%}
+  .workload-filters .view-form button{flex:none}
+  .calendar-filters .view-form>label{display:flex;align-items:center;gap:8px;flex:1 1 55%}
+  .account-form .calendar-filters .view-form{align-items:center;margin-top:10px;padding-top:10px}
   .view-link{margin:4px 0 0}
   .workspace-week-scroll{border:0;background:none;box-shadow:none;overflow:visible}
   .workspace-week{grid-template-columns:minmax(0,1fr);gap:10px}
@@ -687,6 +720,10 @@ dd{margin:0;overflow-wrap:anywhere}
   .line-lane :is(.line-gap,.line-names){grid-column:2}
   .line-lane .line-names:empty{display:none}
   .line-lane .line-names:not(:empty){display:block}
+  .workspace-week:not(.workspace-calendar-day) .workspace-shift-link:has(>.standby-label){grid-template-columns:86px max-content minmax(0,1fr)}
+  .workspace-week:not(.workspace-calendar-day) .workspace-shift-link>.standby-label{grid-column:3;grid-row:1}
+  .task-dates,.task-attendance-standard,.task-special,.task-standby{grid-template-columns:minmax(0,1fr)}
+  .task-joined-note{grid-column:1}
   .line-extra ul{padding:4px 12px 10px}
   .line-title{flex-wrap:wrap;gap:4px 10px;padding-inline:12px}
   .line-title h3{font-size:1rem}
