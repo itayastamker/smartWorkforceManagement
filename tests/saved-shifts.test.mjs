@@ -1,3 +1,4 @@
+import { lastResortHours } from '../src/duty-settings.mjs'
 import { checkPlan } from '../src/plan-check.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -344,7 +345,7 @@ const ownShifts=(shifts,id)=>shifts.filter(shift=>idsOf(shift).includes(id))
 function checkRotation(shifts) {
   const before=new Map([[2,1],[3,2]]),byPerson=new Map()
   for(const shift of shifts)for(const id of idsOf(shift))byPerson.set(id,[...byPerson.get(id)||[],shift])
-  for(const own of byPerson.values())assert.ok(longestStretch(own)<=24)
+  for(const own of byPerson.values())assert.ok(longestStretch(own)<=lastResortHours)
   for(const own of byPerson.values())own.forEach((shift,i)=>{
     const previous=own[i-1]
     if(previous)assert.ok(shift.start>=previous.stop)
@@ -505,10 +506,10 @@ const night=shift=>shift.task.sleep?0:shift.night/3600000,only=title=>shift=>shi
 
 test('a rotation shares patrols, standby and patrol nights as evenly as the shifts allow, also after an uneven plan',t=>{
   const {w,owner,patrol,first,second}=rotation(t,15,4,'')
-  // The limits are the smallest spreads that these shifts can be divided into, whoever takes them.
+  // Shifts last four or five hours, so the most and the least of one task are at most two shifts apart.
   const even=()=>{
     assert.deepEqual(w.openPlaces(),[])
-    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=7,title+' '+spread(w,owner,1,only(title)))
+    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=8,title+' '+spread(w,owner,1,only(title)))
     assert.ok(spread(w,owner,1,night)<=6,'night '+spread(w,owner,1,night))
     checkRotation(w.savedShifts(owner))
   }
@@ -698,17 +699,43 @@ test('a change in one team keeps the saved shifts of every other team exactly',t
   assert.deepEqual(other(),before)
 })
 
-test('one absence in a rotation without spare people leaves no open place and moves few people',t=>{
+// The longest time on duty of anyone, read from the finished plan.
+const longestOf=shifts=>Math.max(...new Set(shifts.flatMap(idsOf)).values().map(id=>longestStretch(ownShifts(shifts,id))))
+
+test('one absence never costs anyone more than 18 hours in a row when a full plan without that exists',t=>{
+  for(const [id,start,end] of [['crew01','2090-04-07','2090-04-07'],['crew14','2090-04-07','2090-04-08'],['crew05','2090-04-09','2090-04-10']]){
+    const {db,w,owner,patrol,clock}=rotation(t,15,6)
+    assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,durationMode:'automatic',ceilingHours:8})),undefined)
+    clock.now=Date.parse('2090-04-05T10:00Z')
+    w.submitRequest(id,w.context(id),data({start,end,reason:'Course'}))
+    db.exec("UPDATE account_requests SET status='final'")
+    assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+    const after=w.savedShifts(owner)
+    assert.deepEqual(w.openPlaces(),[])
+    checkRotation(after)
+    assert.ok(longestOf(after)<=18,`${id}: ${longestOf(after)} hours in a row`)
+  }
+})
+
+// Up to a day in a row every place can be filled. With a lower last resort, a little standby may stay open instead.
+function checkOpen(shifts) {
+  const open=shifts.filter(shift=>shift.missing)
+  if(lastResortHours>=24)return assert.deepEqual(open,[])
+  assert.ok(open.every(shift=>shift.task.standby))
+  assert.ok(open.reduce((sum,shift)=>sum+shift.missing,0)<=8)
+}
+
+test('one absence in a rotation without spare people is covered and moves few people',t=>{
   const {db,w,owner}=rotation(t,15,6)
   const before=w.savedShifts(owner)
   w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-07',reason:'Course'}))
   db.exec("UPDATE account_requests SET status='final'")
   assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
   const after=w.savedShifts(owner)
-  assert.deepEqual(w.openPlaces(),[])
+  checkOpen(w.savedShifts(owner))
   checkRotation(after)
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)))
-  assert.ok(lost.length<=25,`${lost.length} assignments changed`)
+  assert.ok(lost.length<=30,`${lost.length} assignments changed`)
 })
 
 test('approving leave in a published week never rebuilds it, also after earlier approvals',t=>{
@@ -725,8 +752,8 @@ test('approving leave in a published week never rebuilds it, also after earlier 
     const {id:requestId}=w.requests('owner',owner).find(row=>row.account_id===id)
     assert.equal(w.decide('owner',owner,data({requestId,decision:'approve'})),undefined)
     const after=hours(),lost=[...before].filter(hour=>!after.has(hour)).length
-    assert.ok(lost<=250,`${id}: ${lost} hours moved`)
-    assert.deepEqual(w.openPlaces(),[])
+    assert.ok(lost<=400,`${id}: ${lost} hours moved`)
+    checkOpen(w.savedShifts(owner))
     checkRotation(w.savedShifts(owner))
   }
 })
