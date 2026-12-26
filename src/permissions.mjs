@@ -28,6 +28,8 @@ export function permissions(db){
     if(!id||!lead||!['manager','deputy'].includes(role)||id!==(role==='manager'?lead:second)||
       (!owner&&(role!=='deputy'||actor!==lead||!read(lead).includes('delegate'))))
       return 'אין הרשאה או שהמינוי השתנה. יש לפתוח מחדש את חלון ההרשאות.'
+    // The main manager holds every right, also as the manager of a team.
+    if(role==='manager'&&db.prepare('SELECT 1 FROM workspace_owner WHERE account_id=?').get(id))return 'למנהל הראשי יש תמיד את כל ההרשאות.'
     const allowed=role==='manager'?keys:read(lead).filter(k=>k!=='delegate')
     const selected=new Set(one?read(id):data.getAll('right'))
     if(one){

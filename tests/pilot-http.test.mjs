@@ -279,7 +279,7 @@ test('one-use invitations handle replacement, revocation, expiry, a simultaneous
   const pair=await Promise.all([joinBy(code,'worker1'),joinBy(code,'worker2')])
   assert.deepEqual(pair.map(r=>r.status).sort(),[303,400])
   assert.equal((await joinBy(code)).status,400)
-  assert.match((await request('/people',owner)).html,/1 חברי צוות/)
+  assert.match((await request('/people',owner)).html,/אדם אחד בצוות/)
 })
 
 test('a blank workspace can appoint a manager and complete the leave and event cycles',async t=>{
@@ -324,4 +324,29 @@ test('simultaneous approve and reject cannot replace a committed decision',async
   assert.deepEqual(decisions.map(r=>r.status).sort(),[303,400])
   const result=await request('/requests',employee)
   assert.match(result.html,decisions[0].status===303?/מאושרת/:/נדחתה/)
+})
+
+test('an owner opens a team of their own, appoints a deputy and approves its requests in one step',async t=>{
+  const {request,register,invite}=await fixture(t)
+  const owner=await register('chief','Reception')
+  assert.match((await request('/people',owner)).html,/פתיחת צוות בניהולי/)
+  assert.equal((await request('/people/teams',owner,{name:'Office',lead:'1'})).status,303)
+  const page=(await request('/people',owner)).html
+  assert.doesNotMatch(page,/פתיחת צוות בניהולי/)
+  assert.match(page,/Office<\/strong><small>מנהל · chief/)
+  assert.match((await request('/overview',owner)).html,/מנהל ראשי · Office/)
+  const add=async username=>{
+    const {cookie}=await request('/join','',{username,password,code:await invite(owner,2)})
+    return {cookie,id:(await request('/account',cookie)).html.match(/W-[0-9A-F]{16}/)[0]}
+  }
+  const aide=await add('aide'),clerk=await add('clerk')
+  assert.equal((await request('/people/deputy',owner,{team:2,accountId:aide.id})).status,303)
+  assert.match((await request('/people?panel=permissions',owner)).html,/בניהול ישיר של המנהל הראשי.*סגן · aide/s)
+  assert.match((await request('/people',clerk.cookie)).html,/מנהל · chief/)
+  assert.equal((await request('/requests',clerk.cookie,{start:'2090-05-05',end:'2090-05-06',reason:'Test course'})).status,303)
+  assert.match((await request('/overview',owner)).html,/בקשות לטיפול<\/small><strong>1/)
+  assert.match((await request('/requests',owner)).html,/value="approve">אישור<\/button>/)
+  assert.equal((await request('/requests/review',owner,{requestId:1,decision:'approve'})).status,303)
+  assert.match((await request('/requests',clerk.cookie)).html,/מאושרת/)
+  for(const path of ['/calendar?scope=team-2','/tasks?new=1','/workload','/events','/profile?id='+clerk.id])assert.equal((await request(path,owner)).status,200)
 })
