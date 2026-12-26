@@ -494,7 +494,7 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.requests('employee',w.context('employee'))[0].status,'approved')
   assert.equal(w.unread('owner'),1)
-  assert.match(w.notifications('owner')[0].message,/manager Sample.*employee Sample.*2090-04-05/)
+  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\/04\/2090.*manager Sample/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
   assert.equal(w.canApprove('manager'),true)
 })

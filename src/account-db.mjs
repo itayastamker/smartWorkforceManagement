@@ -60,6 +60,10 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES account_requests(id),
       actor_id TEXT NOT NULL REFERENCES accounts(id), action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    -- Why a request was rejected, when the manager chose to say so.
+    CREATE TABLE IF NOT EXISTS account_request_rejections (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), reason TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS account_notifications (
       id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
       request_id INTEGER NOT NULL REFERENCES account_requests(id), message TEXT NOT NULL,

@@ -180,9 +180,9 @@ test('the directory links to profiles and only the owner can transfer a member i
   const grant={team:2,accountId:managerId,enabled:1}
   assert.equal((await request('/people/approval',managerCookie,grant)).status,403)
   assert.equal((await request('/people/approval',ownerCookie,grant)).status,303)
-  assert.match(await (await request('/requests',managerCookie)).text(),/אישור ישיר/)
+  assert.match(await (await request('/requests',managerCookie)).text(),/אישור סופי</)
   assert.equal((await request('/requests/review',managerCookie,{requestId:1,decision:'approve'})).status,303)
-  assert.match(await (await request('/notifications',ownerCookie)).text(),/אישור ישיר.*Manager Synthetic/)
+  assert.match(await (await request('/notifications',ownerCookie)).text(),/אושרה סופית.*Manager Synthetic, בסמכות שהואצלה/)
 
   const access={team:2,accountId:managerId,target:'manager',right:'workload'}
   assert.equal((await request('/people/permissions',managerCookie,access)).status,400)

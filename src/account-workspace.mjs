@@ -27,7 +27,7 @@ export function requestSteps(history) {
     const text={
       submitted:`הוגשה ${by}`,
       final:step.by_owner?`הועברה לאישור סופי ${by}, בעקבות שינוי תפקיד`:`אושרה ${by} והועברה לאישור סופי`,
-      approved:early?`אושרה סופית ${by}`:step.by_owner?`אושרה ${by}`:`אושרה ישירות ${by}, בלי צורך באישור נוסף`,
+      approved:early?`אושרה סופית ${by}`:step.by_owner?`אושרה ${by}`:`אושרה סופית ${by}, בסמכות שהואצלה מהמנהל הראשי`,
       rejected:early?`נדחתה ${by} בשלב האישור הסופי`:`נדחתה ${by}`,
       rejected_initial:`נדחתה ${by}`,cancelled:`בוטלה ${by}`,
       shortened:`ההיעדרות קוצרה ${by}, בעקבות חזרה מוקדמת`,
@@ -48,7 +48,7 @@ export function accountWorkspace(db,clock=Date.now) {
     SELECT m.team_id,m.role,t.name AS team_name FROM account_memberships m JOIN account_teams t ON t.id=m.team_id WHERE m.account_id=?
   `)
   const requests = db.prepare(`
-    SELECT r.*,c.request_id IS NOT NULL AS cancelled,a.first_name,a.last_name,t.name AS team_name FROM account_requests r
+    SELECT r.*,c.request_id IS NOT NULL AS cancelled,(SELECT reason FROM account_request_rejections x WHERE x.request_id=r.id) AS rejection,a.first_name,a.last_name,t.name AS team_name FROM account_requests r
       JOIN accounts a ON a.id=r.account_id JOIN account_teams t ON t.id=r.team_id
       LEFT JOIN account_memberships current ON current.account_id=r.account_id
       LEFT JOIN account_request_cancellations c ON c.request_id=r.id
@@ -836,9 +836,11 @@ export function accountWorkspace(db,clock=Date.now) {
       const deputy=current.role==='employee'&&['approve','reject'].includes(action)&&current.rights.includes(action)&&current.team
       const next=deputy?(action==='approve'?'approved':'rejected_initial'):context.role==='manager'&&action==='forward'?'final':['owner','manager'].includes(context.role)&&action==='approve'?'approved':action==='reject'?(context.role==='manager'?'rejected_initial':'rejected'):null
       if(!next||!Number.isSafeInteger(request))return 'יש לבחור פעולה מותרת.'
+      const why=action==='reject'&&data.get('rejection')?.trim()||''
+      if(why.length>300)return 'סיבת הדחייה יכולה לכלול עד 300 תווים.'
       return atomic(()=>{
         const delegated=context.role==='manager'&&next==='approved'
-        if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור ישיר.'
+        if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור סופי.'
         const pending=this.requests(id,current).find(r=>r.id===request&&!r.cancelled&&r.account_id!==id&&
           (r.status===(current.role==='owner'?'final':'review')||r.status==='review'&&current.role==='owner'&&ownerLeads(r.team_id)))
         const date=today()
@@ -861,15 +863,15 @@ export function accountWorkspace(db,clock=Date.now) {
       `).get(next,next,date,request,id,['manager','owner'].includes(current.role)?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         log.run(request,id,next)
-        const later=next==='approved'&&pending&&updated.start_date>pending.start_date?` היא חלה מ־${readableDate(updated.start_date)}, כי הימים הקודמים כבר עברו.`:''
+        if(why)db.prepare('INSERT INTO account_request_rejections VALUES (?,?)').run(request,why)
+        const later=why?` סיבה: ${why}`:next==='approved'&&pending&&updated.start_date>pending.start_date?` היא חלה מ־${readableDate(updated.start_date)}, כי הימים הקודמים כבר עברו.`:''
         const dates=datesOf(updated.start_date,updated.end_date),step=requestSteps(this.history(request)).at(-1).text
         notify([updated.account_id],id,request,`בקשת ההיעדרות שלך (${dates}) ${step}.${later}`)
         notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${later}`)
         if(next==='approved')declineInvites(updated)
         if(delegated||deputy&&next==='approved'){
-          const name=key=>db.prepare("SELECT first_name || ' ' || last_name AS name FROM accounts WHERE id=?").get(key).name
-          notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · ${deputy?'סגן':'מנהל'}: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
+          notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}`)
         }
         if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) אושרה על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך.`)
         if(next==='approved')shifts.sync(id,'leave')

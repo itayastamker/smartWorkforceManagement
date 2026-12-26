@@ -132,7 +132,7 @@ test('four live sessions reflect each appointment, work queue, delegation and re
   assert.equal((await decide(deputy,1)).status,400)
   assert.equal((await setRights('approve')).status,303)
   assert.equal(await queue(deputy),1)
-  assert.match((await request('/requests',deputy.cookie)).html,/אישור ישיר/)
+  assert.match((await request('/requests',deputy.cookie)).html,/אישור סופי</)
   assert.equal((await postRequest(deputy,'2090-05-13')).status,303)
   assert.equal(await queue(deputy),1)
   assert.equal((await decide(deputy,2)).status,400)
