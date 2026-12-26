@@ -37,9 +37,9 @@ Every start builds a new database around today's date, so you can change anythin
 ## A five minute tour
 
 1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them.
-2. **"בקשות ואישורים" (requests).** Hila's request waits for a final decision. After a moment a warning appears about the three evening shifts that would stay open. Approving it takes a second confirmation.
+2. **"בקשות ואישורים" (requests).** Each team shows the requests that wait for a decision. Hila's was recommended by the team manager, but the page warns that three evening shifts would stay open. Approving it anyway takes a second confirmation.
 3. **"חלוקת עומסים" (workload).** Average, lowest and highest hours in each team. Open a team to see each person.
-4. **Sign out, then team manager, "בקשות ואישורים".** Tamar asks for leave. The page checks the schedule and names the replacements. Recommend it, and it moves to the main manager.
+4. **Sign out, then team manager, "בקשות ואישורים".** Tamar asks for leave. The page works out what would happen to the schedule and names the replacements. Recommend it, and it moves to the main manager.
 5. **Soldier, on a phone-sized window.** The next shifts, an invitation that waits for an answer, and a form for a new request.
 
 The main manager can also switch to any other person from the account menu at the top.
@@ -53,7 +53,7 @@ The main manager can also switch to any other person from the account menu at th
 ## How the scheduling works
 
 - A manager describes a task: dates, hours, how many people at a time, and how long a shift may be. The planner splits it into shifts and assigns people.
-- **Rules that are never broken:** no overlaps, no shifts during approved leave, and at least 8 hours of rest between shifts. A crew can go straight from a task into a linked standby task, with its own limits on time on duty and time off.
+- **Rules that are never broken:** no overlaps, no shifts during approved leave, and at least 8 hours of rest between shifts. The exception is a crew that goes straight from a task into a linked standby task in which people may sleep. There, time on duty has a limit, 18 hours unless the manager sets another. It is passed only when a place would otherwise stay open, and never beyond 24 hours.
 - **Then, in this order:** as few open places as possible, active tasks before standby, and an even share of hours and nights. A place that cannot be filled is shown as open, with the reason.
 - **Changes stay small.** Leave, a new task or an activity plans the shifts ahead again. People keep the shifts they know unless a change fills a place or corrects a real difference. Shifts that already started are never rewritten.
 - **A second opinion.** [`plan-check.mjs`](src/plan-check.mjs) checks every plan against the rules before it is saved. It shares no code with the [planner](src/shift-optimizer.mjs), so a mistake in one is caught by the other.
@@ -83,6 +83,7 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 
 ## Known limits
 
+- A team without spare people has no slack. When two or more are away at once, some of the others can reach 24 hours in a row, standby with sleep included, or places stay open. The site warns about it before the leave is approved.
 - Not in use by a real organization, and there is no public hosted version.
 - Hebrew only, and all times are in the Israel time zone.
 - No password recovery and no email. Notices appear only inside the site.

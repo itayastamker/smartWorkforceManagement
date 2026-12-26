@@ -61,9 +61,12 @@ test('one command starts the demo and every account in the README can sign in',{
     for(const path of ['/overview','/calendar','/requests','/people','/workload','/notifications','/account'])
       assert.equal((await open(path)).status,200,`${path} for ${account.email}`)
     assert.ok((await open('/overview')).body.includes(`${account.first} ${account.last}`))
-    const requests=(await open('/requests')).body,check=/data-effect href="(\/requests\?effect=\d+)/.exec(requests)
-    // The page asks for this address by itself and shows the answer in the request.
-    pages[account.key]=check?(await open(check[1])).body:requests
+    // The effect of a leave is worked out in the background, and the page asks again until it is there.
+    for(let tries=0;tries<100;tries++){
+      pages[account.key]=(await open('/requests')).body
+      if(!/data-waiting|בודק אם/.test(pages[account.key]))break
+      await new Promise(resolve=>setTimeout(resolve,200))
+    }
   }
   for(const name of ['אלון','ברוש','דקל'])assert.ok((await (await signIn(port,headers,demoAccounts[0]))('/people')).body.includes('צוות '+name))
   assert.match(pages.owner,/אזהרה: האישור יגרום לחוסר/)
