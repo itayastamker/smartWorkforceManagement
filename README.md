@@ -28,3 +28,7 @@ node src/account-server.mjs
 Start at http://127.0.0.1:3014/login. Create a workspace with a fictitious username, unique test password and team name. The optional sample roster adds four employees and five days of shifts. A colleague can use a one-time invitation from People to create a separate employee login. To return to local single-workspace mode, stop the pilot and start the original command in a fresh shell without pilot variables.
 
 Run `node scripts/pilot-load.mjs` separately for the synthetic read benchmark. It creates a temporary pilot, issues 100 concurrent local requests per round for three rounds and removes only its own temporary directory.
+
+## Interface
+
+All styles are in `src/account.css`. Colours are named roles at the top of the file, with a light theme by default and a dark theme that each browser can switch to from the menu. Shared icons, team colours and date formats are in `src/workspace-ui.mjs`. The typeface is IBM Plex Sans Hebrew, served from `src/fonts` under its included licence.
