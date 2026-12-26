@@ -20,6 +20,6 @@ export function renderWorkspaceLayout({view,title,content,account,context,accoun
   return `<header><strong>מערכת ניהול כוח אדם</strong>${accountMenu}</header>
     <div class="shell workspace-layout"><aside class="workspace-sidebar" id="appNavigation">
       <div class="profile workspace-profile-card">${accountAvatar}<div><b>${name}</b><small>${displayRole(context)}${context.team?' · '+escapeHtml(context.team.team_name):''}</small></div></div>
-      <nav aria-label="ניווט ראשי">${navigation}<form method="post" action="/notifications/read"><button${view==='notifications'?' aria-current="page"':''}><span aria-hidden="true">◉</span>התראות${unread?` <em>(${unread})</em>`:''}</button></form></nav>
+      <nav aria-label="ניווט ראשי">${navigation}<a href="/notifications"${view==='notifications'?' aria-current="page"':''}><span aria-hidden="true">◉</span>התראות${unread?` <em>(${unread})</em>`:''}</a></nav>
     </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1></div>${content}</main></div>`
 }

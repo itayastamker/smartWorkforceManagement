@@ -9,6 +9,9 @@ The Hebrew authenticated workspace is the only application. Use Node.js 24 and s
 The default database is `workforce-accounts.sqlite`. Set `ACCOUNT_DB` consistently for a separate installation. Never commit databases or credentials.
 
 Run `node --test tests/*.test.mjs` for the workspace and HTTP tests.
+
+The browser tests submit real forms in Chromium. Run `npm install --no-save --no-package-lock playwright@1.63.0` and `npx playwright install chromium` once, then `node --test tests/browser/*.test.mjs`.
+
 The server handles authentication, team access, requests, shifts and workload reports. It requires a Node.js runtime and persistent SQLite storage. GitHub Pages cannot run it.
 
 ## Isolated pilot
