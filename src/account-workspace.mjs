@@ -2,6 +2,7 @@ import { permissions } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
+import { createHash } from 'node:crypto'
 export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',reassigned:'הועברה לבדיקה בצוות החדש'}
 const photoMatches=(type,bytes)=>{
   if(type==='image/png')return bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
@@ -40,12 +41,31 @@ export function accountWorkspace(db,clock=Date.now) {
     db.prepare(`INSERT INTO event_notices(account_id,event_id,message)
       SELECT r.account_id,r.event_id,? FROM event_replies r JOIN workspace_owner o ON o.account_id=r.account_id
       WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
-    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id WHERE m.team_id=? AND m.role='employee' AND p.event_id=? AND NOT EXISTS(SELECT 1 FROM event_replies r WHERE r.event_id=p.event_id AND r.account_id=p.account_id AND r.status='declined')").run(event.id,message,event.team_id,event.id)
+    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE p.event_id=? AND (COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND m.team_id=?)").run(event.id,message,event.id,event.team_id)
   }
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
     try {const result=callback();db.exec('COMMIT');return result}
     catch(error){db.exec('ROLLBACK');throw error}
+  }
+  // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
+  function replacementPreview(event,movable){
+    db.exec('SAVEPOINT replacement')
+    let changed
+    try{
+      const answer=db.prepare("UPDATE event_replies SET status='accepted' WHERE event_id=? AND account_id=?")
+      for(const id of movable)answer.run(event.id,id)
+      changed=shifts.compare()
+    }finally{db.exec('ROLLBACK TO replacement; RELEASE replacement')}
+    const rest=8*3600000,from=Date.parse(event.start_at+'Z')-rest,until=Date.parse(event.end_at+'Z')+rest
+    const direct=changed.filter(row=>row.starts<until&&row.stops>from&&row.before.some(id=>movable.includes(id)&&!row.after.includes(id)))
+    const name=db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?")
+    const names=ids=>ids.map(id=>name.get(id).name)
+    return {
+      token:createHash('sha256').update(JSON.stringify(changed)).digest('hex'),others:changed.length-direct.length,
+      rows:direct.map(row=>({title:row.title,starts:row.starts,stops:row.stops,missing:row.missing,
+        out:names(row.before.filter(id=>!row.after.includes(id))),in:names(row.after.filter(id=>!row.before.includes(id)))}))
+    }
   }
   // Save the resulting schedule in the same transaction as the change that caused it.
   function reschedule(actor,action,callback) {
@@ -436,16 +456,31 @@ export function accountWorkspace(db,clock=Date.now) {
       return db.prepare(`SELECT a.first_name,a.last_name,r.status FROM event_replies r
         JOIN accounts a ON a.id=r.account_id WHERE r.event_id=? ORDER BY a.first_name,a.last_name`).all(eventId)
     },
-    eventAssignments(context,start,end){
+    // With a person, only that person's activities are returned, in every team.
+    eventAssignments(context,start,end,person=null){
       return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.team_id,t.name AS team_name,e.start_at,e.end_at
         FROM event_participants p JOIN account_events e ON e.id=p.event_id
         JOIN accounts a ON a.id=p.account_id JOIN account_teams t ON t.id=e.team_id
         LEFT JOIN account_memberships m ON m.account_id=a.id AND m.team_id=e.team_id
         LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
         WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
+          AND substr(e.start_at,1,10)<=? AND e.end_at>?
+          AND CASE WHEN ? IS NULL THEN ?='owner' OR e.team_id=? ELSE p.account_id=? END
           AND COALESCE(r.status,'accepted')='accepted'
-        ORDER BY e.start_at,a.first_name,a.last_name`).all(end,start+'T00:00',context.role,context.team?.team_id??null)
+        ORDER BY e.start_at,a.first_name,a.last_name`).all(end,start+'T00:00',person,context.role,context.team?.team_id??null,person)
+    },
+    // A confirmed activity stays on the person's own calendar after a promotion or a transfer.
+    personalEvents(context,start,end) {
+      const team=context.team?.team_id??null,id=context.accountId
+      return db.prepare(`SELECT e.*,t.name AS team_name,r.status AS my_reply FROM account_events e
+        JOIN account_teams t ON t.id=e.team_id
+        LEFT JOIN event_participants p ON p.event_id=e.id AND p.account_id=?
+        LEFT JOIN event_replies r ON r.event_id=e.id AND r.account_id=p.account_id
+        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
+          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND CASE WHEN p.account_id IS NULL
+            THEN ?='employee' AND e.team_id=? AND NOT EXISTS(SELECT 1 FROM event_participants o WHERE o.event_id=e.id)
+            ELSE COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND (?='owner' OR e.team_id=?) END
+        ORDER BY e.start_at,e.id`).all(id,end,start+'T00:00',context.role,team,context.role,team)
     },
     events(context,start='0001-01-01',end='9999-12-31') {
       return db.prepare(`SELECT e.*,t.name AS team_name,
@@ -480,7 +515,8 @@ export function accountWorkspace(db,clock=Date.now) {
       const startAt=start+'T'+from,endAt=end+'T'+to
       if(startAt>=endAt)return 'שעת הסיום צריכה להיות אחרי שעת ההתחלה.'
       if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
-      return reschedule(id,'event',()=>{
+      let preview=null
+      const save=()=>reschedule(id,'event',()=>{
         const current=this.context(id)
         if(current.role!=='owner'&&current.team?.team_id!==team)return 'אין הרשאה לצוות הזה.'
         const draft=data.get('draft')
@@ -513,7 +549,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(needed&&chosen.length!==needed)return 'מספר המשתתפים שנבחרו צריך להתאים לכמות הנדרשת.'
         const ranked=rankStaff(db,this,id,data)
         if(!ranked)return 'טווח הפעילות אינו תקין.'
-        const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason)
+        const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason&&!p.movable)
         if(blocked)return 'לא ניתן לשבץ משתתף עקב '+blocked.reason+'. יש לרענן את ההמלצות.'
         const inserted=db.prepare(`INSERT INTO account_events(team_id,title,start_at,end_at,created_by)
         SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives) RETURNING *`).get(title,startAt,endAt,id,team)
@@ -525,9 +561,23 @@ export function accountWorkspace(db,clock=Date.now) {
           if(requestReplies)ask.run(inserted.id,key)
         }
         db.prepare('INSERT INTO event_requirements VALUES (?,?,?)').run(inserted.id,chosen.length,JSON.stringify(mandatory))
+        const movable=ranked.filter(p=>chosen.includes(p.id)&&p.movable).map(p=>p.id)
+        if(movable.length){
+          const proposal=replacementPreview(inserted,movable)
+          if(data.get('replace')!==proposal.token){
+            preview={...proposal,afterReply:requestReplies,changed:data.has('replace')}
+            throw preview
+          }
+        }
         if(draft)db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=?').run(Number(draft))
         announce(inserted)
       })
+      // Nothing is saved until the manager approves the proposed replacements.
+      try{return save()}
+      catch(error){
+        if(!preview||error!==preview)throw error
+        return {preview}
+      }
     },
     cancelEvent(context,data) {
       const id=Number(data.get('eventId'))
@@ -546,6 +596,7 @@ export function accountWorkspace(db,clock=Date.now) {
       return db.prepare('SELECT message,created_at,read_at,event_date FROM all_workspace_notices WHERE account_id=? ORDER BY created_at DESC,id DESC LIMIT 100').all(id)
     },
     readNotifications(id) {
+      db.prepare('UPDATE shift_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE activity_alerts SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
       db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)

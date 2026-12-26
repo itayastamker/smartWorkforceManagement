@@ -2,9 +2,12 @@ import { DatabaseSync } from 'node:sqlite'
 
 export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
   const db = new DatabaseSync(path)
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;')
+  // Earlier views hid activity notices after a promotion or a transfer, and had no shift notices.
+  if(db.prepare(`SELECT 1 FROM sqlite_master WHERE name='workspace_notices' AND sql LIKE '%m.role=''employee''%'
+    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'`).get())
+    db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
   db.exec(`
-    PRAGMA foreign_keys=ON;
-    PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
       last_name TEXT NOT NULL, salt TEXT NOT NULL, verifier TEXT NOT NULL
@@ -162,14 +165,24 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, read_at TEXT
     );
     CREATE INDEX IF NOT EXISTS event_notices_recipient ON event_notices(account_id,read_at);
+    CREATE TABLE IF NOT EXISTS shift_notices (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), message TEXT NOT NULL,
+      added TEXT NOT NULL, removed TEXT NOT NULL, event_date TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, read_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS shift_notices_unread ON shift_notices(account_id) WHERE read_at IS NULL;
     CREATE VIEW IF NOT EXISTS workspace_notices AS
       SELECT account_id,message,created_at,read_at,id,NULL AS event_date FROM account_notifications
       UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,
         CASE WHEN e.cancelled_at IS NULL THEN substr(e.start_at,1,10) END
         FROM event_notices n JOIN account_events e ON e.id=n.event_id
-        JOIN account_memberships m ON m.account_id=n.account_id AND m.team_id=e.team_id AND m.role='employee';
+        JOIN account_memberships m ON m.account_id=n.account_id
+        LEFT JOIN event_participants p ON p.event_id=n.event_id AND p.account_id=n.account_id
+        LEFT JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id
+        WHERE m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted';
     CREATE VIEW IF NOT EXISTS all_workspace_notices AS
       SELECT * FROM workspace_notices
+      UNION ALL SELECT account_id,message,created_at,read_at,id,event_date FROM shift_notices
       UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,NULL FROM activity_alerts n
       WHERE EXISTS(SELECT 1 FROM workspace_owner o WHERE o.account_id=n.account_id)
         OR EXISTS(SELECT 1 FROM account_memberships m WHERE m.account_id=n.account_id AND m.team_id=n.team_id)

@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
@@ -134,4 +137,150 @@ test('an existing database stores its first plan once',t=>{
   db.exec("INSERT INTO account_memberships VALUES('carl',1,'employee')")
   w.importShifts()
   assert.deepEqual(summary(w.savedShifts(owner)),first)
+})
+
+test('people keep their own shifts, activities and notices after a promotion or a transfer',t=>{
+  const {w,owner,desk,move}=fixture(t)
+  w.createTask('owner',owner,data({...desk,end:'2090-04-07'}))
+  const activity={title:'Tour',team:1,start:'2090-04-12',end:'2090-04-12',fromTime:'10:00',toTime:'12:00',audience:'all'}
+  assert.equal(w.createEvent('owner',owner,data(activity)),undefined)
+  const personal=id=>renderWorkspaceCalendar(w,{id},w.context(id),data({mode:'range',from:'2090-04-05',to:'2090-04-12',scope:'personal'}))
+  const hours=id=>workloadTotals(w,{id},{...w.context(id),role:'employee'},'2090-04-05','2090-04-12').totalHours
+  assert.equal(hours('anna'),18)
+  assert.equal(move('anna',1,2),undefined)
+  assert.equal(w.appointManager('owner',data({team:1,accountId:'ben',previousManager:'manager'})),undefined)
+  for(const [id,total] of [['anna',18],['ben',10]]){
+    assert.match(personal(id),/Desk/)
+    assert.match(personal(id),/Tour/)
+    assert.equal(hours(id),total)
+  }
+  // The former team's calendar stays closed to someone who left it.
+  assert.doesNotMatch(renderWorkspaceCalendar(w,{id:'anna'},w.context('anna'),data({mode:'range',from:'2090-04-05',to:'2090-04-12'})),/Desk|Tour/)
+  assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
+  for(const id of ['anna','ben']){
+    assert.match(w.notifications(id)[0].message,/ביטול זימון/)
+    assert.doesNotMatch(personal(id),/Tour/)
+  }
+})
+
+test('a new team cannot double-book an activity confirmed in the previous team',t=>{
+  const {w,owner,move}=fixture(t)
+  const activity={title:'Tour',team:1,start:'2090-04-12',end:'2090-04-12',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:'anna'}
+  assert.equal(w.createEvent('owner',owner,data(activity)),undefined)
+  assert.equal(move('anna',1,2),undefined)
+  assert.match(w.createEvent('owner',owner,data({...activity,team:2})),/חפיפה/)
+  assert.equal(w.createEvent('owner',owner,data({...activity,team:2,start:'2090-04-14',end:'2090-04-14'})),undefined)
+})
+
+test('an existing database gets the corrected notice view',t=>{
+  const path=join(mkdtempSync(join(tmpdir(),'workforce-view-')),'accounts.sqlite')
+  t.after(()=>rmSync(dirname(path),{recursive:true,force:true}))
+  const old=openAccountDatabase(path)
+  old.exec(`DROP VIEW all_workspace_notices; DROP VIEW workspace_notices;
+    CREATE VIEW workspace_notices AS SELECT n.*,NULL AS event_date FROM event_notices n JOIN account_memberships m ON m.role='employee'`)
+  old.close()
+  const db=openAccountDatabase(path)
+  assert.doesNotMatch(db.prepare("SELECT sql FROM sqlite_master WHERE name='workspace_notices'").get().sql,/m\.role='employee'/)
+  assert.deepEqual(db.prepare('SELECT * FROM all_workspace_notices').all(),[])
+  db.close()
+})
+
+const hoursOf=shifts=>shifts.reduce((sum,shift)=>{
+  for(const {id} of shift.people)sum[id]=(sum[id]||0)+(shift.stop-shift.start)/3600000
+  return sum
+},{})
+
+test('one-time activities count toward the load that automatic planning balances',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-01T09:00Z')
+  for(const day of ['2090-04-05','2090-04-06'])assert.equal(w.createEvent('owner',owner,data({title:'Tour',team:1,start:day,end:day,
+    fromTime:'08:00',toTime:'16:00',audience:'selected',participant:'anna'})),undefined)
+  assert.equal(w.createTask('owner',owner,data({...desk,end:'2090-04-10'})),undefined)
+  // Six shifts and two activity days split evenly: 32 hours each.
+  assert.deepEqual(hoursOf(w.savedShifts(owner)),{ben:32,anna:16})
+})
+
+test('a newcomer starts from the team average and keeps that start in later plans',t=>{
+  const {db,w,owner,clock,desk}=fixture(t,'2090-04-01T09:00Z')
+  assert.equal(w.createTask('owner',owner,data({...desk,end:'2090-04-22'})),undefined)
+  clock.now=Date.parse('2090-04-10T18:00Z')
+  // The database stamps history with the real clock, so this trigger uses the test clock instead.
+  db.exec(`CREATE TRIGGER test_clock AFTER INSERT ON account_membership_history
+    BEGIN UPDATE account_membership_history SET created_at='2090-04-10 18:00:00' WHERE id=NEW.id; END`)
+  assert.equal(w.changeMembership('owner',data({accountId:'carl',team:1,role:'employee'})),undefined)
+  const later=()=>w.savedShifts(owner).filter(shift=>!shift.locked)
+  assert.deepEqual(hoursOf(later()),{anna:32,ben:32,carl:32})
+  clock.now=Date.parse('2090-04-16T18:00Z')
+  w.syncShifts('owner','task')
+  const all=hoursOf(w.savedShifts(owner,{from:'2090-04-11'}))
+  assert.deepEqual(all,{anna:32,ben:32,carl:32})
+})
+
+test('an urgent activity can take someone off an upcoming shift only after the replacement is approved',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-05T07:00Z')
+  assert.equal(w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'})),undefined)
+  const [shift]=w.savedShifts(owner),busy=shift.people[0].id,free=busy==='anna'?'ben':'anna'
+  const urgent={title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy,mandatory:busy}
+  w.readNotifications(busy)
+  const {preview}=w.createEvent('owner',owner,data(urgent))
+  assert.deepEqual(preview.rows.map(row=>[row.title,row.out,row.in,row.missing]),[['Desk',[`${busy} Sample`],[`${free} Sample`],0]])
+  // The proposal alone changes nothing, and an approval of other changes is refused.
+  assert.equal(w.events(owner).length,0)
+  assert.equal(w.unread(busy),0)
+  assert.equal(w.savedShifts(owner)[0].people[0].id,busy)
+  assert.ok(w.createEvent('owner',owner,data({...urgent,replace:'stale'})).preview.changed)
+  assert.equal(w.createEvent('owner',owner,data({...urgent,replace:preview.token})),undefined)
+  assert.equal(w.savedShifts(owner)[0].people[0].id,free)
+  assert.equal(w.events(owner).length,1)
+  // Someone booked on an activity stays blocked.
+  assert.match(w.createEvent('owner',owner,data(urgent)),/חפיפה/)
+  // Without anyone left, the proposal says the shift stays short.
+  const second=w.createEvent('owner',owner,data({...urgent,participant:free,mandatory:free})).preview
+  assert.deepEqual([second.rows[0].in,second.rows[0].missing],[[],1])
+})
+
+test('started shifts and managers without the staffing right cannot use a replacement',t=>{
+  const {w,owner,clock,desk}=fixture(t,'2090-04-05T07:00Z')
+  w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'}))
+  const busy=w.savedShifts(owner)[0].people[0].id
+  const urgent=data({title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy})
+  assert.equal(w.setPermissions('owner',data({team:1,accountId:'manager',target:'manager',right:'createEvent'})),undefined)
+  assert.match(w.createEvent('manager',w.context('manager'),urgent),/חפיפה/)
+  clock.now=Date.parse('2090-04-06T06:00Z')
+  assert.match(w.createEvent('owner',owner,urgent),/חפיפה/)
+})
+
+test('a manager approves the replacement up front and it happens when the invitee accepts',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-05T07:00Z')
+  w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'}))
+  const busy=w.savedShifts(owner)[0].people[0].id,manager=w.context('manager')
+  const urgent={title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy}
+  const {preview}=w.createEvent('manager',manager,data(urgent))
+  assert.equal(preview.afterReply,true)
+  assert.equal(preview.rows.length,1)
+  assert.equal(w.createEvent('manager',manager,data({...urgent,replace:preview.token})),undefined)
+  assert.equal(w.savedShifts(owner)[0].people[0].id,busy)
+  assert.equal(w.replyToInvite(busy,data({eventId:w.pendingInvites(busy)[0].id,answer:'accepted'})),undefined)
+  assert.notEqual(w.savedShifts(owner)[0].people[0].id,busy)
+})
+
+test('people get one notice with the net change to their shifts',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-05T07:00Z')
+  const shiftNotices=id=>w.notifications(id).filter(notice=>/משמרות שלך/.test(notice.message))
+  w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'}))
+  const slot=w.savedShifts(owner)[0],first=slot.people[0].id,other=first==='anna'?'ben':'anna'
+  assert.match(shiftNotices(first)[0].message,/נוספו: Desk .*06\/04\/2090 08:00–16:00/)
+  assert.equal(shiftNotices(first)[0].event_date,'2090-04-06')
+  assert.equal(shiftNotices(other).length,0)
+  w.readNotifications(first)
+  const assign=id=>w.setShiftStaffing('owner',owner,data({staff:slot.task.id,starts:slot.start,stops:slot.stop,shiftDate:slot.date,person:id}))
+  assert.equal(assign(other),undefined)
+  assert.match(shiftNotices(first)[0].message,/הוסרו: Desk/)
+  assert.match(shiftNotices(other)[0].message,/נוספו: Desk/)
+  assert.equal(w.unread(first),1)
+  // A second change before reading updates the same notice.
+  assert.equal(assign(first),undefined)
+  assert.equal(w.unread(first),1)
+  assert.match(shiftNotices(first)[0].message,/חזרו לשיבוץ הקודם/)
+  assert.equal(w.cancelTask(owner,data({taskId:slot.task.id})),undefined)
+  assert.match(shiftNotices(first)[0].message,/הוסרו: Desk/)
 })

@@ -201,18 +201,24 @@ if(invitees){
   const selected=()=>ranked.filter(c=>c.pick.checked)
   function summary(){
     if(!ready)return
-    const n=needed(),picks=selected(),available=ranked.filter(c=>!c.reason).length
+    const n=needed(),picks=selected(),free=ranked.filter(c=>!c.reason).length
+    const available=free+picks.filter(c=>c.movable).length
     const excess=picks.length+invitedOwner()-n
-    const problem=picks.some(c=>c.reason)?'יש להסיר משתתפים חסומים':
+    const problem=picks.some(c=>c.blocked)?'יש להסיר משתתפים חסומים':
       !Number.isInteger(n)||n<1?'יש לבחור כמות חיובית':
       available+invitedOwner()<n?'חסרים '+(n-available-invitedOwner())+' זמינים בצוות':
       excess>0?'יש להסיר '+excess:excess<0?'נותרו '+(-excess)+' לבחירה':'השיבוץ מלא'
     count.textContent='נבחרו '+(picks.length+invitedOwner())+' מתוך '+n+' · חובה '+picks.filter(c=>c.must.checked).length+' · '+problem
-    publish.disabled=!!excess||!Number.isInteger(n)||n<1||picks.some(c=>c.reason)
+    publish.disabled=!!excess||!Number.isInteger(n)||n<1||picks.some(c=>c.blocked)
     fill.disabled=!(excess<0&&Number.isInteger(n))
-    all.disabled=!ranked.length||available!==ranked.length
+    all.disabled=!ranked.length||free!==ranked.length
   }
+  let shown=''
   function refresh(){
+    // Leaving a field repeats its last value. Reloading then would hide the list under the first click on it.
+    const request=[fields.team.value,parseDateInput(fields.start.value),parseTimeInput(fields.fromTime.value),
+      parseDateInput(fields.end.value),parseTimeInput(fields.toTime.value)].join()
+    if(ready&&request===shown)return
     const seq=++version
     clearTimeout(timer)
     ready=false
@@ -240,15 +246,18 @@ if(invitees){
           if(!c)continue
           ranked.push(c)
           c.reason=score.reason
+          c.movable=score.movable
+          c.blocked=!!score.reason&&!score.movable
           c.row.hidden=false
-          c.row.classList.toggle('blocked',!!score.reason)
-          c.pick.disabled=!!score.reason&&!c.pick.checked
-          c.must.disabled=!!score.reason&&!c.must.checked
+          c.row.classList.toggle('blocked',c.blocked)
+          c.pick.disabled=c.blocked&&!c.pick.checked
+          c.must.disabled=c.blocked&&!c.must.checked
           c.row.querySelector('meter').value=score.score
-          c.row.querySelector('.rank span').textContent=(score.reason||'התאמה '+score.score+' מתוך 100')+' · '+score.hours+' שעות'
+          c.row.querySelector('.rank span').textContent=(score.reason||'התאמה '+score.score+' מתוך 100')+(c.movable?' · אפשר עם החלפה במשמרת':'')+' · '+score.hours+' שעות'
           invitees.append(c.row)
         }
         ready=true
+        shown=request
         invitees.hidden=false
         summary()
       }catch{if(seq===version)count.textContent='טעינת ההמלצות נכשלה. רעננו את העמוד.'}
@@ -258,7 +267,7 @@ if(invitees){
     c.must.onchange=()=>{if(c.must.checked)c.pick.checked=true;summary()}
     c.pick.onchange=()=>{
       if(!c.pick.checked)c.must.checked=false
-      if(c.reason)c.pick.disabled=c.must.disabled=true
+      if(c.blocked)c.pick.disabled=c.must.disabled=true
       summary()
     }
   }

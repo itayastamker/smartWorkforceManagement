@@ -73,6 +73,30 @@ export function staffingPool(people){
   return people.filter(person=>person.role==='employee'||person.role==='manager'&&!employeeTeams.has(person.team_id))
 }
 
+function nightMs(from,until){
+  let total=0
+  for(let cursor=from;cursor<until;){
+    const dayStart=Math.floor(cursor/millisPerDay)*millisPerDay,dayEnd=dayStart+millisPerDay
+    total+=Math.max(0,Math.min(until,dayStart+6*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+22*3600000))
+    cursor=Math.min(until,dayEnd)
+  }
+  return total
+}
+
+// Someone who joined later starts from the average load the team had at that moment, not from zero.
+// Work done before joining is replaced by that average, so it is not counted twice.
+function startingLoads(candidates,normalPool,worked){
+  const sum=(candidate,until)=>(worked.get(candidate.person.id)||[]).reduce((load,item)=>
+    item.start>=candidate.joined&&item.start<until?{minutes:load.minutes+item.minutes,night:load.night+item.night}:load,
+    {minutes:candidate.minutes,night:candidate.night})
+  for(const team of candidates.values())for(const candidate of [...team].sort((a,b)=>a.joined<b.joined?-1:a.joined>b.joined?1:0)){
+    const peers=team.filter(peer=>normalPool.has(peer.person.id)&&peer.joined<candidate.joined).map(peer=>sum(peer,candidate.joined))
+    if(!peers.length)continue
+    candidate.minutes=peers.reduce((total,load)=>total+load.minutes,0)/peers.length
+    candidate.night=peers.reduce((total,load)=>total+load.night,0)/peers.length
+  }
+}
+
 export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[]) {
   const shifts=[]
   const hour=3600000
@@ -80,7 +104,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
   const normalPool=new Set(staffingPool(people).map(person=>person.id))
   for(const person of people.filter(person=>['employee','manager'].includes(person.role))){
     if(!candidates.has(person.team_id))candidates.set(person.team_id,[])
-    candidates.get(person.team_id).push({person,minutes:0,night:0,lastEnd:-Infinity})
+    candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,minutes:0,night:0,lastEnd:-Infinity})
   }
   const lockedUntil=new Map()
   for(const row of locked)lockedUntil.set(row.task_id,Math.max(row.stops,lockedUntil.get(row.task_id)??-Infinity))
@@ -133,14 +157,35 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     reservations.set(event.id,booked)
   }
   const everyone=new Map([...candidates.values()].flat().map(candidate=>[candidate.person.id,candidate]))
+  const worked=new Map()
+  const remember=(id,start,stop,night)=>{
+    if(!worked.has(id))worked.set(id,[])
+    worked.get(id).push({start,minutes:(stop-start)/60000,night:night/60000})
+  }
   for(const row of locked)for(const id of row.people){
     const booked=reservations.get(id)||[]
     booked.push({start:row.starts,stop:row.stops})
     reservations.set(id,booked)
+    remember(id,row.starts,row.stops,row.night)
+  }
+  const activities=events.map(event=>({id:event.id,start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')}))
+    .sort((a,b)=>a.start-b.start)
+  for(const activity of activities)remember(activity.id,activity.start,activity.stop,nightMs(activity.start,activity.stop))
+  startingLoads(candidates,normalPool,worked)
+  const add=(id,start,minutes,night)=>{
     const candidate=everyone.get(id)
-    if(!candidate)continue
-    candidate.minutes+=(row.stops-row.starts)/60000
-    candidate.night+=row.night/60000
+    if(!candidate||start<candidate.joined)return
+    candidate.minutes+=minutes
+    candidate.night+=night
+  }
+  for(const row of locked)for(const id of row.people)add(id,row.starts,(row.stops-row.starts)/60000,row.night/60000)
+  // An activity counts from a week ahead, so a distant one does not change the shifts planned now.
+  let counted=0
+  const countActivities=moment=>{
+    for(;counted<activities.length&&activities[counted].start<=moment+7*millisPerDay;counted++){
+      const {id,start,stop}=activities[counted]
+      add(id,start,(stop-start)/60000,nightMs(start,stop)/60000)
+    }
   }
   for(const shift of shifts){
     const selected=overridesByKey.get(shiftKey(shift.task.id,shift.start,shift.stop))
@@ -159,6 +204,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     }
   }
   for(const shift of shifts){
+    countActivities(shift.start)
     const available=(candidates.get(shift.task.team_id)||[]).filter(candidate=>
       (shift.task.all_present||normalPool.has(candidate.person.id))&&candidate.lastEnd+rest<=shift.start&&!isAbsent(candidate.person,shift.date)&&
       !(reservations.get(candidate.person.id)||[]).some(other=>conflicts(shift,other)))
@@ -192,9 +238,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const anchorKey=dateKey(asDate(params?.get('date')||params?.get('week'))||current)
   const tasks=workspace.tasks(context).filter(belongs)
   const shiftsByDay=new Map()
-  const shifts=workspace.savedShifts(context,{team:team?.id,from:startKey,end:endKey})
+  const shifts=workspace.savedShifts(context,{team:team?.id,from:startKey,end:endKey,person:personal?account.id:null})
   for(const shift of shifts){
-    if(personal&&!shift.people.some(p=>p.id===account.id))continue
     if(!shiftsByDay.has(shift.date))shiftsByDay.set(shift.date,[])
     shiftsByDay.get(shift.date).push(shift)
   }
@@ -202,8 +247,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   if(mode==='range'){viewParams.set('from',startKey);viewParams.set('to',endKey)}
   const calendarLink=escape('/calendar?'+viewParams)
   const workloadLink=escape('/workload?'+viewParams)
-  const selected=shifts.find(shift=>(!personal||shift.people.some(p=>p.id===account.id))&&
-    String(shift.task.id)===params?.get('staff')&&String(shift.start)===params?.get('starts')&&String(shift.stop)===params?.get('stops'))
+  const selected=shifts.find(shift=>String(shift.task.id)===params?.get('staff')&&String(shift.start)===params?.get('starts')&&String(shift.stop)===params?.get('stops'))
   const attendance=selected?.task.all_present&&canEditTask&&!personal
     ?`<p>השתתפות חובה · בהיעדרות מאושרת: <bdi>${selected.excused}</bdi></p>`:''
   const canCorrect=selected&&canEditTask&&!personal&&!selected.task.all_present
@@ -231,7 +275,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
       `<label><input type="checkbox" name="person" value="${escape(p.id)}"${selected.people.some(member=>member.id===p.id)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
     <button class="primary">שמירת כוח אדם</button>${selected.manual&&!selected.locked?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
     </form></details>`:''}${changeLog}</dialog>`:''
-  const events=workspace.events(context,startKey,endKey).filter(event=>belongs(event)&&(!personal||context.role==='employee'||['pending','accepted'].includes(event.my_reply)))
+  const events=personal?workspace.personalEvents(context,startKey,endKey):workspace.events(context,startKey,endKey).filter(belongs)
   const absences=workspace.approvedAbsences(account.id,personal?{role:'employee'}:context,startKey,endKey).filter(belongs)
   const href=day=>`/calendar?mode=${mode}&amp;scope=${scope}&amp;date=${dateKey(day)}`
   const periods={day:'יומי',week:'שבועי',month:'חודשי',range:'טווח תאריכים'}
@@ -293,7 +337,8 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
   let covered=0,needed=0
-  for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last})){
+  const person=context.role==='employee'?account.id:null
+  for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last,person})){
     covered+=shift.people.length
     needed+=shift.required
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
@@ -304,8 +349,8 @@ export function workloadTotals(workspace,account,context,first,last,team){
       total.night+=shift.night/3600000
     }
   }
-  for(const assignment of workspace.eventAssignments(context,first,last)){
-    if(context.role==='employee'&&assignment.id!==account.id||team&&team.id!==assignment.team_id)continue
+  for(const assignment of workspace.eventAssignments(context,first,last,person)){
+    if(team&&team.id!==assignment.team_id)continue
     const from=Math.max(Date.parse(assignment.start_at+'Z'),Date.parse(first+'T00:00Z'))
     const until=Math.min(Date.parse(assignment.end_at+'Z'),Date.parse(last+'T24:00Z'))
     if(until<=from)continue
@@ -313,15 +358,9 @@ export function workloadTotals(workspace,account,context,first,last,team){
     const total=forPerson(person)
     total.eventHours+=(until-from)/3600000
     total.hours+=(until-from)/3600000
-    let nightMs=0
-    for(let cursor=from;cursor<until;){
-      const dayStart=Math.floor(cursor/millisPerDay)*millisPerDay
-      const dayEnd=dayStart+millisPerDay
-      nightMs+=Math.max(0,Math.min(until,dayStart+6*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+22*3600000))
-      cursor=Math.min(until,dayEnd)
-    }
-    total.night+=nightMs/3600000
-    total.eventNight+=nightMs/3600000
+    const night=nightMs(from,until)/3600000
+    total.night+=night
+    total.eventNight+=night
   }
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
