@@ -351,8 +351,9 @@ test('an approval that leaves places open is warned about first and needs a seco
 
 test('answers are worked out in advance, go out of date with the schedule and make the approval use the same plan',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'leave-check-'))
-  t.after(()=>rm(directory,{recursive:true,force:true}))
   const {db,w,owner,manager,clock,ask,last,rows,decide}=fixture(t,undefined,true,join(directory,'a.sqlite'))
+  // After the fixture has closed the file. Windows does not delete open files, and a thread may need a moment to let go.
+  t.after(()=>rm(directory,{recursive:true,force:true,maxRetries:10}))
   const saved=id=>w.savedEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===id))
   const work=async()=>{
     const done=[]
@@ -402,9 +403,10 @@ test('answers are worked out in advance, go out of date with the schedule and ma
 
 test('an approval waits for its own answer only, and work for an old schedule is dropped',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'leave-check-'))
-  t.after(()=>rm(directory,{recursive:true,force:true}))
   // The check runs by the real clock, so this schedule lies far ahead of it.
   const {db,w,manager,ask,last,clock}=fixture(t,undefined,true,join(directory,'a.sqlite'))
+  // After the fixture has closed the file. Windows does not delete open files, and a thread may need a moment to let go.
+  t.after(()=>rm(directory,{recursive:true,force:true,maxRetries:10}))
   clock.now=Date.now()
   const checks=leaveChecks(db,w),saved=id=>w.savedEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===id))
   assert.equal(ask('anna','2090-04-13'),undefined)
