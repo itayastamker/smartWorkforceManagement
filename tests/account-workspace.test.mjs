@@ -498,6 +498,18 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.equal(w.canApprove('manager'),true)
 })
 
+test('a person\'s breakdown by task and activity adds up to their totals',t=>{
+  const {workspace:w}=fixture(t)
+  const owner=w.context('owner'),date='2090-04-05',shared={team:1,start:date,end:date,headcount:1}
+  assert.equal(w.createTask('owner',owner,data({...shared,title:'Morning',fromTime:'05:00',toTime:'08:00'})),undefined)
+  assert.equal(w.createEvent('owner',owner,data({...shared,title:'Workshop',fromTime:'20:00',toTime:'23:00',audience:'selected',participant:'employee'})),undefined)
+  const {entries}=workloadTotals(w,{id:'owner'},owner,date,date)
+  const total=entries.find(entry=>entry.person.id==='employee'),items=[...total.items.values()]
+  assert.deepEqual(items.map(item=>[item.title,item.hours,item.night,item.event]).sort(),[['Morning',3,1,false],['Workshop',3,1,true]])
+  assert.equal(items.reduce((sum,item)=>sum+item.hours,0),total.hours)
+  assert.equal(items.reduce((sum,item)=>sum+item.night,0),total.night)
+})
+
 test('only invited employees receive the event and cancellation, including in the personal calendar',t=>{
   const {db,workspace:w}=fixture(t)
   db.exec("INSERT INTO accounts VALUES ('second','second@example.test','Second','Sample','',''); INSERT INTO account_memberships VALUES ('second',1,'employee')")

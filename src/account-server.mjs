@@ -9,7 +9,7 @@ import { defaultCeilingMinutes } from './workspace-calendar.mjs'
 import { accountWorkspace, requestLabels } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { calendarPeriod, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { calendarPeriod, nightHours, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -367,6 +367,11 @@ function renderWorkload(account,context,params){
   const hasEvents=groups.some(group=>group.extra>0)
   const split=(total,night,extra,max)=>track(Math.max(0,total-night-extra),night,extra,max)
   const teamIcon=`<svg class="wl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 15q3.5 1 3.5 5"/></svg>`
+  const detailId=total=>`load-${total.person.team_id}-${esc(total.person.id)}`
+  const breakdown=(total,extra)=>total.items.size?`<tbody class="wl-breakdown" id="${detailId(total)}" hidden>${[...total.items.values()].sort((a,b)=>b.hours-a.hours).map(item=>
+    `<tr><th scope="row">${esc(item.title)}${item.event?' <small>פעילות חד־פעמית</small>':''}</th>
+      <td class="wl-bars">${item.event?track(0,0,item.hours,maximum):track(item.hours-item.night,item.night,0,maximum)}</td>
+      <td>${hours.format(item.hours)}</td><td>${hours.format(item.night)}</td>${extra?`<td>${hours.format(item.event?item.hours:0)}</td>`:''}</tr>`).join('')}</tbody>`:''
   const assigned=groups.map(group=>{
     const {name,members,hours:sum,night,extra}=group
     const count=members.length===1?'אדם אחד':members.length+' אנשים'
@@ -377,10 +382,10 @@ function renderWorkload(account,context,params){
         <span class="wl-toggle" aria-hidden="true"></span>
       </summary>
       <div class="wl-table"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
-        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה</th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}</tr></thead>
-        <tbody>${members.map(total=>`<tr><th scope="row">${displayName(total.person)}</th>
+        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה <small>(<bdi dir="ltr">${nightHours}</bdi>)</small></th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}</tr></thead>
+        ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}</th>
           <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum)}</td>
-          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}</tr>`).join('')}</tbody>
+          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}</tr></tbody>${breakdown(total,extra)}`).join('')}
       </table></div>
     </details>`
   }).join('')
@@ -399,7 +404,7 @@ function renderWorkload(account,context,params){
       `<div><dt>${label}</dt><dd><bdi dir="ltr">${value}</bdi></dd></div>`).join('')}</dl>`:''}
     <section class="wl-results">
       <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>
-        ${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}</div>`:
+        ${totalHours&&!personal?'<p class="wl-hint">לחיצה על שם מציגה את השעות בכל משימה.</p>':''}${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}</div>`:
           '<p class="wl-empty">אין שיבוצים בתקופה שנבחרה</p>'}
       </div>
       ${!personal&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}

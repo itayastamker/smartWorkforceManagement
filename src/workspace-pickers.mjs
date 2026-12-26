@@ -135,6 +135,26 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
+// The week board already holds every day, so choosing one needs no page load.
+const weekBoard=document.querySelector('[data-week-board]')
+weekBoard?.querySelector('.week-overview').addEventListener('click',event=>{
+  const date=event.target.closest('[data-day]')?.dataset.day
+  if(!date||event.ctrlKey||event.metaKey||event.shiftKey)return
+  event.preventDefault()
+  for(const cell of weekBoard.querySelectorAll('[data-day]'))cell.classList.toggle('is-shown',cell.dataset.day===date)
+  for(const day of weekBoard.querySelectorAll('[data-day-line]'))day.hidden=day.dataset.dayLine!==date
+  for(const link of weekBoard.querySelectorAll('.week-overview thead a')){
+    if(link.parentElement.dataset.day===date){
+      link.setAttribute('aria-current','true')
+      history.replaceState(null,'',link.href)
+    }else link.removeAttribute('aria-current')
+  }
+})
+document.querySelectorAll('.wl-expand').forEach(button=>button.addEventListener('click',()=>{
+  const open=button.getAttribute('aria-expanded')==='true'
+  button.setAttribute('aria-expanded',String(!open))
+  document.getElementById(button.getAttribute('aria-controls')).hidden=open
+}))
 const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
