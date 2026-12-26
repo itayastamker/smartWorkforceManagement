@@ -77,7 +77,10 @@ export function savedShifts(db,workspace,clock) {
     const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
     const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&saved.get(team)===digest).map(([team])=>team))
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
-    return [...changed.length?planShifts(changed,people,...rest):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
+    // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
+    const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
+    const settings={...rest.pop(),retasked}
+    return [...changed.length?planShifts(changed,people,...rest,settings):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
   const savedDigests=db.prepare('SELECT * FROM team_plan_inputs')
@@ -87,13 +90,13 @@ export function savedShifts(db,workspace,clock) {
       const own=tasks.filter(task=>task.team_id===team),ids=new Set(own.map(task=>task.id))
       const members=people.filter(person=>person.team_id===team),mine=new Set(members.map(person=>person.id))
       const pick=(rows,...keys)=>rows.map(row=>keys.map(key=>row[key]??null)).map(row=>JSON.stringify(row)).sort()
-      digests.set(team,createHash('sha256').update(JSON.stringify([
-        pick(own,'id','start_date','end_date','start_time','end_time','start_at','end_at','headcount','max_shift_minutes','ceiling_minutes',
-          'standby','sleep','follows_task_id','all_present','stretch_minutes','off_minutes'),
+      const hash=parts=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+      digests.set(team,hash(pick(own,'id','start_date','end_date','start_time','end_time','start_at','end_at','headcount','max_shift_minutes','ceiling_minutes',
+          'standby','sleep','follows_task_id','all_present','stretch_minutes','off_minutes'))+':'+hash([
         pick(members,'id','role','joined'),
         pick(absences.filter(row=>mine.has(row.account_id)),'account_id','start_date','end_date','starts','stops'),
         pick(overrides.filter(row=>ids.has(row.task_id)),'task_id','starts','stops','people'),
-        pick(events.filter(row=>mine.has(row.id)),'id','start_at','end_at')])).digest('hex'))
+        pick(events.filter(row=>mine.has(row.id)),'id','start_at','end_at')]))
     }
     return digests
   }
