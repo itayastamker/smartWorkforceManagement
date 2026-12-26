@@ -88,11 +88,17 @@ const gapText=({title,starts,stops,missing})=>{
 export const effectWarnings=({gaps,worse})=>[...gaps.slice(0,5).map(gapText),...gaps.length>5?[gaps.length===6?'ועוד משמרת אחת עם חוסר.':`ועוד ${gaps.length-5} משמרות עם חוסר.`]:[],...worse]
 
 // The same in a few words, for the row of a request.
-export function effectSummary({blocked,gaps,worse,together=[]}) {
-  if(blocked)return 'אי אפשר לאשר עדיין'
-  if(!gaps.length)return together.length?'חסר רק אם יאושרו גם הבקשות האחרות':worse.length?'אין חוסר, אבל העומס על הצוות יגדל':'אין חוסר'
+export function effectSummary(effect) {
+  if(effect.pending)return {text:'בודק אם יחסרו לוחמים…',tone:''}
+  if(effect.failed)return {text:'הבדיקה אם יחסרו לוחמים לא הצליחה',tone:''}
+  if(effect.blocked)return {text:'אי אפשר לאשר עדיין',tone:'is-warning'}
+  const {gaps,worse,together=[],names=[]}=effect
   const most=Math.max(...gaps.map(gap=>gap.missing)),titles=new Set(gaps.map(gap=>gap.title))
-  return `${most===1?'יחסר לוחם אחד':`יחסרו ${most} לוחמים`} ${titles.size===1?`ב״${gaps[0].title}״${gaps.length===1?'':`, ב־${gaps.length} משמרות`}`:`ב־${gaps.length} משמרות`}`
+  const [text,tone]=gaps.length?[`${most===1?'יחסר לוחם אחד':`יחסרו ${most} לוחמים`} ${titles.size===1?`ב״${gaps[0].title}״${gaps.length===1?'':`, ב־${gaps.length} משמרות`}`:`ב־${gaps.length} משמרות`}`,'is-warning']:
+    worse.length?['אין חוסר, אבל העומס על הצוות יגדל','is-warning']:
+    effect.combining?['אין חוסר לבד. בודק יחד עם בקשות אחרות…','']:
+    together.length?[names.length===1?`חסר רק אם תאושר גם הבקשה של ${names[0]}`:'חסר רק אם יאושרו גם הבקשות האחרות','is-caution']:['אין חוסר','is-fine']
+  return {text:text+(effect.updating?' · מתעדכן…':''),tone}
 }
 
 export function accountWorkspace(db,clock=Date.now) {
@@ -208,6 +214,37 @@ export function accountWorkspace(db,clock=Date.now) {
       shifts.sync(actor,'leave',undefined,false)
       return read()
     }finally{db.exec('ROLLBACK TO leave_trial; RELEASE leave_trial')}
+  }
+  // Requests that wait for a decision, with the team that would have to fill in.
+  const waitingLeaves=db.prepare(`SELECT r.id,r.account_id,r.team_id,r.status,r.start_date,r.end_date,${leavesAt} AS leaves_at,${returnsAt} AS returns_at
+    FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id
+    WHERE r.status IN ('review','final') AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id) ORDER BY leaves_at,r.id`)
+  const openLeaves=()=>waitingLeaves.all()
+  const besides=request=>openLeaves().filter(r=>r.id!==request.id&&r.team_id===request.team_id&&r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
+  // Answers that were worked out in advance, by the schedule and the requests they stand for, and the last one shown for a request.
+  const checks=new Map(),shown=new Map()
+  const checkKey=requests=>JSON.stringify([shifts.stateOf(membership.get(requests[0].account_id)?.team_id??requests[0].team_id),
+    ...[...requests].sort((a,b)=>a.id-b.id).map(r=>[r.id,r.leaves_at,r.returns_at])])
+  function answerFor(request) {
+    const alone=checks.get(checkKey([request]))?.effect,others=besides(request)
+    if(!alone){
+      const before=shown.get(request.id)
+      return before?{...before,updating:true}:{pending:true}
+    }
+    if(alone.blocked||alone.failed)return alone
+    const together=others.length?checks.get(checkKey([request,...others]))?.effect:{gaps:[]}
+    const effect={...alone,others:others.length,names:others.map(r=>nameOf(r.account_id)),together:together?.gaps||[]}
+    if(!together)return {...effect,combining:true}
+    shown.set(request.id,effect)
+    return effect
+  }
+  function tryApproval(requests,tried=()=>{}) {
+    const compared=compareTeam(requests[0])
+    try{return tryLeaves(null,requests,()=>{tried();return compared()})}
+    catch(error){
+      if(error instanceof PlanRefused)return {blocked:error.message}
+      throw error
+    }
   }
   // Remembers a team's schedule now. The function it returns says what became worse since then.
   function compareTeam(request) {
@@ -975,24 +1012,55 @@ export function accountWorkspace(db,clock=Date.now) {
       return this.savedShifts({role:'owner'},{person:request.account_id}).find(shift=>shift.locked&&shift.stop>now&&shift.start<stops&&shift.stop>starts)
     },
     // What approving a request would do to the schedule. The token stands for its warnings and is empty when there are none.
-    // Requests of a team for the same time add up to the same result, so "remember" may keep it for the next one.
-    leaveEffect(id,context,request,remember=(key,work)=>work()) {
+    leaveEffect(id,context,request) {
       if(!mayDecide(context,request)||request.returns_at<=moment())return null
       const blocked=activityDuring(request)
       if(blocked)return {blocked}
-      const compared=compareTeam(request)
-      let effect
-      try{effect=tryLeaves(id,[request],compared)}
-      catch(error){
-        if(error instanceof PlanRefused)return {blocked:error.message}
-        throw error
-      }
-      const others=this.requests(id,context).filter(r=>r.id!==request.id&&r.team_id===request.team_id&&!r.cancelled&&['review','final'].includes(r.status)&&
-        r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
+      const effect=tryApproval([request]),others=besides(request)
+      if(effect.blocked)return effect
       // Each request may be fine alone and still not fit together with the others.
-      const all=[request,...others].sort((a,b)=>a.id-b.id)
-      const together=others.length?remember(all.map(r=>r.id).join(),()=>tryLeaves(id,all,()=>compared().gaps)):[]
-      return {...effect,others:others.length,together}
+      return {...effect,others:others.length,names:others.map(r=>nameOf(r.account_id)),together:others.length?tryApproval([request,...others]).gaps||[]:[]}
+    },
+    // The same answer, worked out in advance. "updating" marks an answer from before the last change,
+    // and "combining" one that still misses what happens together with the other open requests.
+    savedEffect(id,context,request) {
+      if(!mayDecide(context,request)||request.returns_at<=moment())return null
+      const blocked=activityDuring(request)
+      if(blocked)return {blocked}
+      return answerFor(request)
+    },
+    // What still has to be worked out: every open request alone, those that leave first before the others,
+    // and then the requests of a team for the same time together.
+    missingChecks() {
+      const open=openLeaves().filter(request=>request.returns_at>moment()&&!activityDuring(request))
+      const jobs=new Map([...open.map(request=>[request]),...open.map(request=>[request,...besides(request)])]
+        .map(requests=>[checkKey(requests),requests.map(({id})=>id).sort((a,b)=>a-b)]))
+      for(const known of [checks,shifts.prepared])for(const key of known.keys())if(!jobs.has(key))known.delete(key)
+      for(const id of shown.keys())if(!open.some(request=>request.id===id))shown.delete(id)
+      return [...jobs].filter(([key])=>!checks.has(key)).map(([key,ids])=>({key,ids}))
+    },
+    // The check that the approval of this request still needs. A leave that is under way starts from the minute it is
+    // approved, so an earlier plan doesn't fit it.
+    ownCheck(id) {
+      const request=openLeaves().find(row=>row.id===id),now=moment()
+      if(!request||request.returns_at<=now||activityDuring(request))return null
+      const key=checkKey([request])
+      return !checks.has(key)||request.leaves_at<now?{key,ids:[id]}:null
+    },
+    // Tries these requests on a copy of the database.
+    checkLeaves(ids) {
+      const requests=openLeaves().filter(row=>ids.includes(row.id))
+      if(requests.length!==ids.length)return null
+      const key=checkKey(requests)
+      let plan=null
+      const effect=tryApproval(requests,()=>{plan=shifts.latestPlan()})
+      return {key,effect,plan:requests.length===1?plan:null}
+    },
+    keepCheck({key,effect,plan}) {
+      checks.set(key,{effect})
+      if(plan)shifts.prepared.set(key,plan)
+      // Remembers the finished answers, to show them while the next ones are worked out.
+      for(const request of openLeaves())answerFor(request)
     },
     submitRequest(id,context,data) {
       if(context.role!=='employee'||!context.team)return 'אפשר להגיש בקשה מחשבון עובד שמשויך לצוות.'
@@ -1069,8 +1137,10 @@ export function accountWorkspace(db,clock=Date.now) {
         shifts.sync(id,'leave')
         // The schedule may have changed since the page was opened, so what counts is the plan that is saved now.
         const effect=compared()
-        if(effect.token&&data.get('confirmed')!==effect.token)
+        if(effect.token&&data.get('confirmed')!==effect.token){
+          shown.set(request,{others:0,names:[],together:[],...shown.get(request),...effect})
           throw new Unconfirmed(`האישור ישפיע על הצוות: ${effectWarnings(effect).join(' ')} כדי לאשר בכל זאת, יש לאשר מתוך האזהרה שבבקשה.`)
+        }
         // Nothing is left for the main manager to decide here, so the notice carries every detail.
         if(delegated||deputy)notify([owner.get()?.account_id],id,request,
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}${later} סיבת הבקשה: ${pending.reason}. ${effect.replacements}`)

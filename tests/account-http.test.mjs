@@ -347,10 +347,14 @@ test('leave requests are divided by team, with the nearest departure first', {ti
   assert.match(summary(4),/request-advice".*מומלץ לאשר<\/strong> <span>Manager Synthetic/)
   assert.match(summary(3),/אין המלצה של מנהל הצוות/)
   assert.doesNotMatch(summary(5),/request-advice/)
-  // Checking for gaps takes a moment, so the page opens without it.
-  assert.doesNotMatch(teams,/class="leave-effect/)
-  assert.match(teams,/data-effect href="\/requests\?effect=4#request-4"/)
-  assert.match(await page('/requests?effect=4'),/class="leave-effect/)
+  // The shortage answers are worked out in the background, so the page opens at once and says so until they are ready.
+  assert.match(summary(4),/data-live="summary"/)
+  let checked=teams
+  for(let tries=0;tries<50&&/ data-waiting>/.test(checked.split('id="request-4"')[1].split('</summary>')[0]);tries++){
+    await new Promise(resolve=>setTimeout(resolve,100))
+    checked=await page('/requests')
+  }
+  assert.match(checked.split('id="request-4"')[1].split('</summary>')[0],/request-effect is-fine"[^>]*>אין חוסר/)
 
   assert.deepEqual(order(await page('/requests?view=time')).slice(0,5),[4,3,2,1,7])
   const alpha=await page('/requests?team=1')

@@ -121,7 +121,10 @@ summary::-webkit-details-marker{display:none}
 .leave-effect h3{margin:0 0 6px;font-size:1rem}
 .leave-effect p,.leave-effect ul{margin:6px 0 0}
 .leave-effect.has-warning{background:var(--warn-soft);color:var(--warn-ink)}
-.leave-effect.has-warning .muted{color:inherit}
+.leave-effect.has-caution{background:var(--surface);border:1px solid var(--warn-ink)}
+.leave-effect.has-caution h3{color:var(--warn-ink)}
+.leave-effect small{color:var(--muted);font-weight:400}
+.leave-effect.has-warning :is(.muted,small){color:inherit}
 .request .risky-approval{margin:0}
 .risky-approval[open]{flex-basis:100%}
 .request-decision{align-items:flex-start}
@@ -523,6 +526,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .request-advice.is-missing{background:var(--sunken);color:var(--muted)}
 .request-effect{color:var(--muted);font-weight:500}
 .request-effect.is-warning{background:var(--bad-soft);color:var(--bad-ink);font-weight:600}
+.request-effect.is-caution{border:1px solid var(--warn-ink);color:var(--warn-ink);font-weight:600}
 .request-effect.is-fine{border:1px solid var(--good);color:var(--good-ink)}
 .request-effect:empty{display:none}
 .request .request-card{margin:0}

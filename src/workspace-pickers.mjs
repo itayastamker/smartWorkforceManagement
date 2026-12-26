@@ -174,7 +174,7 @@ async function loadPartial(id,url,{typing=false,anchor=null,focus=null}={}){
   const top=anchor?.getBoundingClientRect().top,anchorId=anchor?.closest('[id]').id
   region.replaceWith(next)
   setUpPeople(next)
-  setUpRequests(next)
+  setUpRequests()
   if(typing)history.replaceState(null,'',url)
   else history.pushState({partial:true},'',url)
   const moved=anchorId&&document.getElementById(anchorId)?.querySelector('[aria-expanded]')
@@ -584,36 +584,31 @@ if(actionAlerts){
   window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
 }
 
-// Checks run one after another, only for requests on the screen, so the page is never held up by them.
-let effectQueue=Promise.resolve()
-async function checkEffect(card){
-  const link=card.querySelector('[data-effect]'),state=card.querySelector('[data-effect-state]')
-  if(!link||!card.isConnected)return
+// Answers that are still being worked out come in without a reload.
+let effectTimer
+async function refreshEffects(wait){
   try{
-    const response=await fetch(link.href)
-    const page=response.ok&&new DOMParser().parseFromString(await response.text(),'text/html')
-    const checked=page&&page.getElementById(card.id)
-    if(!checked||checked.querySelector('[data-effect]'))throw new Error('no result')
-    checked.querySelector('.request-card').open=card.querySelector('.request-card').open
-    // Someone who is already deciding keeps the buttons as they are, and sees the result in the row.
-    if(card.querySelector('.request-body details[open], .request-body :focus'))state?.replaceWith(checked.querySelector('.request-effect')||'')
-    else{
-      const focused=card.contains(document.activeElement)
-      card.replaceWith(checked)
-      if(focused)checked.querySelector('.request-row').focus({preventScroll:true})
+    const open=document.querySelector('.request:has([data-waiting])')?.id.slice('request-'.length)
+    const response=await fetch(location.pathname==='/requests'?location.href:'/requests?open='+open)
+    if(!response.ok)throw Error('No answer')
+    const page=new DOMParser().parseFromString(await response.text(),'text/html')
+    for(const card of document.querySelectorAll('.request:has([data-waiting])')){
+      const now=page.getElementById(card.id)
+      // Buttons that someone is already using stay as they are. The approval is checked again before it is saved.
+      if(now)for(const part of card.querySelectorAll('[data-live]')){
+        const next=now.querySelector(`[data-live="${part.dataset.live}"]`)
+        if(next&&!part.querySelector('details[open], :focus')&&next.outerHTML!==part.outerHTML)part.replaceWith(next)
+      }
     }
-  }catch{if(state)state.textContent=''}
+  }catch{ /* Tried again while offline. */ }
+  effectTimer=null
+  setUpRequests(Math.min(wait*1.3,10000))
 }
-const effectSeen=new IntersectionObserver(entries=>{
-  for(const {target,isIntersecting} of entries)if(isIntersecting){
-    effectSeen.unobserve(target)
-    const state=target.querySelector('[data-effect-state]')
-    if(state)state.textContent='בודק אם יחסרו לוחמים…'
-    effectQueue=effectQueue.then(()=>checkEffect(target))
-  }
-})
-function setUpRequests(root){for(const card of root.querySelectorAll('.request:has([data-effect])'))effectSeen.observe(card)}
-setUpRequests(document)
+function setUpRequests(wait=1000){
+  if(!effectTimer&&document.querySelector('.request [data-waiting]'))effectTimer=setTimeout(refreshEffects,wait,wait)
+}
+setUpRequests()
+
 // Notices link to one request. Its row opens, also when it is on another page of the list.
 const askedRequest=/^#request-(\d+)$/.exec(location.hash)?.[1]
 if(askedRequest&&location.pathname==='/requests'){
