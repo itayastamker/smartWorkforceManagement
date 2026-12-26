@@ -36,6 +36,29 @@ export function timeSpan(startAt,endAt) {
     `${dayMonth.format(noon(day))} <bdi>${from}</bdi> – ${dayMonth.format(noon(lastDay))} <bdi>${to}</bdi>`
 }
 
+export const wholeDays=({leaves_at,returns_at})=>leaves_at.endsWith('T00:00')&&returns_at.endsWith('T24:00')
+// A return at midnight is stored as T24:00 and read as 00:00 of the next day.
+export function clockStamp(stamp) {
+  if(!stamp.endsWith('T24:00'))return stamp
+  return new Date(Date.parse(stamp+'Z')).toISOString().slice(0,16)
+}
+
+export function absenceSpan(request) {
+  if(wholeDays(request))return `${dateSpan(request.start_date,request.end_date)} · ימים מלאים`
+  const point=(label,stamp)=>{
+    const [day,time]=clockStamp(stamp).split('T')
+    return `<span class="absence-point">${label}: ${weekdayDate.format(noon(day))} ${day.slice(0,4)}, <bdi>${time}</bdi></span>`
+  }
+  return point('יציאה',request.leaves_at)+' '+point('חזרה',request.returns_at)
+}
+
+// The hours of an absence within one day. Empty when it covers all of that day.
+export function absenceHours({leaves_at,returns_at},date) {
+  const from=leaves_at>date+'T00:00'?leaves_at.slice(11):'',to=returns_at<date+'T24:00'?returns_at.slice(11):''
+  if(from&&to)return `<bdi dir="ltr">${from}–${to}</bdi>`
+  return from?`מ־<bdi>${from}</bdi>`:to?`עד <bdi>${to}</bdi>`:''
+}
+
 // SQLite timestamps are stored in UTC without a zone suffix.
 export function utcStamp(value) {
   const date=new Date(String(value).replace(' ','T')+'Z')

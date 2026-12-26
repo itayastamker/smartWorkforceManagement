@@ -62,10 +62,13 @@ test('sign-up, invitation, leave approval and notices work through real browser 
 
   await employee.goto(origin+'/requests?new=1')
   await employee.fill('[name=start]','05/04/2090')
+  await employee.fill('[name=fromTime]','08:00')
   await employee.fill('[name=end]','06/04/2090')
+  await employee.fill('[name=toTime]','16:30')
   await employee.fill('[name=reason]','חופשה לדוגמה')
   await employee.locator('form[action="/requests"] button.primary').click()
   await employee.locator('article.request').waitFor()
+  assert.match(await employee.locator('article.request').innerText(),/יציאה: .*08:00.*חזרה: .*16:30/)
 
   await manager.goto(origin+'/requests')
   await manager.click('button[value=approve]')

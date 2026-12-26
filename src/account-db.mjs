@@ -64,6 +64,13 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     CREATE TABLE IF NOT EXISTS account_request_rejections (
       request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), reason TEXT NOT NULL
     );
+    -- The exact times of a request. Requests from before this table cover whole days.
+    -- returns_at says T24:00 for a return at midnight, so its date is always the request's end_date.
+    CREATE TABLE IF NOT EXISTS account_request_times (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id),
+      leaves_at TEXT NOT NULL, returns_at TEXT NOT NULL, asked_from TEXT NOT NULL, asked_until TEXT NOT NULL,
+      CHECK(leaves_at<returns_at)
+    );
     CREATE TABLE IF NOT EXISTS account_notifications (
       id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
       request_id INTEGER NOT NULL REFERENCES account_requests(id), message TEXT NOT NULL,

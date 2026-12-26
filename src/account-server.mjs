@@ -8,7 +8,7 @@ import { openAccountDatabase } from './account-db.mjs'
 import { defaultCeilingMinutes } from './workspace-calendar.mjs'
 import { accountWorkspace, requestLabels, requestSteps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
-import { teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
+import { absenceSpan, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { balanceSummary, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
@@ -263,7 +263,8 @@ function deputyCanReview(context,r){
 function renderOverview(account,context){
   const people=workspace.roster(context),requests=activeRequests(account,context)
   const today=calendarPeriod().current.toISOString().slice(0,10)
-  const absenceOwners=new Set(requests.filter(r=>r.status==='approved'&&r.start_date<=today).map(r=>r.account_id))
+  const now=workspace.moment()
+  const absenceOwners=new Set(requests.filter(r=>r.status==='approved'&&r.leaves_at<=now&&r.returns_at>now).map(r=>r.account_id))
   const absent=people.filter(p=>absenceOwners.has(p.id)).length
   const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
     context.role==='owner'?r.status==='final'||ownTeamReview(context,r):deputyCanReview(context,r)).length
@@ -641,7 +642,10 @@ function renderWorkspace(view,account,context,params) {
       (notices.map(n=>`<article class="account-row${n.read_at?'':' unread'}"><p>${esc(n.message)}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small><bdi>${utcStamp(n.created_at)}</bdi></small></article>`).join('')||'<p class="empty">אין התראות בחשבון.</p>')+'</div>'
   }
   if(view==='requests'){
-    const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">${workspacePicker({name:'start',label:'מתאריך',kind:'date',value:params?.get('start'),next:'end'})}${workspacePicker({name:'end',label:'עד תאריך (כולל)',kind:'date',value:params?.get('end'),next:'reason'})}<label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
+    const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
+      <div class="request-when">${workspacePicker({name:'start',label:'תאריך יציאה',kind:'date',value:params?.get('start'),next:'fromTime'})}${workspacePicker({name:'fromTime',label:'שעת יציאה',kind:'time',value:params?.get('fromTime')||'',next:'end'})}</div>
+      <div class="request-when">${workspacePicker({name:'end',label:'תאריך חזרה',kind:'date',value:params?.get('end'),next:'toTime'})}${workspacePicker({name:'toTime',label:'שעת חזרה',kind:'time',value:params?.get('toTime')||'',next:'reason'})}</div>
+      <label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
       context.role==='employee'?'<p class="panel">מנהל ראשי צריך לשייך את החשבון לצוות לפני הגשת בקשה.</p>':''
     const filters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
     const requested=params?.get('filter'),selected=filters.some(([key])=>key===requested)?requested:'all'
@@ -652,9 +656,9 @@ function renderWorkspace(view,account,context,params) {
       if(selected==='rejected')return ['rejected','rejected_initial'].includes(r.status)
       return selected===r.status
     })
-    const currentDate=workspace.moment().slice(0,10)
+    const now=workspace.moment()
     const rows=visible.map(r=>{
-      const over=r.end_date<currentDate
+      const over=r.returns_at<=now
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final',own=!r.cancelled&&ownTeamReview(context,r)
       const deputy=deputyCanReview(context,r)
       const buttons=[
@@ -668,12 +672,14 @@ function renderWorkspace(view,account,context,params) {
       const refusal=(first||deputy||final||own)&&context.rights.includes('reject')?`<details class="reject-request"><summary>דחייה</summary>${review(`<label>סיבת הדחייה (לא חובה)<input name="rejection" maxlength="300" autocomplete="off"></label>
         <p class="muted">הסיבה תוצג למגיש הבקשה ולמנהלים.</p><button class="danger" name="decision" value="reject">אישור הדחייה</button>`)}</details>`:''
       const controls=buttons||refusal?`<div class="controls request-decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
-      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.start_date<currentDate?'חזרתי מוקדם, אני זמין מהיום':'ביטול בקשה'}</button></form>`:''
+      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
       const history=requestSteps(workspace.history(r.id)).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
       const next=workspace.waitingFor(r)
       const waiting=!next?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
+      const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
+      const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
       const status=r.cancelled?'cancelled':r.status
-      return `<article class="panel request"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${dateSpan(r.start_date,r.end_date)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${waiting}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
+      return `<article class="panel request"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${absenceSpan(r)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
     }).join('')
     return `${submit}<nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
   }

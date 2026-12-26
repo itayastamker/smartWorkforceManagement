@@ -114,6 +114,8 @@ summary::-webkit-details-marker{display:none}
 .final-say{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--sunken)}
 .final-say p{margin:0;flex:1 1 260px}
 .final-say small{display:block;color:var(--muted)}
+.request-when{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:560px}
+.absence-point{display:inline-block;margin-inline-end:14px}
 .request-decision{align-items:flex-start}
 .reject-request[open]{flex-basis:100%}
 .status.cancelled{background:var(--sunken);color:var(--muted)}

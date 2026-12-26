@@ -795,5 +795,5 @@ test('the history says what each person did, and an open request names who it wa
   assert.ok(w.decide('manager',manager,data({requestId:1,decision:'reject'})))
   assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
   assert.equal(waiting(),null)
-  assert.deepEqual(steps(),['הוגשה על ידי employee Sample','אושרה על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
+  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · 05/04/2090 עד 06/04/2090','אושרה על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
 })
