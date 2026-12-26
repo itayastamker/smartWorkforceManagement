@@ -1,5 +1,6 @@
 import { escapeHtml as escape } from './workspace-layout.mjs'
 import { parseDateInput } from './date-time-input.mjs'
+import { pageSize } from './people-lists.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { absenceTimes, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
 
@@ -502,8 +503,10 @@ function renderDayLine({date,rows,eventsOn,absencesOn,shiftHref,todayKey,selecte
   const block=(task,{window,shift})=>{
     const time=`<bdi class="line-time" dir="ltr">${window[0]}<span>–${window[1]}</span></bdi>`
     if(!shift)return `<li class="is-open" style="${onLine(window)}"><div>${time}<small>שיבוץ טרם הופעל</small></div></li>`
-    const names=shift.people.map(p=>`<span${p.id===viewer?' class="is-me"':''}>${escape(nameInTeam(p,task.team_name))}</span>`)
-    const title=[window.join('–'),escape(task.title),shift.people.map(p=>escape(fullName(p))).join(', ')||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · ')
+    const names=shift.people.slice(0,pageSize).map(p=>`<span${p.id===viewer?' class="is-me"':''}>${escape(nameInTeam(p,task.team_name))}</span>`)
+    const others=shift.people.length-names.length
+    if(others>0)names.push(`<span>ועוד ${others}</span>`)
+    const title=[window.join('–'),escape(task.title),[...shift.people.slice(0,pageSize).map(p=>escape(fullName(p))),...others>0?['ועוד '+others]:[]].join(', ')||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · ')
     return `<li class="workspace-shift-card${shift.missing?' has-gap':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
       `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span></a></li>`
   }
@@ -551,6 +554,9 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     const team=staffingPool(workspace.roster(context)).filter(p=>p.team_id===shift.task.team_id)
     return shift.locked?[...team,...shift.people.filter(p=>!team.some(member=>member.id===p.id))]:team
   }
+  // The people already in the shift come first.
+  const inShift=p=>selected.people.some(member=>member.id===p.id)
+  const staffChoices=canCorrect?choicesFor(selected).sort((a,b)=>inShift(b)-inShift(a)):[]
   const lockNote=selected?.locked&&canEditTask&&!personal?`<p class="muted">המשבצת כבר התחילה ולכן השיבוץ נעול.${canCorrect?' אפשר לתקן ידנית מי עבד בפועל.':''}</p>`:''
   const changes=selected&&canEditTask&&!personal?workspace.shiftChanges(selected):[]
   const nameList=names=>names.length?names.map(escape).join(', '):'ללא שיבוץ'
@@ -567,8 +573,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     <input type="hidden" name="starts" value="${selected.start}"><input type="hidden" name="stops" value="${selected.stop}">
     <input type="hidden" name="shiftDate" value="${selected.date}">
     ${[...viewParams].map(([name,value])=>`<input type="hidden" name="${name}" value="${escape(value)}">`).join('')}
-    <fieldset><legend>בחירת עובדים למשבצת</legend>${choicesFor(selected).map(p=>
-      `<label><input type="checkbox" name="person" value="${escape(p.id)}"${selected.people.some(member=>member.id===p.id)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
+    <fieldset${staffChoices.length>pageSize?` data-filter-list="${pageSize}"`:''}><legend>בחירת עובדים למשבצת</legend>${staffChoices.length>pageSize?'<label class="filter-search" hidden>חיפוש לפי שם<input type="search" maxlength="100" autocomplete="off"></label><p class="list-count" role="status"></p>':''}${staffChoices.map(p=>
+      `<label><input type="checkbox" name="person" value="${escape(p.id)}"${inShift(p)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
     <button class="primary">שמירת כוח אדם</button>${selected.manual&&!selected.locked?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
     </form></details>`:''}${changeLog}</dialog>`:''
   const events=personal?workspace.personalEvents(context,startKey,endKey):workspace.events(context,startKey,endKey).filter(belongs)

@@ -54,7 +54,7 @@ test('the directory links to profiles and only the owner can transfer a member i
     db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(worker)
     db.exec("INSERT INTO account_memberships SELECT id,2,'manager' FROM accounts WHERE email='manager@example.test'")
   }finally{db.close()}
-  const directoryPage=await (await request('/people',ownerCookie)).text()
+  const directoryPage=await (await request('/people?openTeam=1',ownerCookie)).text()
   assert.ok(directoryPage.includes(`href="/profile?id=${worker}"`))
   assert.match(directoryPage,/העברה למסגרת אחרת/)
   assert.match(directoryPage,/<header>.*class="workspace-account-switch"/)
@@ -69,7 +69,7 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal(moved.status,303)
   assert.equal(moved.headers.get('location'),'/people?openTeam=2#team-2')
   const destination=await (await request(moved.headers.get('location'),ownerCookie)).text()
-  assert.match(destination,/id="team-2"[^>]*><details open>/)
+  assert.match(destination,/id="team-2" class="[^"]*is-open"/)
   assert.match(await (await request('/people',workerCookie)).text(),/Destination/)
   assert.equal((await request('/people/transfer-inline',ownerCookie,transfer)).status,400)
   assert.equal((await request('/people/preview',workerCookie,{accountId:worker})).status,403)
@@ -161,10 +161,9 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal((await request('/people/transfer-inline',ownerCookie,transfer)).status,303)
   const afterTransfer=await (await request(calendar,ownerCookie)).text()
   assert.match(afterTransfer,/Updated office coverage.*Replacement Synthetic/)
-  const allLoads=await (await request('/workload?mode=day&date=2090-04-05',ownerCookie)).text()
-  const teamTable=name=>allLoads.split('aria-label="פירוט שעות · '+name+'"')[1]?.split('</table>')[0]
-  assert.match(teamTable('Source'),/Replacement Synthetic<\/th>[^]*?<td><bdi>2<\/bdi><\/td>/)
-  assert.match(teamTable('Destination'),/Worker Synthetic<\/th>[^]*?<td><bdi>0<\/bdi><\/td>/)
+  const teamTable=async id=>(await (await request('/workload?mode=day&date=2090-04-05&open='+id,ownerCookie)).text()).split('aria-label="פירוט שעות')[1]?.split('</table>')[0]
+  assert.match(await teamTable(1),/Replacement Synthetic<\/th>[^]*?<td><bdi>2<\/bdi><\/td>/)
+  assert.match(await teamTable(2),/Worker Synthetic<\/th>[^]*?<td><bdi>0<\/bdi><\/td>/)
   const rangeUrl='/workload?mode=range&from=2090-04-05&scope=team-2'
   assert.match(await (await request(rangeUrl,ownerCookie)).text(),/from=2090-04-05&amp;to=2090-04-06/)
   assert.match(await (await request(rangeUrl+'&to=2090-04-05',ownerCookie)).text(),/from=2090-04-05&amp;to=2090-04-05/)
@@ -233,7 +232,7 @@ test('deputy labels and pending counts follow live delegated rights', {timeout: 
   assert.equal(await queue(managerCookie),1)
   assert.equal(await queue(deputyCookie),0)
   // A manager hands on only what the main manager gave them, and final approval is not given by default.
-  const manager=(await (await request('/people',ownerCookie)).text()).match(/action="\/people\/approval".*?name="accountId" value="([^"]+)"/)[1]
+  const manager=(await (await request('/people?openTeam=2',ownerCookie)).text()).match(/action="\/people\/approval".*?name="accountId" value="([^"]+)"/)[1]
   assert.equal((await request('/people/permissions',managerCookie,{...grant,right:'approve'})).status,400)
   assert.equal((await request('/people/approval',ownerCookie,{team:'2',accountId:manager,enabled:1})).status,303)
   assert.equal((await request('/people/permissions',managerCookie,{...grant,right:'approve'})).status,303)
@@ -248,4 +247,48 @@ test('deputy labels and pending counts follow live delegated rights', {timeout: 
   assert.equal((await request('/requests/review',deputyCookie,{requestId:1,decision:'approve'})).status,400)
   assert.equal((await request('/people/deputy',ownerCookie,{team:'2',accountId:''})).status,303)
   assert.ok(!(await (await request('/account',deputyCookie)).text()).includes('סגן מנהל הצוות'))
+})
+
+test('a large team is sent one page at a time and people are found by name', {timeout: 10000}, async t=>{
+  const {request,register,database}=await fixture(t)
+  const ownerCookie=await register('Owner')
+  const managerCookie=await register('Manager')
+  const db=openAccountDatabase(database)
+  try{
+    db.exec(`INSERT INTO workspace_owner SELECT 1,id FROM accounts WHERE email='owner@example.test';
+      INSERT INTO account_teams VALUES (1,'Large'),(2,'Small');
+      INSERT INTO account_memberships SELECT id,1,'manager' FROM accounts WHERE email='manager@example.test';`)
+    const row=db.prepare("SELECT * FROM accounts WHERE email='manager@example.test'").get(),columns=Object.keys(row)
+    const insert=db.prepare(`INSERT INTO accounts(${columns}) VALUES (${columns.map(()=>'?')})`)
+    for(let index=1;index<=1000;index++){
+      const id='W-'+String(index).padStart(16,'0')
+      insert.run(...columns.map(key=>({...row,id,first_name:'Person',last_name:String(index).padStart(4,'0'),email:id+'@example.test'})[key]))
+      db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
+    }
+  }finally{db.close()}
+  const page=async(path,cookie=ownerCookie)=>(await request(path,cookie)).text()
+  const names=html=>[...html.split('class="org-members')[1].split('</ul>')[0].matchAll(/<strong>([^<]+)/g)].map(match=>match[1])
+
+  const closed=await page('/people')
+  assert.doesNotMatch(closed,/Person \d/)
+  assert.match(closed,/1,001 חברי צוות/)
+  const first=await page('/people?openTeam=1')
+  assert.equal(names(first).length,20)
+  assert.match(first,/מתוך 1,001 אנשים/)
+  assert.match(first,/עמוד 1 מתוך 51/)
+  assert.ok(first.length<80000)
+  assert.deepEqual(names(await page('/people?openTeam=1&page=51')),['Person 1000'])
+  assert.deepEqual(names(await page('/people?openTeam=1&member=0777')),['Person 0777'])
+  assert.deepEqual(names(await page('/people?q=0777')),['Person 0777'])
+  assert.match(await page('/people?openTeam=1&member=nobody'),/לא נמצאו אנשים/)
+
+  const report=await page('/workload?open=1&order=most&page=2')
+  assert.equal(report.match(/class="workspace-hours"/g).length>0&&report.match(/<th scope="row">Person \d/g).length,20)
+
+  const find=(query,cookie=ownerCookie)=>request('/people/find?'+new URLSearchParams(query),cookie)
+  assert.deepEqual(await (await find({kind:'deputy',team:1,q:'person 0999'})).json(),[{id:'W-0000000000000999',name:'Person 0999'}])
+  assert.equal((await (await find({kind:'manager',team:1,q:''})).json()).length,20)
+  for(const query of [{kind:'deputy',team:1},{kind:'manager',team:1},{kind:'preview'},{kind:'replacement',event:1}])
+    assert.equal((await find(query,managerCookie)).status,400)
+  assert.equal((await find({kind:'deputy',team:1},'')).status,400)
 })
