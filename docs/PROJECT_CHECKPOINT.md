@@ -23,3 +23,11 @@ People offers manager appointment and replacement inside each team, including un
 A staffing handoff creates an in-app notice and a persistent action banner for the receiving team manager. The visible page polls for pending actions every 30 seconds. Direct team-manager events request individual responses and can include the owner in the requested headcount. Pending invitations appear on personal calendars. Declined invitations do not count as attendance. Responses notify the organizer. Existing assignments made by the owner or through an owner staffing handoff keep their original behavior.
 
 The invitation changes await the combined test session requested by the user.
+
+## Saved shifts
+
+Planned shifts are stored in `saved_shifts` and every page reads them from there. Any change to tasks, staffing, approved leave, teams or events plans the shifts that have not started again, in the same transaction. A shift is locked once its local start time passes. Its people, title and team then stay as recorded, including after a transfer or a cancelled task. A person with the staffing right can correct who worked a locked shift.
+
+`shift_changes` records who changed the people on an existing shift, when, and the names before and after, including shifts removed from the plan. New shifts are not logged. People with the staffing right see this in the shift window. A database from before this version stores its first plan when the server opens it, so earlier shifts reflect the team at that moment.
+
+Code that changes the roster, tasks, leave or events outside `accountWorkspace` must call `syncShifts` in its transaction.

@@ -9,4 +9,26 @@ The Hebrew authenticated workspace is the only application. Use Node.js 24 and s
 The default database is `workforce-accounts.sqlite`. Set `ACCOUNT_DB` consistently for a separate installation. Never commit databases or credentials.
 
 Run `node --test tests/*.test.mjs` for the workspace and HTTP tests.
+
+The browser tests submit real forms in Chromium. Run `npm install --no-save --no-package-lock playwright@1.63.0` and `npx playwright install chromium` once, then `node --test tests/browser/*.test.mjs`.
+
 The server handles authentication, team access, requests, shifts and workload reports. It requires a Node.js runtime and persistent SQLite storage. GitHub Pages cannot run it.
+
+## Isolated pilot
+
+See the [release review and trial checklist](docs/PILOT_READINESS.md). The pilot uses the same server and pages. It creates a fresh directory and separate workspaces with synthetic data. It never imports the existing account database.
+
+With port 3014 free, open a new PowerShell session in the project and run
+
+```powershell
+$env:ACCOUNT_PILOT_DIR = Join-Path $env:LOCALAPPDATA 'SmartWorkforce\pilot-data'
+node src/account-server.mjs
+```
+
+Start at http://127.0.0.1:3014/login. Create a workspace with a fictitious username, unique test password and team name. The optional sample roster adds four employees and five days of shifts. A colleague can use a one-time invitation from People to create a separate employee login. To return to local single-workspace mode, stop the pilot and start the original command in a fresh shell without pilot variables.
+
+Run `node scripts/pilot-load.mjs` separately for the synthetic read benchmark. It creates a temporary pilot, issues 100 concurrent local requests per round for three rounds and removes only its own temporary directory.
+
+## Interface
+
+All styles are in `src/account.css`. Colours are named roles at the top of the file, with a light theme by default and a dark theme that each browser can switch to from the menu. Shared icons, team colours and date formats are in `src/workspace-ui.mjs`. The typeface is IBM Plex Sans Hebrew, served from `src/fonts` under its included licence.

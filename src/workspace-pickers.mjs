@@ -1,4 +1,4 @@
-import { addTypedSeparator, fitsTypedInput, formatDateInput, parseDateInput, parseTimeInput } from './date-time-input.mjs'
+import { addTypedSeparator, fitsTypedInput, formatDateInput, parseDateInput, parseTimeInput, weeksInMonth } from './date-time-input.mjs'
 
 const labels=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
 const days=new Intl.DateTimeFormat('he-IL',{weekday:'short',timeZone:'UTC'})
@@ -118,6 +118,23 @@ function init(field) {
 }
 
 document.querySelectorAll('[data-picker]').forEach(init)
+const weekMonth=document.querySelector('[data-week-month]')
+if(weekMonth){
+  const week=weekMonth.form.elements.namedItem('date')
+  weekMonth.addEventListener('change',()=>{
+    const options=weeksInMonth(weekMonth.value)
+    if(!options.length)return
+    week.replaceChildren(...options.map(item=>new Option(item.label,item.date)))
+    const current=today()
+    if(current.startsWith(weekMonth.value))week.value=options.filter(item=>item.date<=current).at(-1).date
+  })
+}
+document.querySelectorAll('[data-auto-submit]').forEach(form=>{
+  // Typed dates still need the button. Choosing from a list applies at once.
+  const button=form.querySelector('button:not([type])')
+  if(!form.querySelector('[data-picker]'))button.hidden=true
+  form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
+})
 const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
@@ -184,18 +201,24 @@ if(invitees){
   const selected=()=>ranked.filter(c=>c.pick.checked)
   function summary(){
     if(!ready)return
-    const n=needed(),picks=selected(),available=ranked.filter(c=>!c.reason).length
+    const n=needed(),picks=selected(),free=ranked.filter(c=>!c.reason).length
+    const available=free+picks.filter(c=>c.movable).length
     const excess=picks.length+invitedOwner()-n
-    const problem=picks.some(c=>c.reason)?'יש להסיר משתתפים חסומים':
+    const problem=picks.some(c=>c.blocked)?'יש להסיר משתתפים חסומים':
       !Number.isInteger(n)||n<1?'יש לבחור כמות חיובית':
       available+invitedOwner()<n?'חסרים '+(n-available-invitedOwner())+' זמינים בצוות':
       excess>0?'יש להסיר '+excess:excess<0?'נותרו '+(-excess)+' לבחירה':'השיבוץ מלא'
     count.textContent='נבחרו '+(picks.length+invitedOwner())+' מתוך '+n+' · חובה '+picks.filter(c=>c.must.checked).length+' · '+problem
-    publish.disabled=!!excess||!Number.isInteger(n)||n<1||picks.some(c=>c.reason)
+    publish.disabled=!!excess||!Number.isInteger(n)||n<1||picks.some(c=>c.blocked)
     fill.disabled=!(excess<0&&Number.isInteger(n))
-    all.disabled=!ranked.length||available!==ranked.length
+    all.disabled=!ranked.length||free!==ranked.length
   }
+  let shown=''
   function refresh(){
+    // Leaving a field repeats its last value. Reloading then would hide the list under the first click on it.
+    const request=[fields.team.value,parseDateInput(fields.start.value),parseTimeInput(fields.fromTime.value),
+      parseDateInput(fields.end.value),parseTimeInput(fields.toTime.value)].join()
+    if(ready&&request===shown)return
     const seq=++version
     clearTimeout(timer)
     ready=false
@@ -223,15 +246,18 @@ if(invitees){
           if(!c)continue
           ranked.push(c)
           c.reason=score.reason
+          c.movable=score.movable
+          c.blocked=!!score.reason&&!score.movable
           c.row.hidden=false
-          c.row.classList.toggle('blocked',!!score.reason)
-          c.pick.disabled=!!score.reason&&!c.pick.checked
-          c.must.disabled=!!score.reason&&!c.must.checked
+          c.row.classList.toggle('blocked',c.blocked)
+          c.pick.disabled=c.blocked&&!c.pick.checked
+          c.must.disabled=c.blocked&&!c.must.checked
           c.row.querySelector('meter').value=score.score
-          c.row.querySelector('.rank span').textContent=(score.reason||'התאמה '+score.score+' מתוך 100')+' · '+score.hours+' שעות'
+          c.row.querySelector('.rank span').textContent=(score.reason||'התאמה '+score.score+' מתוך 100')+(c.movable?' · אפשר עם החלפה במשמרת':'')+' · '+score.hours+' שעות'
           invitees.append(c.row)
         }
         ready=true
+        shown=request
         invitees.hidden=false
         summary()
       }catch{if(seq===version)count.textContent='טעינת ההמלצות נכשלה. רעננו את העמוד.'}
@@ -241,7 +267,7 @@ if(invitees){
     c.must.onchange=()=>{if(c.must.checked)c.pick.checked=true;summary()}
     c.pick.onchange=()=>{
       if(!c.pick.checked)c.must.checked=false
-      if(c.reason)c.pick.disabled=c.must.disabled=true
+      if(c.blocked)c.pick.disabled=c.must.disabled=true
       summary()
     }
   }
@@ -296,6 +322,20 @@ document.querySelectorAll('.rights-list form').forEach(form=>{
 document.querySelector('#access-dialog .rights-list[open]')?.scrollIntoView({block:'nearest'})
 
 const actionAlerts=document.getElementById('action-alerts')
+const codeField=document.querySelector('[data-invite-code]')
+const copyCode=document.querySelector('[data-copy-code]')
+if(codeField&&copyCode){
+  copyCode.hidden=false
+  copyCode.onclick=async()=>{
+    codeField.select()
+    try{
+      await navigator.clipboard.writeText(codeField.value)
+      copyCode.textContent='הקוד הועתק'
+    }catch{
+      copyCode.textContent='הקוד מסומן להעתקה ידנית'
+    }
+  }
+}
 if(actionAlerts){
   let lastAlerts=actionAlerts.innerHTML
   async function refreshAlerts(){

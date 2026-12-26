@@ -1,3 +1,20 @@
+// Each option points to a day in the chosen month, including the first partial week.
+export function weeksInMonth(month) {
+  const first=parseDateInput(month+'-01')
+  if(!first)return []
+  const weeks=[],dayMs=86400000
+  const date=new Date(first+'T12:00:00Z')
+  const dates=new Intl.DateTimeFormat('he-IL',{day:'numeric',month:'short',timeZone:'UTC'})
+  for(let start=+date-date.getUTCDay()*dayMs;start<=+date||new Date(start).getUTCMonth()===date.getUTCMonth();start+=7*dayMs){
+    const end=start+6*dayMs
+    weeks.push({
+      date:new Date(Math.max(start,+date)).toISOString().slice(0,10),
+      label:`שבוע ${weeks.length+1} · ${dates.formatRange(new Date(start),new Date(end))}`
+    })
+  }
+  return weeks
+}
+
 export function parseDateInput(value) {
   const text=typeof value==='string'?value.trim():''
   const local=/^(\d{1,2})([/.])(\d{1,2})\2(\d{4})$/.exec(text)

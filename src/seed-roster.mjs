@@ -1,5 +1,6 @@
 import {randomBytes} from 'node:crypto'
 import {openAccountDatabase} from './account-db.mjs'
+import {accountWorkspace} from './account-workspace.mjs'
 
 const names=[
   'מיה רז','אורי שקד','שחר לוי','ליאור גפן','עדי גולד','איתי רון','אלה רזיאל','אופיר סלע',
@@ -24,6 +25,7 @@ try{
       }
     }
   }
+  accountWorkspace(db).syncShifts(null,'roster')
   db.exec('COMMIT')
   console.log('Added synthetic employees:',added)
 }finally{db.close()}
