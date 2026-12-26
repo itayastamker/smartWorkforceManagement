@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from './sqlite.mjs'
 
 export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
   const db = new DatabaseSync(path)

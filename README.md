@@ -1,34 +1,102 @@
 # Smart Workforce Management
 
-The Hebrew authenticated workspace is the only application. Use Node.js 24 and synthetic data.
+A web application that plans the shifts of several teams, shares the work evenly and handles leave requests. The interface is in Hebrew. The data in the demo is made up.
 
-1. Run `node src/account-server.mjs` from the repository root.
-2. Open http://127.0.0.1:3014/login and register or sign in.
-3. For a new database only, run `node src/bootstrap-owner.mjs W-<account ID>` for an existing unassigned account.
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/itayastamker/smartworkforcemanagement?quickstart=1)
 
-The default database is `workforce-accounts.sqlite`. Set `ACCOUNT_DB` consistently for a separate installation. Never commit databases or credentials.
+![The week of three teams, with today's shifts by the hour](docs/images/calendar.png)
 
-Run `node --test tests/*.test.mjs` for the workspace and HTTP tests.
+## The problem
 
-The browser tests submit real forms in Chromium. Run `npm install --no-save --no-package-lock playwright@1.63.0` and `npx playwright install chromium` once, then `node --test tests/browser/*.test.mjs`.
+Someone who runs round-the-clock duties has to fill every shift, keep people rested, be fair about nights and weekends, and redo the plan whenever a person asks for leave. Here the plan is made automatically, and a manager sees what an absence would do to the schedule before approving it.
 
-The server handles authentication, team access, requests, shifts and workload reports. It requires a Node.js runtime and persistent SQLite storage. GitHub Pages cannot run it.
+## Try it
 
-## Isolated pilot
+**In the browser, with nothing to install.** Press the Codespaces button above and confirm. A free GitHub account is enough, and the time counts against your own free monthly Codespaces quota. After a minute or two the site opens in a new tab. If it doesn't, open the **Ports** tab and press the globe icon next to "Demo site".
 
-See the [release review and trial checklist](docs/PILOT_READINESS.md). The pilot uses the same server and pages. It creates a fresh directory and separate workspaces with synthetic data. It never imports the existing account database.
+**On your computer.** You need [Node.js 24](https://nodejs.org) or newer. There are no packages to install.
 
-With port 3014 free, open a new PowerShell session in the project and run
-
-```powershell
-$env:ACCOUNT_PILOT_DIR = Join-Path $env:LOCALAPPDATA 'SmartWorkforce\pilot-data'
-node src/account-server.mjs
+```
+git clone https://github.com/itayastamker/smartworkforcemanagement.git
+cd smartworkforcemanagement
+node demo.mjs
 ```
 
-Start at http://127.0.0.1:3014/login. Create a workspace with a fictitious username, unique test password and team name. The optional sample roster adds four employees and five days of shifts. A colleague can use a one-time invitation from People to create a separate employee login. To return to local single-workspace mode, stop the pilot and start the original command in a fresh shell without pilot variables.
+Then open http://localhost:3020/login. The terminal shows the address if that port was taken.
 
-Run `node scripts/pilot-load.mjs` separately for the synthetic read benchmark. It creates a temporary pilot, issues 100 concurrent local requests per round for three rounds and removes only its own temporary directory.
+Sign in with a button on the page, or with one of these accounts. They exist only in the demo.
 
-## Interface
+| Role | Email | Password | Sees |
+| --- | --- | --- | --- |
+| Main manager | `owner@example.test` | `demo-main-manager` | All three teams, and the final decision on leave |
+| Team manager | `manager@example.test` | `demo-team-manager` | One team, its tasks and its requests |
+| Soldier | `soldier@example.test` | `demo-soldier` | A personal schedule and leave requests |
 
-All styles are in `src/account.css`. Colours are named roles at the top of the file, with a light theme by default and a dark theme that each browser can switch to from the menu. Shared icons, team colours and date formats are in `src/workspace-ui.mjs`. The typeface is IBM Plex Sans Hebrew, served from `src/fonts` under its included licence.
+Every start builds a new database around today's date, so you can change anything. `Ctrl+C` stops the demo and deletes it.
+
+## A five minute tour
+
+1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them.
+2. **"בקשות ואישורים" (requests).** Hila's request waits for a final decision, with a warning about the three evening shifts that would stay open. Approving it takes a second confirmation.
+3. **"חלוקת עומסים" (workload).** Average, lowest and highest hours in each team. Open a team to see each person.
+4. **Sign out, then team manager, "בקשות ואישורים".** Tamar asks for leave. The page names the replacements. Recommend it, and it moves to the main manager.
+5. **Soldier, on a phone-sized window.** The next shifts, an invitation that waits for an answer, and a form for a new request.
+
+The main manager can also switch to any other person from the account menu at the top.
+
+| A leave request with a warning | Workload by team |
+| --- | --- |
+| ![A leave request with the shifts it would leave open](docs/images/requests.png) | ![Average, lowest and highest hours in each team](docs/images/workload.png) |
+
+<img src="docs/images/phone.png" width="260" alt="A soldier's next shifts on a phone">
+
+## How the scheduling works
+
+- A manager describes a task: dates, hours, how many people at a time, and how long a shift may be. The planner splits it into shifts and assigns people.
+- **Rules that are never broken:** no overlaps, no shifts during approved leave, and at least 8 hours of rest between shifts. A crew can go straight from a task into a linked standby task, with its own limits on time on duty and time off.
+- **Then, in this order:** as few open places as possible, active tasks before standby, and an even share of hours and nights. A place that cannot be filled is shown as open, with the reason.
+- **Changes stay small.** Leave, a new task or an activity plans the shifts ahead again. People keep the shifts they know unless a change fills a place or corrects a real difference. Shifts that already started are never rewritten.
+- **A second opinion.** [`plan-check.mjs`](src/plan-check.mjs) checks every plan against the rules before it is saved. It shares no code with the [planner](src/shift-optimizer.mjs), so a mistake in one is caught by the other.
+- It is a heuristic search with a fixed number of steps. It gives good plans quickly, but does not prove that a plan is the best possible.
+
+## The code
+
+Node.js with its built-in HTTP server and SQLite, HTML rendered on the server, and a little browser JavaScript. No runtime dependencies.
+
+| File | What it does |
+| --- | --- |
+| [`account-server.mjs`](src/account-server.mjs) | Sign-in, sessions, pages and form handling |
+| [`account-workspace.mjs`](src/account-workspace.mjs) | Teams, tasks, leave, activities and notices |
+| [`permissions.mjs`](src/permissions.mjs) | What each role may do, and delegation |
+| [`shift-optimizer.mjs`](src/shift-optimizer.mjs), [`schedule-balance.mjs`](src/schedule-balance.mjs) | The planner |
+| [`saved-shifts.mjs`](src/saved-shifts.mjs) | Saves plans, locks past shifts and records changes |
+
+Passwords are hashed with scrypt, session tokens are stored hashed, permissions are checked on the server, and forms are accepted only from the site itself.
+
+## Tests
+
+```
+node --test tests/*.test.mjs
+```
+
+More than 100 tests cover the planner, permissions, leave and the HTTP pages. Browser tests fill in the real forms in Chromium. On every push, CI also starts this demo on Linux, Windows and macOS and signs in with each account above. See [development](docs/DEVELOPMENT.md) for the browser tests and for running the site without demo data.
+
+## Known limits
+
+- Not in use by a real organization, and there is no public hosted version.
+- Hebrew only, and all times are in the Israel time zone.
+- No password recovery and no email. Notices appear only inside the site.
+- Two levels of approval, team manager and main manager. The [requirements](docs/requirements/SRS_EN.md) describe a deeper hierarchy, attachments, templates and an AI assistant, which are not built.
+- One server process with one SQLite file. That suits one organization, not many servers.
+
+<div dir="rtl">
+
+## בעברית, בקצרה
+
+מערכת לתכנון משמרות של כמה צוותים, לחלוקה הוגנת של העומס ולטיפול בבקשות יציאה. לפני שמנהל מאשר יציאה, הוא רואה אם יחסרו אנשים ומי יחליף.
+
+- **בלי להתקין כלום:** לוחצים על כפתור Codespaces למעלה ומאשרים. צריך חשבון GitHub חינמי. האתר נפתח אחרי דקה או שתיים.
+- **על המחשב:** מתקינים Node.js 24, מורידים את הפרויקט ומריצים `node demo.mjs`. האתר נפתח בכתובת `http://localhost:3020/login`.
+- **כניסה:** במסך ההתחברות יש כפתור למנהל ראשי, למנהל צוות ולחייל. כל הנתונים בדויים ונבנים מחדש בכל הפעלה.
+
+</div>

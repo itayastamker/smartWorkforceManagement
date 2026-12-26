@@ -1,0 +1,9 @@
+{
+  "name": "Smart Workforce Management demo",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:24",
+  "forwardPorts": [3020],
+  "portsAttributes": {
+    "3020": { "label": "Demo site", "onAutoForward": "openBrowser" }
+  },
+  "postAttachCommand": "node demo.mjs"
+}

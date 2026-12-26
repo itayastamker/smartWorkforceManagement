@@ -689,6 +689,11 @@ dd{margin:0;overflow-wrap:anywhere}
 .auth-main form>button.primary{justify-self:stretch;min-height:46px}
 .auth-main .auth-switch{margin-top:18px}
 .auth-tabs{margin-bottom:26px}
+.demo-accounts{margin:14px 0 22px;padding-bottom:22px;border-bottom:1px solid var(--line);display:grid;gap:8px}
+.demo-accounts h2{font-size:1rem}
+.account-form .demo-accounts form{margin:0}
+.account-form .demo-accounts form>button{justify-self:stretch;display:grid;justify-content:start;gap:2px;text-align:start;min-height:56px;padding:8px 14px}
+.demo-accounts small{font-weight:400;color:var(--muted)}
 .auth-tabs a{flex:1;min-height:42px;padding-inline:8px}
 .pilot-form>small{margin-top:-8px}
 

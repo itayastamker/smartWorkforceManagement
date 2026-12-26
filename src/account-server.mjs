@@ -18,8 +18,9 @@ import { openPilot } from './pilot.mjs'
 import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
 
 import { accountConfig } from './account-config.mjs'
+import { demoAccounts } from './demo-accounts.mjs'
 
-const {origin, pilotDir, port, host}=accountConfig(process.env)
+const {demo, forwarded, origin, pilotDir, port, host}=accountConfig(process.env)
 const pilot = pilotDir ? openPilot(pilotDir, Number(process.env.ACCOUNT_PILOT_LIMIT || 50)) : null
 const derive = promisify(scrypt)
 const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
@@ -46,6 +47,9 @@ function rateLimited(key) {
   attempts.set(key,count)
   return count > 12
 }
+
+// The Codespaces proxy may pass on its public address or replace it with localhost, separately in Host and in Origin.
+const fromForwarded=req=>Boolean(forwarded)&&['https://'+forwarded,`http://localhost:${port}`].includes(req.headers.origin)
 
 // The handler closes over one workspace only. Anonymous pilot pages have no database.
 function createHandler(db) {
@@ -83,9 +87,14 @@ function render(view, error = '', account = null, params = null) {
   const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
     <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
-    ${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
+    ${demo&&view==='login'?demoSignIn():''}${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="preload" href="/fonts/plex-hebrew-400.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/account.css?v=workspace"><script src="/theme.mjs"></script>${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
+
+// Shown on the sign-in page of the demo only.
+const demoSignIn=()=>`<section class="demo-accounts" aria-labelledby="demo-title"><h2 id="demo-title">כניסה מהירה להדגמה</h2>${demoAccounts.map(item=>
+  `<form method="post" action="/login"><input type="hidden" name="identifier" value="${item.email}"><input type="hidden" name="password" value="${item.password}">
+    <button><strong>${item.role} · <bdi lang="en">${item.english}</bdi></strong><small>${item.sees}</small></button></form>`).join('')}</section>`
 
 // Decorative week for the sign-in page. Each digit is a team colour, 0 is free and x is an absence.
 const authBoard=`<div class="auth-board" aria-hidden="true">${['12304','1x304','02341','4230x'].flatMap(row=>[...row])
@@ -971,7 +980,7 @@ return async function handle(req,res,url,sessionHash,session) {
   const operation=Object.hasOwn(workspacePosts,path)?workspacePosts[path]:null
   const previewAction=path==='/people/preview'
   if(req.method!=='POST'||(!operation&&!previewAction&&!(pilot&&path==='/join')&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
-  if(req.headers.origin!==(origin?.origin||`http://${req.headers.host}`))return res.writeHead(403).end()
+  if(req.headers.origin!==(origin?.origin||`http://${req.headers.host}`)&&!fromForwarded(req))return res.writeHead(403).end()
   if(pilot&&(previewAction||path==='/account/profile'))return res.writeHead(403).end()
   if(path==='/logout'){
     if(pilot && sessionHash)pilot.logout(sessionHash)
@@ -1102,7 +1111,8 @@ return async function handle(req,res,url,sessionHash,session) {
 }
 }
 
-const defaultHandler=createHandler(pilot?null:openAccountDatabase())
+const localDatabase=pilot?null:openAccountDatabase()
+const defaultHandler=createHandler(localDatabase)
 const handlers=new WeakMap()
 const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
 export const server=http.createServer(async(req,res)=>{
@@ -1117,6 +1127,7 @@ export const server=http.createServer(async(req,res)=>{
     const listeningPort=server.address().port
     const hosts=origin?[origin.host]:[`${localAuthority}:${listeningPort}`]
     if(host==='127.0.0.1')hosts.push(`localhost:${listeningPort}`)
+    if(forwarded)hosts.push(forwarded)
     if(!hosts.includes(req.headers.host))return res.writeHead(403).end()
     if(!req.url.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\'))return res.writeHead(400).end()
     const url=new URL(req.url,'http://localhost')
@@ -1132,6 +1143,7 @@ export const server=http.createServer(async(req,res)=>{
     res.end('אירעה תקלה. נסו שוב.')
   }
 })
+server.on('close',()=>localDatabase?.close())
 server.listen(port,host,()=>{
-  console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
+  if(!demo)console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
 })
