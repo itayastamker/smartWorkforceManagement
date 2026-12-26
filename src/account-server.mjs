@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
 import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
-import { checkLeave } from './leave-check.mjs'
+import { leaveChecks } from './leave-check.mjs'
 import { accountWorkspace, effectWarnings, requestLabels, requestSteps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { absenceSpan, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
@@ -51,6 +51,12 @@ function rateLimited(key) {
 function createHandler(db) {
 const workspace = db && accountWorkspace(db)
 workspace?.importShifts()
+// Whoever opens a request finds the answer ready: it is worked out after every change, and once a minute for what time changes.
+const checks=workspace&&leaveChecks(db,workspace)
+if(workspace){
+  checks.refresh()
+  setInterval(checks.refresh,60000).unref()
+}
 const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
 const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
 const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts
@@ -66,12 +72,12 @@ function actionAlerts(account,context){
   return (queue.length?`<a class="action-alert" href="/events?draft=${queue[0].id}"><span>ממתינות לשיבוץ · ${queue.length} · ${esc(queue[0].title)}</span></a>`:'')+
     (invites.length?`<a class="action-alert" href="/notifications"><span>זימונים שממתינים לתשובתך · ${invites.length}</span></a>`:'')
 }
-function render(view, error = '', account = null, params = null, checked = null) {
+function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
   const context = account && workspace.context(account.id)
   const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים'}[view] || 'החשבון שלי') :
     view==='join'?'הצטרפות לצוות':signup?(pilot?'פתיחת סביבת ניסיון':'יצירת חשבון'):'התחברות'
-  const form = account ? renderWorkspace(view,account,context,params,checked) : pilot ? pilotForm(view,params) :
+  const form = account ? renderWorkspace(view,account,context,params) : pilot ? pilotForm(view,params) :
     `<form method="post" action="/${view}">
       ${signup ? '<label>שם פרטי<input name="firstName" autocomplete="given-name" maxlength="60" required></label><label>שם משפחה<input name="lastName" autocomplete="family-name" maxlength="60" required></label><label>אימייל לדוגמה<input name="email" type="email" autocomplete="email" maxlength="254" required dir="ltr"></label>' : '<label>אימייל או מזהה אישי<input name="identifier" autocomplete="username" maxlength="254" required dir="ltr"></label>'}
       <label>סיסמה<input type="password" name="password" autocomplete="${signup?'new-password':'current-password'}" ${signup?'minlength="12" aria-describedby="password-help"':''} maxlength="128" required dir="ltr"></label>
@@ -257,13 +263,20 @@ function activeRequests(account,context){
 
 // What the schedule would look like after an approval, shown before the buttons.
 function renderEffect(effect,warnings){
+  if(effect.pending)return '<section class="leave-effect" aria-live="polite"><p>בודק אם יחסרו לוחמים…</p></section>'
+  if(effect.failed)return '<section class="leave-effect"><p>הבדיקה אם יחסרו לוחמים לא הצליחה. לפני שהאישור יישמר תיעשה בדיקה נוספת.</p></section>'
   if(effect.blocked)return `<section class="leave-effect has-warning"><h3>אי אפשר לאשר עדיין</h3><p>${esc(effect.blocked)}</p></section>`
-  const count=effect.others,together=effect.together
+  const {gaps,together,names,others,changed}=effect
   const list=texts=>`<ul>${texts.map(text=>`<li>${esc(text)}</li>`).join('')}</ul>`
-  const others=count?`<p>${count===1?'יש עוד בקשה פתוחה אחת בצוות לאותו זמן.':`יש עוד ${count} בקשות פתוחות בצוות לאותו זמן.`} ${together.length?
-    '<strong>אם כולן יאושרו, יהיה חוסר:</strong></p>'+list(effectWarnings({gaps:together,worse:[]})):'גם אם כולן יאושרו, לא יהיה חוסר.</p>'}`:''
-  return `<section class="leave-effect${warnings.length?' has-warning':''}"><h3>${effect.gaps.length?'אזהרה: האישור יגרום לחוסר בלוחמים':warnings.length?'אזהרה: האישור יכביד על הצוות':'אם הבקשה תאושר, לא יהיה חוסר'}</h3>
-    ${warnings.length?list(warnings):''}<p>${esc(effect.replacements)}</p>${effect.changed?`<p class="muted">${effect.changed===1?'משמרת אחת תשתנה':effect.changed+' משמרות ישתנו'} בלוח של הצוות.</p>`:''}${others}</section>`
+  const most=Math.max(0,...together.map(gap=>gap.missing))
+  const heading=gaps.length?'אזהרה: האישור יגרום לחוסר בלוחמים':warnings.length?'אזהרה: האישור יכביד על הצוות':
+    most?`אין חוסר לבד, אבל ${most===1?'יחסר לוחם':`יחסרו עד ${most} לוחמים`} אם ${names.length===1?`תאושר גם הבקשה של ${names[0]}`:`יאושרו גם הבקשות של ${names.slice(0,-1).join(', ')} ו${names.at(-1)}`}`:
+    'אם הבקשה תאושר, לא יהיה חוסר'
+  const count=others===1?'יש עוד בקשה פתוחה אחת בצוות לאותו זמן':`יש עוד ${others} בקשות פתוחות בצוות לאותו זמן`
+  const all=!others?'':effect.combining?`<p>${count}. בודק מה יקרה אם ${others===1?'שתיהן':'כולן'} יאושרו…</p>`:!together.length?`<p>${count}. גם אם ${others===1?'שתיהן':'כולן'} יאושרו, לא יהיה חוסר.</p>`:
+    `<p>${gaps.length||warnings.length?`${count}. <strong>אם ${others===1?'שתיהן':'כולן'} יאושרו, יהיה חוסר:</strong>`:'החוסר אם כולן יאושרו:'}</p>${list(effectWarnings({gaps:together,worse:[]}))}`
+  return `<section class="leave-effect${warnings.length?' has-warning':most?' has-caution':''}"><h3>${esc(heading)}${effect.updating?' <small>מתעדכן…</small>':''}</h3>
+    ${warnings.length?list(warnings):''}<p>${esc(effect.replacements)}</p>${changed?`<p class="muted">${changed===1?'משמרת אחת תשתנה':changed+' משמרות ישתנו'} בלוח של הצוות.</p>`:''}${all}</section>`
 }
 
 // In the team that the main manager manages, requests come straight to them.
@@ -601,7 +614,7 @@ function renderGapReasons(row,count,closeUrl){
     <h3>מה יסגור את זה</h3>${offers?`<p>${options.some(option=>!option.places)?'אפשר לבחור אחת מהאפשרויות. ':''}שום דבר לא ישתנה בלי שתשנו אותו.</p><ul class="gap-options">${offers}</ul><p class="muted">בדקנו כל אפשרות על השיבוץ עד ${dateSpan(found.until)}.</p>`:'<p>תוספת של עד 6 עובדים או משמרות ארוכות יותר לא מקטינות את החוסר. כדאי לבדוק היעדרויות, פעילויות ושיבוצים ידניים בזמן הזה.</p>'}</dialog>`
 }
 
-function renderWorkspace(view,account,context,params,checked) {
+function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
   if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
@@ -699,7 +712,7 @@ function renderWorkspace(view,account,context,params,checked) {
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final',own=!r.cancelled&&ownTeamReview(context,r)
       const deputy=deputyCanReview(context,r)
       const mine=!over&&(first||deputy||final||own)
-      const effect=mine&&checked?.id===r.id?checked.effect:null
+      const effect=mine?workspace.savedEffect(account.id,context,r):null
       const warnings=effect?.token?effectWarnings(effect):[]
       // With a warning, the approval takes a second step in which the warning is confirmed.
       const approval=label=>effect?.blocked?'':effect?.token?`<details class="risky-approval"><summary>${label}</summary><input type="hidden" name="confirmed" value="${effect.token}">
@@ -715,8 +728,7 @@ function renderWorkspace(view,account,context,params,checked) {
       const review=content=>`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}">${content}</form>`
       const refusal=(first||deputy||final||own)&&context.rights.includes('reject')?`<details class="reject-request"><summary>דחייה</summary>${review(`<label>סיבת הדחייה (לא חובה)<input name="rejection" maxlength="300" autocomplete="off"></label>
         <p class="muted">הסיבה תוצג למגיש הבקשה ולמנהלים.</p><button class="danger" name="decision" value="reject">אישור הדחייה</button>`)}</details>`:''
-      const ask=mine&&!effect?`<p><a data-effect href="/requests?effect=${r.id}${selected==='all'?'':'&amp;filter='+selected}#request-${r.id}">בדיקה אם יחסרו לוחמים</a></p>`:''
-      const controls=buttons||refusal?`${ask}<div class="controls request-decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
+      const controls=buttons||refusal?`<div class="controls request-decision" data-live="decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
       const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
       const history=requestSteps(workspace.history(r.id)).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
       const next=workspace.waitingFor(r)
@@ -724,7 +736,7 @@ function renderWorkspace(view,account,context,params,checked) {
       const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
       const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
       const status=r.cancelled?'cancelled':r.status
-      return `<article class="panel request" id="request-${r.id}"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${absenceSpan(r)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?renderEffect(effect,warnings):''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
+      return `<article class="panel request" id="request-${r.id}"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${absenceSpan(r)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect"${effect.pending||effect.updating||effect.combining?' data-waiting':''}>${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
     }).join('')
     return `${submit}<nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
   }
@@ -747,26 +759,15 @@ function renderWorkspace(view,account,context,params,checked) {
     <p class="muted">יש להשתמש בפרטי זיהוי ותמונות לדוגמה בסביבה המקומית.</p><button class="primary">שמירת פרופיל</button></form></section>`
 }
 
-function respond(res, status, view, error, account, params, checked) {
+function respond(res, status, view, error, account, params) {
   // Read the whole page from a single SQLite snapshot, after any writes have committed.
   let html
   if(account){
     db.exec('BEGIN')
-    try{html=render(view,error,account,params,checked)}
+    try{html=render(view,error,account,params)}
     finally{db.exec('ROLLBACK')}
   }else html=render(view,error,account,params)
   res.writeHead(status, {'Content-Type':'text/html; charset=utf-8'}).end(html)
-}
-// Planning takes a moment, so a page shows the effect of the one request that it asks for.
-async function checkedRequest(account,params) {
-  const id=Number(params?.get('effect'))
-  if(!Number.isSafeInteger(id)||id<1)return null
-  try{return {id,effect:await checkLeave(db.location(),account.id,id,Date.now())}}
-  catch(error){
-    // The request can still be decided. Its approval is checked again before anything is saved.
-    console.error('Leave check failed',error.message)
-    return null
-  }
 }
 function redirect(res, location) {
   res.writeHead(303, {Location:location}).end()
@@ -827,6 +828,7 @@ const workspacePosts={
   '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)}
 }
 return async function handle(req,res,url,sessionHash,session) {
+  if(workspace&&req.method==='POST')res.once('close',checks.refresh)
   const path=url.pathname
   const signedIn = pilot ? session && {...session.user,space:session.space} : sessionHash && sessionFor.get(sessionHash,now())
   const canPreview=Boolean(!pilot&&signedIn&&workspace.context(signedIn.id).role==='owner')
@@ -858,8 +860,7 @@ return async function handle(req,res,url,sessionHash,session) {
       if(path==='/events'&&!hasEvents(workspace.context(account.id)))return redirect(res,'/calendar?scope=personal')
       if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
       if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
-      const checked=path==='/requests'?await checkedRequest(account,url.searchParams):null
-      respond(res,200,path.slice(1),'',account,url.searchParams,checked)
+      respond(res,200,path.slice(1),'',account,url.searchParams)
       // This visit still marks the new rows. The count starts again from the next notice.
       if(path==='/notifications')workspace.readNotifications(account.id)
       return
@@ -908,6 +909,10 @@ return async function handle(req,res,url,sessionHash,session) {
       return redirect(res,'/people')
     }
     if(operation){
+      if(path==='/requests/review'&&data.get('decision')==='approve'){
+        const reader=workspace.context(account.id),request=workspace.requests(account.id,reader).find(r=>r.id===Number(data.get('requestId')))
+        if(request&&workspace.savedEffect(account.id,reader,request))await checks.ready(request.id)
+      }
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
       const error=await operation.update(account,fresh,data)
@@ -951,10 +956,7 @@ return async function handle(req,res,url,sessionHash,session) {
         if(error)query=new URLSearchParams({transferPerson:data.get('accountId')||''})
         else return redirect(res,`/people?openTeam=${encodeURIComponent(data.get('team'))}#team-${encodeURIComponent(data.get('team'))}`)
       }
-      // A refused decision shows the request again together with its warning.
-      if(error&&path==='/requests/review')query=new URLSearchParams({effect:data.get('requestId')||''})
-      const checked=error&&path==='/requests/review'?await checkedRequest(account,query):null
-      return error?respond(res,400,view,error,account,query||(['/tasks','/events','/requests'].includes(path)?data:undefined),checked):
+      return error?respond(res,400,view,error,account,query||(['/tasks','/events','/requests'].includes(path)?data:undefined)):
         redirect(res,'/'+view+(query?'?'+query:''))
     }
     const password=data.get('password')||''

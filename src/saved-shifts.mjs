@@ -77,8 +77,34 @@ export function savedShifts(db,workspace,clock) {
     const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
     const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&saved.get(team)===digest).map(([team])=>team))
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
-    return [...changed.length?planShifts(changed,people,...rest):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
+    return [...changed.length?planOnce(digests,changed,people,rest):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+  }
+  // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
+  const prepared=new Map()
+  let latest=null
+  function planOnce(digests,tasks,people,rest) {
+    const [,end,,,locked,previous,{settled}]=rest
+    const teams=new Set(tasks.map(task=>task.team_id)),members=new Set(people.filter(person=>teams.has(person.team_id)).map(person=>person.id))
+    const mine=rows=>rows.filter(row=>teams.has(row.team_id)||row.people.some(id=>members.has(id)))
+      .map(({task_id,starts,stops,people,missing,manual})=>[task_id,starts,stops,people,missing,manual])
+    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team)]),end,settled,mine(locked),mine(previous)])).digest('hex')
+    const known=[...prepared.values()].find(plan=>plan.key===key)
+    if(known){
+      const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
+      return known.shifts.map(shift=>({...shift,task:byTask.get(shift.task),people:shift.people.map(id=>byId.get(id))}))
+    }
+    const planned=planShifts(tasks,people,...rest)
+    latest={key,shifts:planned.map(shift=>({...shift,task:shift.task.id,people:shift.people.map(person=>person.id)}))}
+    return planned
+  }
+  // The schedule of a team and everything it was planned from. As long as this is the same, so is any plan made from it.
+  function stateOf(team) {
+    const moment=now(),tasks=workspace.tasks(everything).filter(task=>task.team_id===team)
+    return createHash('sha256').update(JSON.stringify([savedDigests.all().find(row=>row.team_id===team)?.digest,settledUntil(moment),
+      tasks.map(task=>[task.id,task.title]),workspace.roster(everything).filter(person=>person.team_id===team).map(person=>[person.id,person.first_name,person.last_name]),
+      db.prepare('SELECT * FROM saved_shifts WHERE team_id=? ORDER BY starts,task_id').all(team)
+        .map(row=>[row.task_id,row.starts,row.stops,row.people,row.missing,row.manual,row.starts<=moment])])).digest('hex')
   }
   const savedDigests=db.prepare('SELECT * FROM team_plan_inputs')
   function digestsOf([tasks,people,absences,,overrides,events]) {
@@ -334,5 +360,5 @@ export function savedShifts(db,workspace,clock) {
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
   // A database from before this was kept: its saved plan counts as made from what is there now.
   const inputsKnown=()=>Boolean(db.prepare('SELECT 1 FROM team_plan_inputs LIMIT 1').get())
-  return {rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {prepared,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }

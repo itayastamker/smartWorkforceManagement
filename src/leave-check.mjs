@@ -1,34 +1,105 @@
+import { availableParallelism } from 'node:os'
 import { Worker } from 'node:worker_threads'
 
-// Planning can take seconds. A thread of its own does it, so that everyone else's pages keep opening.
-let worker,last=0
-const waiting=new Map()
-function stop(failed,error) {
-  if(worker!==failed)return
-  worker=null
-  for(const {reject} of waiting.values())reject(error)
-  waiting.clear()
+// Planning can take seconds. Threads of their own do it, so that everyone's pages keep opening.
+const most=Math.max(1,Math.min(3,availableParallelism()-1))
+const idle=[],queue=[],busy=new Map()
+let threads=0
+function assign() {
+  while(queue.length&&(idle.length||threads<most)){
+    const thread=idle.pop()||start()
+    thread.job=queue.shift()
+    busy.set(thread.job,thread)
+    thread.worker.ref()
+    thread.worker.postMessage(thread.job.message)
+  }
 }
 function start() {
-  const started=new Worker(new URL('./leave-check-worker.mjs',import.meta.url),{execArgv:[]})
-  started.on('message',({key,effect,error})=>{
-    const request=waiting.get(key)
-    waiting.delete(key)
-    if(!waiting.size)started.unref()
-    if(error)request?.reject(Error(error))
-    else request?.resolve(effect)
+  const worker=new Worker(new URL('./leave-check-worker.mjs',import.meta.url),{execArgv:[]}),thread={worker,job:null}
+  threads++
+  const stopped=error=>{
+    if(thread.stopped)return
+    thread.stopped=true
+    threads--
+    if(idle.includes(thread))idle.splice(idle.indexOf(thread),1)
+    busy.delete(thread.job)
+    thread.job?.reject(error)
+    assign()
+  }
+  worker.on('message',({answer,error})=>{
+    const {resolve,reject}=thread.job
+    busy.delete(thread.job)
+    thread.job=null
+    worker.unref()
+    idle.push(thread)
+    if(error)reject(Error(error))
+    else resolve(answer)
+    assign()
   })
-  started.on('error',error=>stop(started,error))
-  started.on('exit',()=>stop(started,Error('The leave check stopped')))
-  return started
+  worker.on('error',stopped)
+  worker.on('exit',()=>stopped(Error('The leave check stopped')))
+  return thread
 }
-// What approving a request would do, worked out on a copy of the database in memory.
-export function checkLeave(path,accountId,requestId,now) {
-  worker??=start()
-  worker.ref()
-  const key=++last
+// What approving these requests together would do, worked out on a copy of the database in memory.
+export function checkLeaves(path,ids,now,{first=false,signal}={}) {
   return new Promise((resolve,reject)=>{
-    waiting.set(key,{resolve,reject})
-    worker.postMessage({key,path,accountId,requestId,now})
+    const job={message:{path,ids,now},resolve,reject}
+    queue[first?'unshift':'push'](job)
+    signal?.addEventListener('abort',()=>{
+      if(queue.includes(job))queue.splice(queue.indexOf(job),1)
+      else busy.get(job)?.worker.terminate()
+      reject(signal.reason)
+    })
+    assign()
   })
+}
+
+// Keeps the answers of a workspace ready.
+export function leaveChecks(db,workspace) {
+  const running=new Map(),tries=new Map()
+  function run({key,ids},first) {
+    if(running.has(key))return running.get(key).work
+    const stop=new AbortController()
+    const work=(async()=>{
+      let answer
+      try{answer=await checkLeaves(db.location(),ids,Date.now(),{first,signal:stop.signal})}
+      catch(error){
+        if(stop.signal.aborted)return
+        console.error('Leave check failed',error.message)
+      }
+      // The schedule may have changed on the way, and then the answer belongs to the new one. The second time it counts as failed.
+      const again=(tries.get(key)||0)+1
+      if(answer)workspace.keepCheck(answer)
+      if(answer?.key===key)tries.delete(key)
+      else if(again<2)tries.set(key,again)
+      else{
+        tries.delete(key)
+        workspace.keepCheck({key,effect:{failed:true}})
+      }
+    })().finally(()=>running.delete(key))
+    running.set(key,{work,stop})
+    return work
+  }
+  // Starts only as much as can run now, so that the next change is not kept waiting behind old work.
+  function refresh() {
+    if(!db.location())return
+    const missing=workspace.missingChecks()
+    // Work for a schedule that has changed since is of no use to anyone.
+    for(const [key,{stop}] of running)if(!missing.some(job=>job.key===key))stop.abort()
+    for(const job of missing){
+      if(running.size>=most)break
+      if(!running.has(job.key))run(job).then(refresh).catch(error=>console.error('Leave check failed',error.message))
+    }
+  }
+  // Resolves when the answer for this request alone is there, so that its approval has a plan to use.
+  async function ready(id) {
+    for(let round=0;round<3&&db.location();round++){
+      const job=workspace.ownCheck(id)
+      if(!job)return
+      await run(job,true)
+      // The answer is there, also when it has to be made again for every minute.
+      if(!workspace.missingChecks().some(({key})=>key===job.key))return
+    }
+  }
+  return {refresh,ready}
 }

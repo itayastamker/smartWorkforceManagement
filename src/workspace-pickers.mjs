@@ -427,31 +427,26 @@ if(actionAlerts){
   window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
 }
 
-// Trying an approval takes a moment, so requests are checked one after another, when they come into view.
-const unchecked=document.querySelectorAll('.request [data-effect]')
-if(unchecked.length){
-  let queue=Promise.resolve()
-  async function check(link,label){
-    const card=link.closest('.request')
+// Answers that are still being worked out come in without a reload.
+if(document.querySelector('.request [data-waiting]')){
+  let wait=1000
+  const busy=part=>part.querySelector('details[open], :focus')
+  async function refresh(){
     try{
-      const response=await fetch(link.href)
+      const response=await fetch(location.pathname==='/requests'?location.href:'/requests')
       if(!response.ok)throw Error('No answer')
       const page=new DOMParser().parseFromString(await response.text(),'text/html')
-      const checked=page.getElementById(card.id)
-      // A card that someone is already working in stays as it is. Its link still leads to the check.
-      if(checked&&!checked.querySelector('[data-effect]')&&!card.querySelector('details[open], :focus'))return card.replaceWith(checked)
-    }catch{ /* The link stays usable while offline. */ }
-    link.textContent=label
-    link.removeAttribute('aria-busy')
+      for(const waiting of document.querySelectorAll('.request [data-waiting]')){
+        const card=waiting.closest('.request'),now=page.getElementById(card.id)
+        // Buttons that someone is already using stay as they are. The approval is checked again before it is saved.
+        if(now)for(const part of card.querySelectorAll('[data-live]')){
+          const next=now.querySelector(`[data-live="${part.dataset.live}"]`)
+          if(next&&!busy(part)&&next.outerHTML!==part.outerHTML)part.replaceWith(next)
+        }
+      }
+    }catch{ /* Tried again while offline. */ }
+    wait=Math.min(wait*1.3,10000)
+    if(document.querySelector('.request [data-waiting]'))setTimeout(refresh,wait)
   }
-  const seen=new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries)if(isIntersecting){
-      seen.unobserve(target)
-      target.setAttribute('aria-busy','true')
-      const label=target.textContent
-      queue=queue.then(()=>check(target,label))
-      target.textContent='בודק אם יחסרו לוחמים…'
-    }
-  })
-  for(const link of unchecked)seen.observe(link)
+  setTimeout(refresh,wait)
 }

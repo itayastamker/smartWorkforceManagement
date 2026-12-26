@@ -121,7 +121,10 @@ summary::-webkit-details-marker{display:none}
 .leave-effect h3{margin:0 0 6px;font-size:1rem}
 .leave-effect p,.leave-effect ul{margin:6px 0 0}
 .leave-effect.has-warning{background:var(--warn-soft);color:var(--warn-ink)}
-.leave-effect.has-warning .muted{color:inherit}
+.leave-effect.has-caution{background:var(--surface);border:1px solid var(--warn-ink)}
+.leave-effect.has-caution h3{color:var(--warn-ink)}
+.leave-effect small{color:var(--muted);font-weight:400}
+.leave-effect.has-warning :is(.muted,small){color:inherit}
 .request .risky-approval{margin:0}
 .risky-approval[open]{flex-basis:100%}
 .request-decision{align-items:flex-start}
