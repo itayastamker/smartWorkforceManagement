@@ -321,6 +321,36 @@ document.querySelectorAll('.rights-list form').forEach(form=>{
 })
 document.querySelector('#access-dialog .rights-list[open]')?.scrollIntoView({block:'nearest'})
 
+// Phone photos are far larger than the server accepts, so crop and shrink the picture first.
+const photoForm=document.querySelector('[data-photo-form]')
+if(photoForm){
+  const input=photoForm.elements.namedItem('photo')
+  input.addEventListener('change',async()=>{
+    const file=input.files[0]
+    input.setCustomValidity('')
+    if(!file)return
+    try{
+      const picture=await createImageBitmap(file)
+      const side=Math.min(picture.width,picture.height),size=Math.min(side,480)
+      const canvas=document.createElement('canvas')
+      canvas.width=canvas.height=size
+      const pen=canvas.getContext('2d')
+      pen.fillStyle='#fff'
+      pen.fillRect(0,0,size,size)
+      pen.drawImage(picture,(picture.width-side)/2,(picture.height-side)/2,side,side,0,0,size,size)
+      const small=await new Promise(done=>canvas.toBlob(done,'image/jpeg',.86))
+      if(input.files[0]!==file)return
+      const files=new DataTransfer()
+      files.items.add(new File([small],'photo.jpg',{type:'image/jpeg'}))
+      input.files=files.files
+      photoForm.requestSubmit(photoForm.querySelector('.primary'))
+    }catch{
+      input.setCustomValidity('לא ניתן לפתוח את הקובץ כתמונה. נסו קובץ JPEG או PNG.')
+      input.reportValidity()
+    }
+  })
+}
+
 const actionAlerts=document.getElementById('action-alerts')
 const codeField=document.querySelector('[data-invite-code]')
 const copyCode=document.querySelector('[data-copy-code]')

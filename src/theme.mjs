@@ -5,8 +5,11 @@ try{
 document.addEventListener('DOMContentLoaded',()=>{
   const button=document.querySelector('[data-theme-toggle]')
   if(!button)return
-  const root=document.documentElement,label=button.querySelector('span')
-  const show=()=>label.textContent=root.dataset.theme==='dark'?'מצב בהיר':'מצב כהה'
+  const root=document.documentElement
+  const show=()=>{
+    button.title=root.dataset.theme==='dark'?'מעבר למצב בהיר':'מעבר למצב כהה'
+    button.setAttribute('aria-label',button.title)
+  }
   button.hidden=false
   button.onclick=()=>{
     const dark=root.dataset.theme!=='dark'
