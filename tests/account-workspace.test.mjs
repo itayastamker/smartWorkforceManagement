@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace } from '../src/account-workspace.mjs'
+import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
 import { workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
@@ -774,4 +774,24 @@ test('the main manager can manage one team directly and still manage every other
   for(const id of ['aide','clerk'])assert.equal(w.changeMembership('owner',data({accountId:id,team:1,role:'employee',previousTeam:own,previousRole:'employee'}),true),undefined)
   assert.equal(w.archiveTeam('owner',data({teamId:own})),undefined)
   assert.equal(w.context('owner').team,undefined)
+})
+
+test('the history says what each person did, and an open request names who it waits for',t=>{
+  const {workspace:w}=fixture(t)
+  const manager=w.context('manager'),owner=w.context('owner')
+  const steps=()=>requestSteps(w.history(1)).map(step=>step.text)
+  const waiting=()=>w.waitingFor(w.requests('employee',w.context('employee'))[0])
+  w.submitRequest('employee',w.context('employee'),absence)
+  assert.equal(waiting().first_name,'manager')
+  // The main manager cannot decide before the team manager has.
+  assert.ok(w.decide('owner',owner,data({requestId:1,decision:'approve'})))
+  assert.ok(w.decide('owner',owner,data({requestId:1,decision:'reject'})))
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
+  assert.equal(waiting().first_name,'owner')
+  // The team manager's part is over once the request was passed on.
+  assert.ok(w.decide('manager',manager,data({requestId:1,decision:'approve'})))
+  assert.ok(w.decide('manager',manager,data({requestId:1,decision:'reject'})))
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(waiting(),null)
+  assert.deepEqual(steps(),['הוגשה על ידי employee Sample','אושרה על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
 })

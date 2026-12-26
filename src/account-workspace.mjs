@@ -12,6 +12,26 @@ const photoMatches=(type,bytes)=>{
   return false
 }
 
+// Says what a person did in each step of a request, not the state the request moved to.
+export function requestSteps(history) {
+  let forwarded=false
+  return history.map(step=>{
+    const by='על ידי '+(step.first_name+' '+step.last_name).trim()
+    const early=forwarded
+    if(step.action==='final')forwarded=true
+    if(step.action==='reassigned')forwarded=false
+    const text={
+      submitted:`הוגשה ${by}`,
+      final:step.by_owner?`הועברה לאישור סופי ${by}, בעקבות שינוי תפקיד`:`אושרה ${by} והועברה לאישור סופי`,
+      approved:early?`אושרה סופית ${by}`:step.by_owner?`אושרה ${by}`:`אושרה ישירות ${by}, בלי צורך באישור נוסף`,
+      rejected:early?`נדחתה ${by} בשלב האישור הסופי`:`נדחתה ${by}`,
+      rejected_initial:`נדחתה ${by}`,cancelled:`בוטלה ${by}`,
+      reassigned:`הועברה לבדיקה בצוות החדש ${by}`
+    }[step.action]
+    return {text,at:step.at}
+  })
+}
+
 export function accountWorkspace(db,clock=Date.now) {
   const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
   const rights=permissions(db)
@@ -706,8 +726,14 @@ export function accountWorkspace(db,clock=Date.now) {
       db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
     },
     history(id) {
-      return db.prepare(`SELECT h.action,h.at,a.first_name,a.last_name FROM account_request_history h
-        JOIN accounts a ON a.id=h.actor_id WHERE h.request_id=? ORDER BY h.id`).all(id)
+      return db.prepare(`SELECT h.action,h.at,a.first_name,a.last_name,o.account_id IS NOT NULL AS by_owner FROM account_request_history h
+        LEFT JOIN workspace_owner o ON o.account_id=h.actor_id JOIN accounts a ON a.id=h.actor_id WHERE h.request_id=? ORDER BY h.id`).all(id)
+    },
+    // The people an open request waits for now. It is empty when the team has no manager.
+    waitingFor(request) {
+      if(request.cancelled||!['review','final'].includes(request.status))return null
+      const id=request.status==='final'?owner.get()?.account_id:managerFor.get(request.team_id)?.account_id
+      return id?db.prepare('SELECT first_name,last_name FROM accounts WHERE id=?').get(id):{}
     },
     submitRequest(id,context,data) {
       if(context.role!=='employee'||!context.team)return 'אפשר להגיש בקשה מחשבון עובד שמשויך לצוות.'
