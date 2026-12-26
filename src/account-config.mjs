@@ -8,9 +8,14 @@ export function accountConfig(env) {
   if ((origin || hosting) && (!pilotDir || origin?.protocol !== 'https:' || origin.origin !== publicUrl))
     throw Error('A dedicated pilot directory and exact HTTPS origin are required for hosting')
   if (pilotDir && env.ACCOUNT_DB) throw Error('Choose a pilot directory or a local account database')
+  const demo = env.ACCOUNT_DEMO === '1'
+  if (demo && (origin || hosting || pilotDir || !env.ACCOUNT_DB)) throw Error('The demo runs locally on a database of its own. Start it with: node demo.mjs')
   const port = Number(env.ACCOUNT_PORT || (origin && env.PORT) || 3014)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('Invalid port')
   // A loopback-only review session can coexist with the original IPv4 workspace.
   const localHost = pilotDir && env.ACCOUNT_PILOT_REVIEW==='1' ? '::1' : '127.0.0.1'
-  return {origin, pilotDir, port, host:origin?'0.0.0.0':localHost}
+  // GitHub Codespaces shows the demo at an address of its own, which only the person who opened it can reach.
+  const forwarded = demo && env.CODESPACE_NAME && env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN
+    ? `${env.CODESPACE_NAME}-${port}.${env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}` : null
+  return {demo, forwarded, origin, pilotDir, port, host:origin?'0.0.0.0':localHost}
 }

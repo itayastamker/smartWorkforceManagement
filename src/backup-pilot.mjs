@@ -1,4 +1,4 @@
-import { backup, DatabaseSync } from 'node:sqlite'
+import { backup, DatabaseSync } from './sqlite.mjs'
 import { mkdirSync, renameSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'

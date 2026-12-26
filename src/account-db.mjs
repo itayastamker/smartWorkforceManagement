@@ -1,13 +1,17 @@
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from './sqlite.mjs'
 
 export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;')
+  // Views that ignore owners list a notice twice for an owner who also manages a team.
   // Earlier views hid activity notices after a promotion or a transfer, and had no shift notices.
   if(db.prepare(`SELECT 1 FROM sqlite_master WHERE name='workspace_notices' AND sql LIKE '%m.role=''employee''%'
-    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'`).get())
+    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'
+    OR name='workspace_notices' AND sql NOT LIKE '%workspace_owner%'`).get())
     db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
+  // One commit for the whole structure. On a slow disk, a commit for each table keeps the first start waiting for seconds.
   db.exec(`
+    BEGIN;
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
       last_name TEXT NOT NULL, salt TEXT NOT NULL, verifier TEXT NOT NULL
@@ -58,6 +62,17 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES account_requests(id),
       actor_id TEXT NOT NULL REFERENCES accounts(id), action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    -- Why a request was rejected, when the manager chose to say so.
+    CREATE TABLE IF NOT EXISTS account_request_rejections (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), reason TEXT NOT NULL
+    );
+    -- The exact times of a request. Requests from before this table cover whole days.
+    -- returns_at says T24:00 for a return at midnight, so its date is always the request's end_date.
+    CREATE TABLE IF NOT EXISTS account_request_times (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id),
+      leaves_at TEXT NOT NULL, returns_at TEXT NOT NULL, asked_from TEXT NOT NULL, asked_until TEXT NOT NULL,
+      CHECK(leaves_at<returns_at)
+    );
     CREATE TABLE IF NOT EXISTS account_notifications (
       id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
       request_id INTEGER NOT NULL REFERENCES account_requests(id), message TEXT NOT NULL,
@@ -79,6 +94,26 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       rotation_target INTEGER CHECK(rotation_target BETWEEN 1 AND 100),
       max_shift_minutes INTEGER NOT NULL CHECK(max_shift_minutes BETWEEN 60 AND 480)
+    );
+    CREATE TABLE IF NOT EXISTS account_task_ceilings (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      minutes INTEGER NOT NULL CHECK(minutes BETWEEN 60 AND 480)
+    );
+    CREATE TABLE IF NOT EXISTS account_task_standby (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      follows_task_id INTEGER REFERENCES account_tasks(id) ON DELETE SET NULL CHECK(follows_task_id<>task_id)
+    );
+    -- Standby in which people may sleep. Its hours are assigned hours, but not active duty.
+    CREATE TABLE IF NOT EXISTS account_task_sleep (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
+    );
+    -- What the saved plan of a team was made from. The same input keeps the same plan.
+    CREATE TABLE IF NOT EXISTS team_plan_inputs (team_id INTEGER PRIMARY KEY, digest TEXT NOT NULL);
+    -- How long people may stay on duty through a rotation, standby included, and how long they are fully off after it.
+    -- Kept with the first task of the rotation. Without a value the default limit applies.
+    CREATE TABLE IF NOT EXISTS account_task_stretch (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      longest_minutes INTEGER CHECK(longest_minutes BETWEEN 60 AND 1440), off_minutes INTEGER CHECK(off_minutes BETWEEN 60 AND 1440)
     );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
@@ -179,7 +214,8 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN account_memberships m ON m.account_id=n.account_id
         LEFT JOIN event_participants p ON p.event_id=n.event_id AND p.account_id=n.account_id
         LEFT JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id
-        WHERE m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted';
+        WHERE m.account_id NOT IN (SELECT account_id FROM workspace_owner)
+          AND (m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted');
     CREATE VIEW IF NOT EXISTS all_workspace_notices AS
       SELECT * FROM workspace_notices
       UNION ALL SELECT account_id,message,created_at,read_at,id,event_date FROM shift_notices
@@ -192,6 +228,7 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN workspace_owner o ON o.account_id=n.account_id
         JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id;
     CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
+    COMMIT;
   `)
   if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='leave_approvers'").get()){
     db.exec(`

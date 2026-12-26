@@ -5,10 +5,14 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
-import { accountWorkspace, requestLabels } from './account-workspace.mjs'
-import { escapeHtml as esc, brand, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
-import { teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { calendarPeriod, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { lastResortHours } from './duty-settings.mjs'
+import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
+import { leaveChecks } from './leave-check.mjs'
+import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps } from './account-workspace.mjs'
+import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
+import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
+import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
+import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -16,8 +20,9 @@ import { openPilot } from './pilot.mjs'
 import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
 
 import { accountConfig } from './account-config.mjs'
+import { demoAccounts } from './demo-accounts.mjs'
 
-const {origin, pilotDir, port, host}=accountConfig(process.env)
+const {demo, forwarded, origin, pilotDir, port, host}=accountConfig(process.env)
 const pilot = pilotDir ? openPilot(pilotDir, Number(process.env.ACCOUNT_PILOT_LIMIT || 50)) : null
 const derive = promisify(scrypt)
 const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
@@ -45,15 +50,28 @@ function rateLimited(key) {
   return count > 12
 }
 
+// The Codespaces proxy may pass on its public address or replace it with localhost, separately in Host and in Origin.
+const fromForwarded=req=>Boolean(forwarded)&&['https://'+forwarded,`http://localhost:${port}`].includes(req.headers.origin)
+
 // The handler closes over one workspace only. Anonymous pilot pages have no database.
 function createHandler(db) {
 const workspace = db && accountWorkspace(db)
 workspace?.importShifts()
+// Whoever opens a request finds the answer ready: it is worked out after every change, and once a minute for what time changes.
+const checks=workspace&&leaveChecks(db,workspace)
+if(workspace){
+  checks.refresh()
+  setInterval(checks.refresh,60000).unref()
+}
 const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
 const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
 const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts
   WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>? ORDER BY first_name,last_name,id`)
 
+// Notices from earlier versions wrote dates with slashes, which change places inside Hebrew text.
+function noticeText(message){
+  return esc(message).replace(/\b(\d{2})\/(\d{2})\/(\d{4})\b/g,'<bdi>$1.$2.$3</bdi>').replace(/\b(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})\b/g,'<bdi>$3.$2.$1</bdi> בשעה <bdi>$4</bdi>')
+}
 function actionAlerts(account,context){
   const queue=context.role==='manager'?workspace.staffingQueue(context):[]
   const invites=workspace.pendingInvites(account.id)
@@ -74,12 +92,17 @@ function render(view, error = '', account = null, params = null) {
     </form><p class="auth-switch"><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
   const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
-  const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
+  const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
     <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
-    ${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
+    ${demo&&view==='login'?demoSignIn():''}${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="preload" href="/fonts/plex-hebrew-400.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/account.css?v=workspace"><script src="/theme.mjs"></script>${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
+
+// Shown on the sign-in page of the demo only.
+const demoSignIn=()=>`<section class="demo-accounts" aria-labelledby="demo-title"><h2 id="demo-title">כניסה מהירה להדגמה</h2>${demoAccounts.map(item=>
+  `<form method="post" action="/login"><input type="hidden" name="identifier" value="${item.email}"><input type="hidden" name="password" value="${item.password}">
+    <button><strong>${item.role} · <bdi lang="en">${item.english}</bdi></strong><small>${item.sees}</small></button></form>`).join('')}</section>`
 
 // Decorative week for the sign-in page. Each digit is a team colour, 0 is free and x is an absence.
 const authBoard=`<div class="auth-board" aria-hidden="true">${['12304','1x304','02341','4230x'].flatMap(row=>[...row])
@@ -97,7 +120,7 @@ function renderTaskRows(tasks,rights,confirmId) {
       <form method="post" action="/tasks/staffing"><input type="hidden" name="taskId" value="${task.id}"><label>עובדים נדרשים למשמרת
       <input name="headcount" type="number" min="1" max="20" value="${task.headcount||1}" required></label><button>שמירת שיבוץ</button></form></details>`:''
     return `<article id="task-${task.id}" class="panel task-card task-record"><div class="record-main"><h2>${esc(task.title)}</h2><p><span class="team-chip ${teamTone(task.team_id)}">${esc(task.team_name)}</span> ${timing}</p>
-      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית · ${task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:'משך משמרת אוטומטי'}`:'שיבוץ טרם הופעל'}</p></div>
+      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית${task.sleep?' · כוננות עם שינה':task.standby?' · כוננות':''} · ${task.follows_task_id?`עוברים אליה ישר מ״${esc(task.follows_title)}״`:task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:`משך משמרת אוטומטי, עד ${(task.ceiling_minutes||defaultCeilingMinutes)/60} שעות לאדם`}`:'שיבוץ טרם הופעל'}</p></div>
       <div class="record-actions">${rights.includes('editTask')&&!confirmation?`<a class="btn" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}</div>${confirmation}</article>`
   }).join('')||'<p class="panel empty">אין משימות בתצוגה.</p>'
 }
@@ -128,15 +151,47 @@ function teamActions(team,count,confirmId){
     ${!count&&confirmId===String(team.id)?confirmation:deleteButton}</details>`
 }
 
+const optionFor=(p,note='',selected=false)=>({id:p.id,name:`${p.first_name} ${p.last_name}${note}`,selected})
+
+function managerOptions(account,team,people,ownerLed){
+  const members=people.filter(p=>p.team_id===team.id),direct=ownerLed.find(p=>p.led_team===team.id),leader=direct||members.find(p=>p.role==='manager')
+  return [{id:'',name:leader?'הסרת המינוי':'בחירת מנהל'},
+    ...direct?[optionFor(direct,' · מנהל ראשי',true)]:ownerLed.length?[]:[optionFor(account,' · מנהל ראשי (אני)')],
+    ...members.map(p=>optionFor(p,p.deputy?' · סגן':'',p===leader)),
+    ...people.filter(p=>p.team_id==null).map(p=>optionFor(p,' · ללא שיוך'))]
+}
+
+const deputyOptions=(team,people)=>[{id:'',name:'ללא סגן'},...people.filter(p=>p.team_id===team.id&&p.role==='employee').map(p=>optionFor(p,'',Boolean(p.deputy)))]
+
+// Matches for a field that searches a long list. Each kind follows the rights of the form it belongs to.
+function findPeople(account,context,params){
+  const kind=params.get('kind'),text=(params.get('q')||'').slice(0,100)
+  if(kind==='preview')return account.switchable?findOptions(previewOptions(account),text):null
+  if(kind==='replacement'){
+    const event=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).find(item=>String(item.id)===params.get('event'))
+    return event&&mayReplace(context)?findOptions(replacementOptions(context,event),text):null
+  }
+  const team=workspace.teams().find(item=>String(item.id)===params.get('team'))
+  if(context.role!=='owner'||!team)return null
+  const people=workspace.roster(context)
+  return kind==='manager'?findOptions(managerOptions(account,team,people,workspace.ownerLed()),text):kind==='deputy'?findOptions(deputyOptions(team,people),text):null
+}
+
 function renderDirectory(account,context,params){
   const isOwner=context.role==='owner'
   const teams=isOwner?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
-  const people=workspace.roster(context)
+  const people=workspace.roster(context),ownerLed=workspace.ownerLed()
   const query=(params?.get('q')||'').trim().slice(0,100),lower=query.toLocaleLowerCase('he-IL'),confirmId=params?.get('confirmTeam')
-  const openTeam=params?.get('openTeam'),retryPerson=params?.get('transferPerson')
-  const matches=p=>!lower||`${p.first_name} ${p.last_name}`.toLocaleLowerCase('he-IL').includes(lower)
+  const retryPerson=params?.get('transferPerson')
+  const matches=p=>matchesName(p,lower)
+  // One team is open at a time, and only its people are sent.
+  const wanted=people.find(p=>p.id===retryPerson)?.team_id??(confirmId||params?.get('openTeam')||(teams.length===1?teams[0].id:''))
+  const opened=teams.find(team=>String(team.id)===String(wanted))
+  const showsAbsence=isOwner||context.role==='manager'
+  const at=workspace.moment(),now=Date.parse(at+'Z')
+  const away=new Set(showsAbsence?workspace.approvedAbsences(account.id,context,at.slice(0,10),at.slice(0,10)).filter(row=>row.starts<=now&&row.stops>now).map(row=>row.account_id):[])
   const card=(p,style='')=>{
-    const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${displayRole(p)}</small></span>`
+    const content=`${avatar(p)}<span><strong>${displayName(p)}</strong><small class="org-role">${displayRole(p)}${lower&&p.team_name?' · '+esc(p.team_name):''}</small></span>${away.has(p.id)?'<span class="status away">בהיעדרות</span>':''}`
     if(!isOwner||p.team_id==null)return `<a class="org-person org-profile-link ${style}" href="${profileUrl(p.id)}">${content}<span class="org-profile-arrow go" aria-hidden="true"></span></a>`
     const destinations=teams.filter(team=>team.id!==p.team_id)
     const open=retryPerson===p.id?' open':''
@@ -174,49 +229,75 @@ function renderDirectory(account,context,params){
       <p>בחרו אדם וסמנו את הפעולות המותרות לו. ביטול הרשאה למנהל מסיר אותה גם מהסגן. השינויים ייכנסו לתוקף לאחר השמירה.</p>
       ${params?.get('saved')==='1'?'<p role="status">ההרשאות עודכנו</p>':''}
       ${teams.map(team=>{
-        const manager=people.find(p=>p.team_id===team.id&&p.role==='manager')
+        const direct=ownerLed.find(p=>p.led_team===team.id)
+        const manager=direct||people.find(p=>p.team_id===team.id&&p.role==='manager')
         const deputy=people.find(p=>p.team_id===team.id&&p.deputy)
         const allowed=manager?workspace.context(manager.id).rights:[]
         return `<section class="panel"><h3>${esc(team.name)}</h3>
-          ${!manager?'<p>טרם מונה מנהל</p>':isOwner?checklist(team,manager,allowed):`<p>הרשאות פעילות למנהל · ${allowed.length} מתוך ${keys.length}</p>`}
+          ${!manager?'<p>טרם מונה מנהל</p>':direct?`<p>בניהול ישיר של המנהל הראשי · ${displayName(direct)}. כל ההרשאות פעילות.</p>`:isOwner?checklist(team,manager,allowed):`<p>הרשאות פעילות למנהל · ${allowed.length} מתוך ${keys.length}</p>`}
           ${!deputy?'<p>טרם מונה סגן</p>':manager&&(isOwner||allowed.includes('delegate'))?checklist(team,deputy,allowed,true):'<p>נדרשת הרשאת האצלה מהמנהל הראשי.</p>'}
           ${isOwner?`<a href="/people?openTeam=${team.id}#team-${team.id}">ניהול מינויים במסגרת</a>`:''}</section>`
       }).join('')||'<p>אין מסגרות פעילות.</p>'}
     </dialog>`:''
-  const cards=teams.map(team=>{
-    const members=people.filter(p=>p.team_id===team.id),leader=members.find(p=>p.role==='manager'),teamMatch=team.name.toLocaleLowerCase('he-IL').includes(lower)
-    const deputy=members.find(p=>p.deputy)
-    const slot=(person,role,style)=>person?card(person,style):`<div class="org-vacant ${style}"><strong>${role}</strong><small>טרם מונה</small></div>`
-    const managerControl=isOwner?`<details class="lead-control"><summary>${leader?'החלפת מנהל מסגרת':'מינוי מנהל מסגרת'}</summary>
+  const memberList=team=>{
+    const members=people.filter(p=>p.team_id===team.id)
+    const member=(params?.get('member')||'').trim().slice(0,100),show=showsAbsence&&['here','away'].includes(params?.get('show'))?params.get('show'):''
+    const found=members.filter(p=>matchesName(p,member)&&(!show||away.has(p.id)===(show==='away')))
+    const retried=found.findIndex(p=>p.id===retryPerson)
+    const page=pageOf(found,retried<0?params?.get('page'):Math.floor(retried/pageSize)+1)
+    const href=to=>`/people?${esc(String(new URLSearchParams({openTeam:team.id,...member?{member}:{},...show?{show}:{},page:to})))}#team-${team.id}`
+    const long=members.length>pageSize
+    return `${members.length>searchFrom||members.some(p=>away.has(p.id))?`<form class="list-filters" method="get" action="/people#team-${team.id}" data-results="members-${team.id}"><input type="hidden" name="openTeam" value="${team.id}">
+        <label>חיפוש בצוות<input type="search" name="member" maxlength="100" value="${esc(member)}" placeholder="לפי שם"></label>
+        ${showsAbsence?`<label>מי מוצג<select name="show">${[['','כל החברים'],['here','בלי היעדרות כרגע'],['away','בהיעדרות כרגע']].map(([key,label])=>`<option value="${key}"${show===key?' selected':''}>${label}</option>`).join('')}</select></label>`:''}
+        <button>חיפוש</button></form>`:''}
+      <div id="members-${team.id}" class="list-results" data-partial>${long||member||show?renderCount(page):''}
+        <ul class="org-members${long?' is-long':''}">${page.items.map(p=>`<li>${card(p)}</li>`).join('')}</ul>${renderPager(page,href)}</div>`
+  }
+  const teamCard=team=>{
+    const members=people.filter(p=>p.team_id===team.id),direct=ownerLed.find(p=>p.led_team===team.id),size=members.length+(direct?1:0),leader=direct||members.find(p=>p.role==='manager')
+    const deputy=members.find(p=>p.deputy),open=team===opened
+    const content=()=>{
+      const slot=(person,role,style)=>person?card(person,style):`<div class="org-vacant ${style}"><strong>${role}</strong><small>טרם מונה</small></div>`
+      const managerControl=isOwner?`<details class="lead-control"><summary>${leader?'החלפת מנהל מסגרת':'מינוי מנהל מסגרת'}</summary>
       <form method="post" action="/people/manager">
         <input type="hidden" name="team" value="${team.id}"><input type="hidden" name="previousManager" value="${esc(leader?.id||'')}">
-        <label>מנהל המסגרת<select name="accountId"${leader?'':' required'}>
-          <option value="">${leader?'הסרת המינוי':'בחירת מנהל'}</option>
-          ${members.map(p=>`<option value="${esc(p.id)}"${p===leader?' selected':''}>${displayName(p)}${p.deputy?' · סגן':''}</option>`).join('')}
-          ${people.filter(p=>p.team_id==null).map(p=>`<option value="${esc(p.id)}">${displayName(p)} · ללא שיוך</option>`).join('')}
-        </select></label>
-        <small>${leader?'בהחלפה המנהל הנוכחי חוזר לצוות כעובד והרשאות האישור מתבטלות. ':''}מינוי הסגן למנהל יפנה את תפקיד הסגן.</small>
+        ${personField({label:'מנהל המסגרת',name:'accountId',kind:'manager',team:team.id,required:!leader,options:managerOptions(account,team,people,ownerLed)})}
+        <small>${direct?'בהחלפה הניהול הישיר שלך בצוות יסתיים. ':leader?'בהחלפה המנהל הנוכחי חוזר לצוות כעובד והרשאות האישור מתבטלות. ':''}מינוי הסגן למנהל יפנה את תפקיד הסגן.</small>
         <button class="primary">שמירת מינוי</button>
       </form></details>`:''
-    const appointment=isOwner?`<details class="deputy-control"><summary>${deputy?'שינוי מינוי הסגן':'מינוי סגן'}</summary>
+      const appointment=isOwner?`<details class="deputy-control"><summary>${deputy?'שינוי מינוי הסגן':'מינוי סגן'}</summary>
       <form method="post" action="/people/deputy"><input type="hidden" name="team" value="${team.id}">
-        <label>סגן מנהל הצוות<select name="accountId"><option value="">ללא סגן</option>
-        ${members.filter(p=>p.role==='employee').map(p=>`<option value="${esc(p.id)}"${p.deputy?' selected':''}>${displayName(p)}</option>`).join('')}</select></label>
+        ${personField({label:'סגן מנהל הצוות',name:'accountId',kind:'deputy',team:team.id,options:deputyOptions(team,people)})}
         <button>שמירה</button></form></details>`:''
-    const shown=teamMatch?members:members.filter(matches)
-    if(!teamMatch&&!shown.length)return ''
-    return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${members.length} חברי צוות</small></summary><div class="org-team-content">
-      <div class="org-command">${slot(leader,'מנהל צוות','org-lead')}${managerControl}${slot(deputy,'סגן מנהל הצוות','org-deputy')}${appointment}</div><ul class="org-members">${shown.filter(p=>p!==leader&&!p.deputy).map(p=>`<li>${card(p)}</li>`).join('')}</ul>${isOwner?teamActions(team,members.length,confirmId):''}</div></details></li>`
-  }).join('')
-  const tree=cards?`<ul class="people-tree org-teams">${cards}</ul>`:`<p class="panel empty">${query?'לא נמצאו אנשים או צוותים שתואמים לחיפוש.':isOwner?'אין צוותים. אפשר ליצור צוות בניהול השיוכים.':'החשבון שלך עדיין לא משויך לצוות.'}</p>`
+      const finalSay=leader&&workspace.canApprove(leader.id)
+      const delegation=isOwner&&leader&&!direct?`<form class="final-say" method="post" action="/people/approval"><input type="hidden" name="team" value="${team.id}"><input type="hidden" name="accountId" value="${esc(leader.id)}">
+        <p><strong>אישור סופי של בקשות יציאה: ${finalSay?'מואצל למנהל הצוות':'רק אצלך'}</strong><small>${finalSay?`האישור של ${displayName(leader)} סופי. אליך מגיעה רק התראה עם כל הפרטים.`:`בקשות מגיעות אליך להחלטה רק אחרי המלצה לאישור של ${displayName(leader)}.`}</small></p>
+        <button name="enabled" value="${finalSay?0:1}"${finalSay?'':' class="primary"'}>${finalSay?'ביטול ההאצלה':'האצלת אישור סופי'}</button></form>`:''
+      return `<div class="org-team-content"><div class="org-command"><div>${slot(leader,'מנהל צוות','org-lead')}${managerControl}</div><div>${slot(deputy,'סגן מנהל הצוות','org-deputy')}${appointment}</div></div>
+        ${delegation}${isOwner?teamActions(team,members.length,confirmId):''}${memberList(team)}</div>`
+    }
+    return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}${open?' is-open':''}"><a class="org-team-head" href="/people?openTeam=${open?0:team.id}#team-${team.id}" aria-expanded="${open}"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${size===1?'אדם אחד בצוות':size.toLocaleString('he-IL')+' חברי צוות'}</small></a>${open?content():''}</li>`
+  }
+  const cards=teams.filter(team=>!lower||team===opened||team.name.toLocaleLowerCase('he-IL').includes(lower)).map(teamCard).join('')
+  // A search over all teams gives one list, with the team beside each name.
+  const found=lower?pageOf(people.filter(p=>p.team_id!=null&&matches(p)),params?.get('page')):null
+  const results=found?.total?`<section class="panel people-results" id="people-results" data-partial><h2>תוצאות החיפוש</h2>${renderCount(found)}
+    <ul class="org-members${found.pages>1?' is-long':''}">${found.items.map(p=>`<li>${card(p)}</li>`).join('')}</ul>${renderPager(found,to=>`/people?${esc(String(new URLSearchParams({q:query,page:to})))}`)}</section>`:''
+  const tree=results+(cards?`<ul class="people-tree org-teams" id="teams" data-partial>${cards}</ul>`:results?'':`<p class="panel empty">${query?'לא נמצאו אנשים או צוותים שתואמים לחיפוש.':isOwner?'אין צוותים. אפשר ליצור צוות בניהול השיוכים.':'החשבון שלך עדיין לא משויך לצוות.'}</p>`)
   const search=teams.length?`<form class="people-search" method="get" action="/people"><label>חיפוש לפי שם או צוות<input name="q" maxlength="100" value="${esc(query)}"></label><button>חיפוש</button>${query?'<a class="btn" href="/people">ניקוי</a>':''}</form>`:''
   if(!isOwner)return `<div class="people-toolbar">${search}${permissions}</div>${tree}`
-  const pending=people.filter(p=>p.team_id==null&&matches(p)).map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
+  const waiting=pageOf(people.filter(p=>p.team_id==null&&matches(p)),params?.get('waiting'))
+  const pending=waiting.items.map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
   const archives=workspace.archivedTeams().map(team=>`<article class="account-row"><strong>${esc(team.name)}</strong><form method="post" action="/people/teams/restore"><input type="hidden" name="teamId" value="${team.id}"><button>שחזור צוות</button></form></article>`).join('')
   const invitations=pilot?pilotInvitations(teams,pilot.pending(account.space),account.issued):''
-  return `${invitations}<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>${tree}
-    <details class="panel"${query?' open':''}><summary>ניהול צוותים ושיוכים</summary><form method="post" action="/people/teams"><label>שם צוות חדש<input name="name" maxlength="80" required></label><button>יצירת צוות</button></form>
-    <h2>חשבונות ללא שיוך</h2>${pending||'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}`
+  return `${invitations}<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>
+    ${ownerLed.length?'':`<details class="panel own-team"><summary>פתיחת צוות בניהולי</summary>
+      <p>לאנשים שכפופים ישירות אליך, בלי מנהל צוות ביניכם. אפשר למנות בצוות סגן ולתת לו הרשאות, ליצור משימות ולוח, ולאשר בקשות ישירות. הגישה שלך לכל שאר הצוותים לא משתנה. המערכת לא תשבץ אותך למשמרות.</p>
+      <form method="post" action="/people/teams"><input type="hidden" name="lead" value="1"><label>שם הצוות<input name="name" maxlength="80" required></label><button class="primary">פתיחת הצוות</button></form>
+      <p class="muted">כדי לנהל ישירות צוות שכבר קיים, פותחים אותו ובוחרים בך תחת ״מינוי מנהל מסגרת״.</p></details>`}${tree}
+    <details class="panel"${query&&waiting.total||params?.has('waiting')?' open':''}><summary>ניהול צוותים ושיוכים</summary><form method="post" action="/people/teams"><label>שם צוות חדש<input name="name" maxlength="80" required></label><button>יצירת צוות</button></form>
+    <h2>חשבונות ללא שיוך</h2>${pending?`<div id="waiting" data-partial>${waiting.pages>1?renderCount(waiting):''}${pending}${renderPager(waiting,to=>`/people?${esc(String(new URLSearchParams({...query?{q:query}:{},waiting:to})))}`)}</div>`:'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}`
 }
 
 function renderPersonProfile(p,viewer,context) {
@@ -239,6 +320,29 @@ function activeRequests(account,context){
   ))
 }
 
+// What the schedule would look like after an approval, shown before the buttons.
+function renderEffect(effect,warnings){
+  if(effect.pending)return '<section class="leave-effect" aria-live="polite"><p>בודק אם יחסרו לוחמים…</p></section>'
+  if(effect.failed)return '<section class="leave-effect"><p>הבדיקה אם יחסרו לוחמים לא הצליחה. לפני שהאישור יישמר תיעשה בדיקה נוספת.</p></section>'
+  if(effect.blocked)return `<section class="leave-effect has-warning"><h3>אי אפשר לאשר עדיין</h3><p>${esc(effect.blocked)}</p></section>`
+  const {gaps,together,names,others,changed}=effect
+  const list=texts=>`<ul>${texts.map(text=>`<li>${esc(text)}</li>`).join('')}</ul>`
+  const most=Math.max(0,...together.map(gap=>gap.missing))
+  const heading=gaps.length?'אזהרה: האישור יגרום לחוסר בלוחמים':warnings.length?'אזהרה: האישור יכביד על הצוות':
+    most?`אין חוסר לבד, אבל ${most===1?'יחסר לוחם':`יחסרו עד ${most} לוחמים`} אם ${names.length===1?`תאושר גם הבקשה של ${names[0]}`:`יאושרו גם הבקשות של ${names.slice(0,-1).join(', ')} ו${names.at(-1)}`}`:
+    'אם הבקשה תאושר, לא יהיה חוסר'
+  const count=others===1?'יש עוד בקשה פתוחה אחת בצוות לאותו זמן':`יש עוד ${others} בקשות פתוחות בצוות לאותו זמן`
+  const all=!others?'':effect.combining?`<p>${count}. בודק מה יקרה אם ${others===1?'שתיהן':'כולן'} יאושרו…</p>`:!together.length?`<p>${count}. גם אם ${others===1?'שתיהן':'כולן'} יאושרו, לא יהיה חוסר.</p>`:
+    `<p>${gaps.length||warnings.length?`${count}. <strong>אם ${others===1?'שתיהן':'כולן'} יאושרו, יהיה חוסר:</strong>`:'החוסר אם כולן יאושרו:'}</p>${list(effectWarnings({gaps:together,worse:[]}))}`
+  return `<section class="leave-effect${warnings.length?' has-warning':most?' has-caution':''}"><h3>${esc(heading)}${effect.updating?' <small>מתעדכן…</small>':''}</h3>
+    ${warnings.length?list(warnings):''}<p>${esc(effect.replacements)}</p>${changed?`<p class="muted">${changed===1?'משמרת אחת תשתנה':changed+' משמרות ישתנו'} בלוח של הצוות.</p>`:''}${all}</section>`
+}
+
+// In the team that the main manager manages, requests come straight to them.
+function ownTeamReview(context,r){
+  return context.role==='owner'&&r.status==='review'&&r.team_id===context.team?.team_id
+}
+
 function deputyCanReview(context,r){
   return context.deputy && !r.cancelled && r.status==='review' && r.account_id!==context.accountId &&
     context.rights.some(key=>key==='approve'||key==='reject')
@@ -247,10 +351,11 @@ function deputyCanReview(context,r){
 function renderOverview(account,context){
   const people=workspace.roster(context),requests=activeRequests(account,context)
   const today=calendarPeriod().current.toISOString().slice(0,10)
-  const absenceOwners=new Set(requests.filter(r=>r.status==='approved'&&r.start_date<=today).map(r=>r.account_id))
+  const now=Date.parse(workspace.moment()+'Z')
+  const absenceOwners=new Set(workspace.approvedAbsences(account.id,context,today,today).filter(r=>r.starts<=now&&r.stops>now).map(r=>r.account_id))
   const absent=people.filter(p=>absenceOwners.has(p.id)).length
   const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
-    context.role==='owner'?r.status==='final':deputyCanReview(context,r)).length
+    context.role==='owner'?r.status==='final'||ownTeamReview(context,r):deputyCanReview(context,r)).length
   const counters=[['neutral','כלל האנשים',people.length],['green','אנשים בזמינות',people.length-absent],['blue','אנשים נעדרים באישור',absent],['amber','בקשות לטיפול',awaiting]]
   const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
   const welcome=pilot?pilotWelcome(context.role==='owner',workspace.tasks(context).length>0):''
@@ -266,12 +371,12 @@ function renderUpcoming(account,context,today,awaiting){
   const scope=mine?'personal':context.role==='owner'?'all':'team'
   const row=(shift,dated)=>`<li><a class="shift-row ${teamTone(shift.task.team_id)}" href="${shiftLink(shift,{mode:'day',scope,date:shift.date})}">
     <span class="shift-when">${dated?`<small>${shortDay.format(new Date(shift.date+'T12:00Z'))}</small>`:''}<bdi dir="ltr">${shiftClock(shift.start,shift.date)}–${shiftClock(shift.stop,shift.date)}</bdi></span>
-    <span class="shift-what"><strong>${esc(shift.task.title)}</strong><small>${mine?esc(shift.task.team_name):shift.people.map(displayName).join(', ')||'ללא שיבוץ'}</small></span>
+    <span class="shift-what"><strong>${esc(shift.task.title)}</strong><small>${mine?esc(shift.task.team_name):shift.people.slice(0,6).map(displayName).join(', ')+(shift.people.length>6?` ועוד ${shift.people.length-6}`:'')||'ללא שיבוץ'}</small></span>
     ${mine?'':shift.missing?`<span class="status rejected">${shift.missing===1?'חסר עובד':`חסרים ${shift.missing}`}</span>`:'<span class="status approved">מאויש</span>'}</a></li>`
   const list=(rows,empty)=>rows.length?`<ul class="shift-list">${rows.join('')}</ul>`:`<p class="empty">${empty}</p>`
   const calendar=`/calendar?scope=${scope}`
   if(mine)return `<section class="panel board"><div class="board-heading"><h2>המשמרות שלי בשבוע הקרוב</h2><a href="${calendar}">ללוח האישי</a></div>
-    ${list(shifts.map(shift=>row(shift,true)),'אין לך משמרות משובצות בשבעת הימים הקרובים.')}</section>`
+    ${list([...shifts.slice(0,6).map(shift=>row(shift,true)),shifts.length>6?`<li class="board-more"><a href="${calendar}">ועוד ${shifts.length-6} משמרות בלוח האישי</a></li>`:''].filter(Boolean),'אין לך משמרות משובצות בשבעת הימים הקרובים.')}</section>`
   const todays=shifts.filter(shift=>shift.date===today),gaps=shifts.filter(shift=>shift.missing)
   const pending=awaiting?`<li><a class="shift-row" href="/requests?filter=pending"><span class="shift-what"><strong>בקשות היעדרות לטיפול</strong><small>ממתינות להחלטה שלך</small></span><span class="status review">${awaiting}</span></a></li>`:''
   return `<div class="home-columns"><section class="panel board"><div class="board-heading"><h2>משמרות היום</h2><a href="${calendar}&amp;mode=day">ללוח היומי</a></div>
@@ -307,7 +412,7 @@ function workloadControls(params,period,teams,scope,first,last,invalid){
     `<label>חודש ושנה<input type="month" name="month" value="${month}" required${mode==='week'?' data-week-month':''}></label>`+
     (mode==='week'?`<label>שבוע בחודש<select name="date">${weeksInMonth(month).map(item=>
       `<option value="${item.date}"${item.date>=key(start)&&item.date<=key(end)?' selected':''}>${item.label}</option>`).join('')}</select></label>`:'')
-  return `<section class="panel view-filters" aria-label="בחירת תקופה וצוות">
+  return `<section class="panel view-filters workload-filters" aria-label="בחירת תקופה וצוות">
     <div class="view-toolbar">
       <nav class="view-modes" aria-label="תקופת הדוח">${modes.map(([kind,label])=>
         `<a href="${url(kind,anchor)}"${mode===kind?' aria-current="page"':''}>${label}</a>`).join('')}</nav>
@@ -325,6 +430,36 @@ function workloadControls(params,period,teams,scope,first,last,invalid){
     </form>
     ${mode==='range'?'<p>ללא תאריך סיום יוצגו כל השיבוצים מתאריך ההתחלה ואילך.</p>':''}
   </section>`
+}
+
+const averageHours=new Intl.NumberFormat('he-IL',{maximumFractionDigits:1})
+
+// The top of the report: what a manager can act on in this period.
+function workloadSummary({groups,open,covered,needed,participants,calendar}){
+  const number=value=>`<bdi dir="ltr">${value}</bdi>`
+  const tile=(label,value,note='')=>`<div><dt>${label}</dt><dd>${value}${note?` <small>${note}</small>`:''}</dd></div>`
+  const missing=[...open.values()].reduce((sum,count)=>sum+count,0)
+  const tiles=needed?[tile('מקומות פנויים בתקופה',missing&&calendar?`<a href="${calendar}">${number(missing)}</a>`:number(missing),
+    !missing?'כל המשמרות מאוישות':groups.length>1?[...open].map(([name,count])=>`${esc(name)}: ${count}`).join(', '):'')]:[]
+  const spread=groups.map(({name,members})=>({name,...teamLoad(members)})).filter(load=>load.people>1&&load.high>0)
+    .sort((a,b)=>b.high-b.low-a.high+a.low)
+  if(spread.length){
+    const [{name,low,high}]=spread,between=`בין ${number(hours.format(low))} ל־${number(hours.format(high))} שעות לאדם`
+    tiles.push(high-low<0.01?tile('פער בין אנשים באותו צוות','אין','השעות שוות'):
+      groups.length>1?tile('הפער הגדול ביותר בתוך צוות',esc(name),between):
+        tile('פער בין אנשי הצוות',`${number(hours.format(high-low))} שעות`,between))
+  }
+  tiles.push(needed?tile('איוש משמרות',number(`${covered} / ${needed}`)):tile('משתתפים',number(participants)))
+  return `<dl class="wl-stats">${tiles.join('')}</dl>`
+}
+
+// Teams do different tasks, so each row describes one person in that team and not a sum to compare between teams.
+function teamFigures(members){
+  const {average,tasks,standby,events,low,high}=teamLoad(members)
+  const parts=[['משימות',tasks],['כוננות עם שינה',standby],['פעילויות',events]].filter(([,value])=>value>0)
+  return `<span class="wl-average"><small>ממוצע לאדם</small> <span><bdi>${averageHours.format(average)}</bdi> שעות</span>
+      ${parts.length>1?`<small>${parts.map(([label,value])=>`${label} ${averageHours.format(value)}`).join(' · ')}</small>`:''}</span>
+    <span class="wl-range"><span><small>הכי מעט</small> <bdi>${hours.format(low)}</bdi></span> <span><small>הכי הרבה</small> <bdi>${hours.format(high)}</bdi></span></span>`
 }
 
 function renderWorkload(account,context,params){
@@ -349,39 +484,89 @@ function renderWorkload(account,context,params){
   }
   const controls=workloadControls(params,period,teams,scope,first,last,invalid)
   if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
-  const {entries,maximum,totalHours,teamsWithoutStaff,covered,needed}=workloadTotals(workspace,account,context,first,last,team)
-  const track=(day,night,extra,max)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i></span>`
+  const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,open,oneShift}=workloadTotals(workspace,account,context,first,last,team)
+  const track=(day,night,extra,max,sleep=0)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i><i class="sleep" style="width:${sleep/max*100}%"></i></span>`
   const byTeam=new Map()
   for(const total of entries){
     const id=total.person.team_id
-    if(!byTeam.has(id))byTeam.set(id,{name:total.person.team_name,members:[],hours:0,night:0,extra:0})
+    if(!byTeam.has(id))byTeam.set(id,{name:total.person.team_name,members:[],hours:0,night:0,extra:0,sleep:0})
     const group=byTeam.get(id)
     group.members.push(total)
     group.hours+=total.hours
     group.night+=total.night-total.eventNight
     group.extra+=total.eventHours
+    group.sleep+=total.standby
   }
   const groups=[...byTeam.values()]
   const largest=groups.reduce((max,group)=>Math.max(max,group.hours),1)
   const hasEvents=groups.some(group=>group.extra>0)
-  const split=(total,night,extra,max)=>track(Math.max(0,total-night-extra),night,extra,max)
+  const split=(total,night,extra,max,sleep)=>track(Math.max(0,total-night-extra-sleep),night,extra,max,sleep)
   const teamIcon=`<svg class="wl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 15q3.5 1 3.5 5"/></svg>`
+  const detailId=total=>`load-${total.person.team_id}-${esc(total.person.id)}`
+  const breakdown=(total,extra,sleep)=>total.items.size?`<tbody class="wl-breakdown" id="${detailId(total)}" hidden>${[...total.items.values()].sort((a,b)=>b.hours-a.hours).map(item=>
+    `<tr><th scope="row">${esc(item.title)}${item.event?' <small>פעילות חד־פעמית</small>':''}</th>
+      <td class="wl-bars">${item.event?track(0,0,item.hours,maximum):item.standby?track(0,0,0,maximum,item.standby):track(item.hours-item.night,item.night,0,maximum)}</td>
+      <td>${hours.format(item.hours)}</td><td>${hours.format(item.night)}</td>${extra?`<td>${hours.format(item.event?item.hours:0)}</td>`:''}${sleep?`<td>${hours.format(item.standby)}</td>`:''}</tr>`).join('')}</tbody>`:''
+  // Absences, activities and people who joined during the period are the usual reasons for a larger gap.
+  const outside=new Set([...workspace.approvedAbsences(account.id,context,first,last),...workspace.eventAssignments(context,first,last)].map(item=>item.team_id))
+  const duty=personal?new Map():workspace.stretches(context,{team:team?.id??null,from:first,end:last})
+  const dutyRows=id=>{
+    if(!duty.has(id))return ''
+    const {limit,least,members,passed}=duty.get(id),inHours=ms=>`<bdi>${hours.format(ms/3600000)}</bdi>`
+    const row=(label,values,bad,note)=>values.length?`<tr${bad?' class="is-uneven"':''}><th scope="row">${label}</th><td>${inHours(Math.min(...values))}</td><td>${inHours(Math.max(...values))}</td><td>${note}</td></tr>`:''
+    return row('הרצף הארוך ביותר, כולל כוננות',members.map(member=>member.longest),passed.length,passed.length?`מעל ${limit/3600000} שעות, כדי שלא יישאר מקום ריק: ${longList(passed)}`:`עד ${limit/3600000} שעות, לפי הגבול`)+
+      row('החופש הקצר ביותר בין רצפים',members.map(member=>member.off).filter(off=>off!==null),false,`לפחות ${least/3600000} שעות`)
+  }
+  const balanceTable=(id,members)=>{
+    const measures=personal?[]:balanceSummary(members.filter(total=>total.assignable),oneShift.get(id))
+    if(!measures.length)return ''
+    const value=number=>`<bdi>${hours.format(number)}</bdi>`
+    const note=({kind,low,high,even})=>kind==='night'&&!high?`אין משמרות פעילות בין <bdi dir="ltr">${nightStartClock}</bdi> ל־<bdi dir="ltr">${nightEndClock}</bdi>`:
+      high-low<0.01?'שווה בין כולם':even?'הפער הוא לכל היותר משמרת אחת':
+        outside.has(id)?'פער גדול ממשמרת אחת. יש היעדרויות או פעילויות בתקופה':'פער גדול ממשמרת אחת'
+    return `<table class="workspace-hours wl-balance"><caption>איזון בצוות</caption><thead><tr><th scope="col">מה נבדק</th><th scope="col">הכי מעט לאדם</th><th scope="col">הכי הרבה לאדם</th><th scope="col">הסבר</th></tr></thead>
+      <tbody>${measures.map(item=>`<tr${item.even?'':' class="is-uneven"'}><th scope="row">${esc(item.label)}</th><td>${value(item.low)}</td><td>${value(item.high)}</td><td>${note(item)}</td></tr>`).join('')}${dutyRows(id)}</tbody></table>`
+  }
+  const replanForm=id=>personal||!context.rights?.includes('staff')||!oneShift.has(id)?'':`<details class="wl-replan"><summary>תכנון מחדש של המשמרות הבאות</summary>
+      <form method="post" action="/workload/replan"><input type="hidden" name="team" value="${id}">${[...params||[]].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)).map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
+      <p>כל המשמרות שעוד לא התחילו יתוכננו מההתחלה, כך שהעומס והלילות יתחלקו מחדש. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
+      <button class="primary">לתכנן מחדש</button></form></details>`
+  const changed=params?.get('replanned')
+  const replanned=/^\d{1,6}$/.test(changed||'')?`<p class="notice" role="status">${changed==='0'?'התכנון מחדש הסתיים. לא היה צורך בשינוי.':changed==='1'?'התכנון מחדש הסתיים. משמרת אחת השתנתה.':`התכנון מחדש הסתיים. ${changed} משמרות השתנו.`}</p>`:''
+  // One team is open at a time, and only one page of its people is sent.
+  const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to'].includes(key))
+  const address=(id,more={})=>`/workload?${esc(String(new URLSearchParams([...kept,...Object.entries({open:id,...more}).filter(([,text])=>text!=='')])))}#load-${id||'teams'}`
+  const wanted=params?.get('open')??(groups.length===1?String(groups[0].members[0].person.team_id):'')
+  const orders={name:['לפי שם',null],most:['הכי הרבה שעות',(a,b)=>b.hours-a.hours],least:['הכי מעט שעות',(a,b)=>a.hours-b.hours],night:['הכי הרבה לילה',(a,b)=>b.night-a.night]}
+  const memberPage=(id,all)=>{
+    const member=(params?.get('member')||'').trim().slice(0,100),order=Object.hasOwn(orders,params?.get('order')||'')?params.get('order'):'name'
+    const found=all.filter(total=>matchesName(total.person,member))
+    if(orders[order][1])found.sort(orders[order][1])
+    const page=pageOf(found,params?.get('page'))
+    return {page,before:all.length>searchFrom?`<form class="list-filters" method="get" action="/workload#load-${id}" data-results="load-people-${id}">${[...kept,['open',id]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
+        <label>חיפוש בצוות<input type="search" name="member" maxlength="100" value="${esc(member)}" placeholder="לפי שם"></label>
+        <label>סדר<select name="order">${Object.entries(orders).map(([key,[label]])=>`<option value="${key}"${key===order?' selected':''}>${label}</option>`).join('')}</select></label>
+        <button>הצגה</button></form>`:'',pager:renderPager(page,to=>address(id,{member,order:order==='name'?'':order,page:to}))}
+  }
   const assigned=groups.map(group=>{
-    const {name,members,hours:sum,night,extra}=group
-    const count=members.length===1?'אדם אחד':members.length+' אנשים'
-    return `<details class="workload-team ${teamTone(members[0].person.team_id)}"${team||personal?' open':''}>
-      <summary class="wl-disclosure">
-        <span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
-        ${totalHours?`${split(sum,night,extra,largest)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:''}
-        <span class="wl-toggle" aria-hidden="true"></span>
-      </summary>
-      <div class="wl-table"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
-        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה</th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}</tr></thead>
-        <tbody>${members.map(total=>`<tr><th scope="row">${displayName(total.person)}</th>
-          <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum)}</td>
-          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}</tr>`).join('')}</tbody>
-      </table></div>
-    </details>`
+    const {name,members:all,hours:sum,night,extra,sleep}=group,id=all[0].person.team_id
+    const open=personal||wanted===String(id)
+    const {page,before,pager}=personal?{page:pageOf(all,1),before:'',pager:''}:memberPage(id,all)
+    const members=page.items
+    const count=all.length===1?'אדם אחד':all.length+' אנשים'
+    const heading=`<span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
+        ${!totalHours?'':personal?`${split(sum,night,extra,largest,sleep)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:teamFigures(all)}`
+    return `<section class="workload-team ${teamTone(id)}" id="load-${id}">
+      ${personal?`<div class="wl-disclosure">${heading}</div>`:`<a class="wl-disclosure" href="${address(open?'':id)}" aria-expanded="${open}">${heading}<span class="wl-toggle" aria-hidden="true"></span></a>`}
+      ${!open?'':`${before}<div class="list-results" id="load-people-${id}" data-partial>${pager||page.total!==all.length?renderCount(page):''}
+      <div class="wl-table${all.length>pageSize?' is-long':''}"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
+        <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה <small>(<bdi dir="ltr">${nightHours}</bdi>)</small></th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}${sleep?'<th scope="col">מתוכן כוננות עם שינה</th>':''}</tr></thead>
+        ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}</th>
+          <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum,total.standby)}</td>
+          <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}${sleep?`<td>${hours.format(total.standby)}</td>`:''}</tr></tbody>${breakdown(total,extra,sleep)}`).join('')}
+      </table></div>${pager}</div>${balanceTable(id,all)?`<div class="wl-table">${balanceTable(id,all)}</div>`:''}
+      ${replanForm(id)}`}
+    </section>`
   }).join('')
   const planned=workspace.tasks(context,first,last).filter(inScope)
     .map(task=>({task,hours:taskMinutesInPeriod(task,first,last)/60}))
@@ -389,20 +574,18 @@ function renderWorkload(account,context,params){
   const rows=planned.map(({task,hours:duration})=>
     `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="wl-bars">${track(duration,0,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`).join('')
   const assignedCount=new Set(entries.filter(total=>total.hours>0).map(total=>total.person.id)).size
-  const summary=personal||!totalHours&&!needed?[]:[
-    ['שעות משובצות',hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
-    needed?['איוש משמרות',`${covered} / ${needed}`]:['משתתפים',assignedCount]]
+  const calendar=custom?'':esc('/calendar?'+new URLSearchParams({mode:period.mode,date:first,...team?{scope}:{}}))
+  const summary=personal||!totalHours&&!needed?'':workloadSummary({groups,open,covered,needed,participants:assignedCount,calendar})
   return `<div class="wl-report">
-    ${controls}
-    ${summary.length?`<dl class="wl-stats">${summary.map(([label,value])=>
-      `<div><dt>${label}</dt><dd><bdi dir="ltr">${value}</bdi></dd></div>`).join('')}</dl>`:''}
+    ${controls}${replanned}
+    ${summary}
     <section class="wl-results">
       <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>
-        ${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}</div>`:
+        ${totalHours&&!personal?'<p class="wl-hint">לחיצה על שם מציגה את השעות בכל משימה.</p>':''}${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}${standbyHours?'<span class="sleep">כוננות עם שינה</span>':''}</div>`:
           '<p class="wl-empty">אין שיבוצים בתקופה שנבחרה</p>'}
       </div>
       ${!personal&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}
-      ${assigned}
+      <div class="wl-teams" id="load-teams"${personal?'':' data-partial'}>${assigned}</div>
     </section>
     ${rows?`<details class="wl-planned">
       <summary class="wl-disclosure"><strong>שעות משימות מתוכננות</strong><span class="wl-toggle" aria-hidden="true"></span></summary>
@@ -426,9 +609,19 @@ function renderReplacements(proposal,params){
       יוצא מהמשמרת: ${row.out.map(esc).join(', ')} · ${row.in.length?'מחליף: '+row.in.map(esc).join(', '):'אין מחליף'}
       ${row.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${row.missing}</strong>`:''}</li>`).join('')}</ul>
     ${others?`<p>כדי לשמור על איזון ומנוחה, ישתנו גם ${others===1?'משמרת עתידית אחת':others+' משמרות עתידיות'}.</p>`:''}
-    <form method="post" action="/events">${[...params].filter(([name])=>name!=='replace').map(([name,value])=>
+    <form method="post" action="${params.has('out')?'/events/replace':'/events'}">${[...params].filter(([name])=>name!=='replace').map(([name,value])=>
       `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('')}
       <button class="primary" name="replace" value="${token}">אישור ההחלפה ושליחת זימונים</button> <a href="/events${params.get('draft')?'?draft='+encodeURIComponent(params.get('draft')):''}">ביטול</a></form></section>`
+}
+
+const mayReplace=context=>context.rights.includes('createEvent')||context.rights.includes('fillEvent')
+
+// Who can take a place in an activity, the most suitable first.
+function replacementOptions(context,event){
+  const ranked=rankStaff(db,workspace,context.accountId,new URLSearchParams({team:event.team_id,start:event.start_at.slice(0,10),end:event.end_at.slice(0,10),fromTime:event.start_at.slice(11),toTime:event.end_at.slice(11)}))||[]
+  const names=new Map(workspace.roster(context.role==='employee'?{...context,role:'manager'}:context).map(p=>[p.id,p])),inside=new Set(workspace.eventPeople(event.id).map(p=>p.id))
+  return ranked.filter(p=>!inside.has(p.id)&&(!p.reason||p.movable)&&names.has(p.id))
+    .map(p=>optionFor(names.get(p.id),` · ${p.movable?'משובץ למשמרת, אפשר עם החלפה':'פנוי'} · ${p.hours} שעות`))
 }
 
 function renderEvents(context,params,proposal){
@@ -445,7 +638,12 @@ function renderEvents(context,params,proposal){
   const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
   const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===params?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
   const employees=workspace.roster(context).filter(p=>p.role==='employee')
-  const picked=params?.getAll('participant')||[]
+  const picked=params?.getAll('participant')||[],mandatory=params?.getAll('mandatory')||[]
+  // The browser adds the other people of the team when it asks who suits the chosen hours.
+  const candidate=p=>`<div class="candidate" data-team="${p.team_id}">
+      <label><input type="checkbox" name="participant" value="${esc(p.id)}"${picked.includes(p.id)?' checked':''}> <span>${displayName(p)}${p.deputy?' · סגן':''}</span></label>
+      <label><input type="checkbox" name="mandatory" value="${esc(p.id)}"${mandatory.includes(p.id)?' checked':''}> חובה</label>
+      <div class="rank"><meter min="0" max="100" value="0"></meter><span></span></div></div>`
   const audience=`<input type="hidden" name="audience" value="selected">
     <label>כמות נדרשת<input name="needed" type="number" min="1" required value="${esc(params?.get('needed')||'1')}"></label>
     ${draft?`<input name="draft" type="hidden" value="${draft.id}">`:context.role==='owner'?'<button type="submit" hidden disabled></button><button type="submit" name="send" value="1">העברת השיבוץ למנהל הצוות</button>':''}
@@ -455,10 +653,9 @@ function renderEvents(context,params,proposal){
     <p class="muted">ציון גבוה מציין עומס נמוך יחסית לצוות בשבעת הימים שלפני הפעילות. השלמה אוטומטית שומרת על בחירות קיימות.${context.rights.includes('staff')?' אפשר לבחור גם עובד שמשובץ למשמרת. לפני השמירה יוצג מי יחליף אותו.':''}</p>
     <p role="status" data-count></p>
     <fieldset data-invitees hidden><legend>בחירת משתתפים</legend>
-    ${employees.map(p=>`<div class="candidate" data-team="${p.team_id}">
-      <label><input type="checkbox" name="participant" value="${esc(p.id)}"${picked.includes(p.id)?' checked':''}> ${displayName(p)}${p.deputy?' · סגן':''}</label>
-      <label><input type="checkbox" name="mandatory" value="${esc(p.id)}"${params?.getAll('mandatory').includes(p.id)?' checked':''}> חובה</label>
-      <div class="rank"><meter min="0" max="100" value="0"></meter><span></span></div></div>`).join('')}
+    <label data-candidate-search hidden>חיפוש לפי שם<input type="search" maxlength="100" autocomplete="off"></label><p class="list-count" data-candidate-count role="status"></p>
+    <template>${candidate({id:'',first_name:'',last_name:'',team_id:''})}</template><div class="candidates">${employees.filter(p=>picked.includes(p.id)||mandatory.includes(p.id)).map(candidate).join('')}</div>
+    <button type="button" data-candidate-more hidden>הצגת עוד</button>
     </fieldset><p>הזימון יופיע בלוח האישי ובהתראות של המשתתפים בלבד.</p>`
   const form=editable&&teams.length?`<details class="panel compose"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}${audience}<button type="submit" class="primary" data-publish disabled>אישור ושליחת זימונים</button></form></details>`:''
   const responseSummary=event=>{
@@ -471,14 +668,191 @@ function renderEvents(context,params,proposal){
       ${rejected?`<p class="workspace-staffing-gap">חסרים ${rejected} משתתפים בעקבות דחייה</p>`:''}
       <details><summary>מעקב אחר הזימונים</summary><ul>${replies.map(p=>`<li>${displayName(p)} · ${labels[p.status]}</li>`).join('')}</ul></details>`
   }
-  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel task-card"><div class="record-main"><h2>${esc(event.title)}</h2><p><span class="team-chip ${teamTone(event.team_id)}">${esc(event.team_name)}</span> ${timeSpan(event.start_at,event.end_at)}</p>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}</div>
-    <div class="record-actions">${context.rights.includes('cancelEvent')?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button class="danger solid">אישור הסרת הפעילות</button></form></details>`:''}</div></article>`).join('')
+  const at=workspace.moment()
+  const replaceForm=event=>{
+    const taking=mayReplace(context)&&event.start_at>at?workspace.eventPeople(event.id):[]
+    if(!taking.length)return ''
+    const choices=replacementOptions(context,event)
+    if(!choices.length)return '<p class="muted">אין כרגע מחליף פנוי בצוות לפעילות הזאת.</p>'
+    return `<details class="event-replace"><summary>החלפת משתתף</summary><form method="post" action="/events/replace"><input type="hidden" name="eventId" value="${event.id}">
+      <label>מי יוצא<select name="out">${taking.map(p=>`<option value="${esc(p.id)}">${displayName(p)}${p.status==='declined'?' · דחה את הזימון':''}</option>`).join('')}</select></label>
+      ${personField({label:'מי נכנס (שעות בשבוע שלפני הפעילות)',name:'in',kind:'replacement',event:event.id,required:true,options:choices})}
+      <button class="primary">החלפה</button></form></details>`
+  }
+  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel task-card"><div class="record-main"><h2>${esc(event.title)}</h2><p><span class="team-chip ${teamTone(event.team_id)}">${esc(event.team_name)}</span> ${timeSpan(event.start_at,event.end_at)}</p>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}${replaceForm(event)}</div>
+    <div class="record-actions">${context.rights.includes('cancelEvent')&&event.end_at>at?`<details><summary>${event.start_at<at?'סיום עכשיו':'הסרה'}</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button class="danger solid">${event.start_at<at?'אישור סיום הפעילות עכשיו':'אישור הסרת הפעילות'}</button></form></details>`:''}</div></article>`).join('')
   return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
+}
+
+// Names and hours of people who pass the usual limit.
+function longList(passed) {
+  return passed.slice(0,4).map(({person,start,stop})=>`${displayName(person)} (${dateSpan(new Date(start).toISOString().slice(0,10))}, ${hours.format((stop-start)/3600000)} שעות)`).join(', ')+
+    (passed.length>4?` ועוד ${passed.length-4}`:'')
+}
+
+// Tells a manager why places are open and which changes would close them. The changes are only offered.
+function renderGaps(context,params) {
+  if(!context.rights.includes('staff'))return ''
+  const requested=params?.get('scope')
+  if(requested==='personal')return ''
+  const teams=workspace.openPlaces().filter(row=>context.role==='owner'?!/^team-/.test(requested)||requested===`team-${row.team_id}`:row.team_id===context.team?.team_id)
+  const back=new URLSearchParams([...params||[]].filter(([name])=>['mode','scope','date','week','month','from','to'].includes(name)))
+  const long=[...workspace.passedLimits(context)].filter(([id,{passed}])=>passed.length&&(context.role!=='owner'||!/^team-/.test(requested)||requested==='team-'+id))
+  if(!teams.length&&!long.length)return ''
+  const count=row=>row.missing===1?'חסר מקום אחד':`חסרים ${row.missing} מקומות`
+  const link=row=>{
+    const query=new URLSearchParams(back)
+    query.set('why',row.team_id)
+    return '/calendar?'+esc(String(query))
+  }
+  const chosen=teams.find(row=>params?.get('why')===String(row.team_id))
+  return `<section class="panel gap-advice" aria-label="מקומות פנויים"><ul>${teams.map(row=>
+    `<li><span class="team-chip ${teamTone(row.team_id)}">${esc(row.team_name)}</span> <span><strong class="line-gap">${count(row)}</strong> במשמרות הקרובות</span> <a href="${link(row)}">למה, ומה יסגור את זה?</a></li>`).join('')}${long.map(([id,{limit,passed}])=>
+    `<li><span class="team-chip ${teamTone(id)}">${esc(passed[0].person.team_name)}</span> <span>${passed.length===1?'רצף אחד':passed.length+' רצפים'} של יותר מ־${limit/3600000} שעות, כדי שלא יישאר מקום ריק: ${longList(passed)}</span></li>`).join('')}</ul></section>`+
+    (chosen?renderGapReasons(chosen,count(chosen),'/calendar?'+esc(String(back))):'')
+}
+
+// Opens above the calendar, which stays in place behind it.
+function renderGapReasons(row,count,closeUrl){
+  const found=workspace.explainGaps(row.team_id)
+  if(!found)return ''
+  const {gap,team,why,options}=found
+  const doing=[[why.busy,'במשמרת אחרת באותו זמן'],[why.resting,'פחות מ־8 שעות לפני משמרת פעילה או אחריה'],[why.timeOff,'בזמן חופש אחרי רצף במשימות'],[why.absent,'בהיעדרות מאושרת'],[why.activity,'בפעילות']]
+    .filter(([n])=>n).map(([n,text])=>`<li><b>${n===1?'אחד':n}</b> ${text}</li>`).join('')
+  const result=option=>option.places?`יישארו ${option.places} מתוך ${found.places}`:'סוגר את כל החוסרים'
+  const names=list=>list.map(task=>`<a href="/tasks?edit=${task.id}#task-editor">${esc(task.title)}</a>`).join(', ')
+  const offers=options.map(option=>`<li><span>${option.kind==='people'?`<a href="/people">${option.extra===1?'עובד אחד נוסף':option.extra+' עובדים נוספים'}</a> בצוות`:option.kind==='sleep'?`אם אפשר לישון ב: ${names(option.tasks)}, מסמנים זאת במשימה`:
+    `משמרות של עד ${option.hours} שעות ב: ${names(option.tasks)}`} · <strong>${result(option)}</strong></span></li>`).join('')
+  return `<dialog open class="panel shift-dialog gap-reasons" id="gaps" aria-labelledby="gaps-title">
+    <div class="shift-dialog-heading"><h2 id="gaps-title" tabindex="-1" autofocus>${esc(row.team_name)}: ${count}</h2><a class="dialog-close" href="${closeUrl}" data-shift-close aria-label="סגירת ההסבר"></a></div>
+    <h3>למה חסר</h3><p>המקום הפנוי הראשון הוא ב״${esc(gap.title)}״, ${dateSpan(gap.date)}, <bdi dir="ltr">${shiftClock(gap.starts,gap.date)}–${shiftClock(gap.stops,gap.date)}</bdi>. מתוך ${team} אנשים בצוות:</p><ul>${doing}</ul>
+    <h3>מה יסגור את זה</h3>${offers?`<p>${options.some(option=>!option.places)?'אפשר לבחור אחת מהאפשרויות. ':''}שום דבר לא ישתנה בלי שתשנו אותו.</p><ul class="gap-options">${offers}</ul><p class="muted">בדקנו כל אפשרות על השיבוץ עד ${dateSpan(found.until)}.</p>`:'<p>תוספת של עד 6 עובדים או משמרות ארוכות יותר לא מקטינות את החוסר. כדאי לבדוק היעדרויות, פעילויות ושיבוצים ידניים בזמן הזה.</p>'}</dialog>`
+}
+
+// A leave stamp as the row shows it: the day first, then the hour.
+const leaveDay=new Intl.DateTimeFormat('he-IL',{weekday:'short',day:'numeric',month:'numeric',timeZone:'UTC'})
+function leavePoint(label,stamp,now){
+  const [day,time]=clockStamp(stamp).split('T'),far=Math.abs(Date.parse(day)-Date.parse(now.slice(0,10)))>180*86400000
+  return `<span class="leave-point"><small>${label}</small> <strong>${leaveDay.format(new Date(day+'T12:00Z'))}${far?'.'+day.slice(0,4):''}</strong> <bdi>${time}</bdi></span>`
+}
+
+function untilLeave(r,now){
+  if(r.returns_at<=now)return 'הסתיימה'
+  if(r.leaves_at<=now)return r.status==='approved'?'ביציאה עכשיו':'מועד היציאה הגיע'
+  const days=Math.round((Date.parse(r.leaves_at.slice(0,10))-Date.parse(now.slice(0,10)))/86400000)
+  if(days>2)return `בעוד ${days} ימים`
+  if(days)return days===1?'מחר':'בעוד יומיים'
+  const left=Math.floor((Date.parse(r.leaves_at+'Z')-Date.parse(now+'Z'))/3600000)
+  return left<1?'בעוד פחות משעה':left===1?'היום, בעוד שעה':left===2?'היום, בעוד שעתיים':`היום, בעוד ${left} שעות`
+}
+
+const requestFilters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
+const teamPreview=10
+
+function renderRequests(account,context,params){
+  const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
+    <div class="request-when">${workspacePicker({name:'start',label:'תאריך יציאה',kind:'date',value:params?.get('start'),next:'fromTime'})}${workspacePicker({name:'fromTime',label:'שעת יציאה',kind:'time',value:params?.get('fromTime')||'',next:'end'})}</div>
+    <div class="request-when">${workspacePicker({name:'end',label:'תאריך חזרה',kind:'date',value:params?.get('end'),next:'toTime'})}${workspacePicker({name:'toTime',label:'שעת חזרה',kind:'time',value:params?.get('toTime')||'',next:'reason'})}</div>
+    <label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
+    context.role==='employee'?'<p class="panel">מנהל ראשי צריך לשייך את החשבון לצוות לפני הגשת בקשה.</p>':''
+  const requested=params?.get('filter'),selected=requestFilters.some(([key])=>key===requested)?requested:'all'
+  const now=workspace.moment(),isOwner=context.role==='owner'
+  const pending=r=>!r.cancelled&&['review','final'].includes(r.status)
+  const all=workspace.requests(account.id,context),teamNames=new Map(all.map(r=>[String(r.team_id),r.team_name]))
+  const team=isOwner&&teamNames.has(params?.get('team'))?params.get('team'):''
+  const matches=r=>selected==='all'||(r.cancelled?selected==='cancelled':selected==='pending'?pending(r):selected==='rejected'?['rejected','rejected_initial'].includes(r.status):selected===r.status)
+  const openId=Number(params?.get('open'))
+  const visible=all.filter(r=>r.id===openId||matches(r)&&(!team||String(r.team_id)===team))
+  const role=r=>({first:!r.cancelled&&context.role==='manager'&&r.status==='review',final:!r.cancelled&&isOwner&&r.status==='final',own:!r.cancelled&&ownTeamReview(context,r),deputy:deputyCanReview(context,r)})
+  const mine=r=>Object.values(role(r)).some(Boolean)
+  // Soonest first. A request whose time has passed no longer needs a quick answer.
+  const soonest=(a,b)=>(a.returns_at<=now)-(b.returns_at<=now)||(a.leaves_at<b.leaves_at?-1:a.leaves_at>b.leaves_at?1:a.id-b.id)
+  const groups={mine:[],others:[],ahead:[],past:[]}
+  for(const r of [...visible].sort(soonest))groups[mine(r)?'mine':r.returns_at<=now||!pending(r)&&(r.cancelled||r.status!=='approved')?'past':pending(r)?'others':'ahead'].push(r)
+  groups.past.sort((a,b)=>a.leaves_at<b.leaves_at?1:a.leaves_at>b.leaves_at?-1:b.id-a.id)
+  const byTeam=isOwner&&!team&&params?.get('view')!=='time'&&teamNames.size>1
+  const kept={...selected==='all'?{}:{filter:selected},...team?{team}:{},...params?.get('view')==='time'?{view:'time'}:{}}
+  const address=more=>`/requests?${esc(String(new URLSearchParams({...kept,...more})))}`
+  const row=(r,showTeam)=>{
+    const {first,final,own,deputy}=role(r),over=r.returns_at<=now,decides=!over&&(first||deputy||final||own)
+    const effect=decides?workspace.savedEffect(account.id,context,r):null
+    const warnings=effect?.token?effectWarnings(effect):[]
+    // With a warning, the approval takes a second step in which the warning is confirmed.
+    const approval=label=>effect?.blocked?'':effect?.token?`<details class="risky-approval"><summary>${label}</summary><input type="hidden" name="confirmed" value="${effect.token}">
+      <p>האישור ישפיע על הצוות כמו שכתוב באזהרה. לאשר בכל זאת?</p><button class="danger" name="decision" value="approve">כן, לאשר בכל זאת</button></details>`:
+      `<button class="primary" name="decision" value="approve">${label}</button>`
+    const buttons=[
+      !over&&(first||deputy)&&context.rights.includes('approve')?approval('אישור סופי'):'',
+      !over&&first?'<button name="decision" value="forward"'+(context.rights.includes('approve')?'':' class="primary"')+'>המלצה לאישור והעברה למנהל הראשי</button>':'',
+      !over&&own?approval('אישור'):'',
+      !over&&final?approval('אישור סופי'):'',
+    ].join('')
+    // Rejecting has a form of its own, so Enter in the reason field can never approve.
+    const review=content=>`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}">${content}</form>`
+    const refusal=(first||deputy||final||own)&&context.rights.includes('reject')?`<details class="reject-request"><summary>דחייה</summary>${review(`<label>סיבת הדחייה (לא חובה)<input name="rejection" maxlength="300" autocomplete="off"></label>
+      <p class="muted">הסיבה תוצג למגיש הבקשה ולמנהלים.</p><button class="danger" name="decision" value="reject">אישור הדחייה</button>`)}</details>`:''
+    const controls=buttons||refusal?`<div class="controls request-decision" data-live="decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
+    const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
+    const steps=workspace.history(r.id),advice=r.cancelled||over?null:requestAdvice(r.status,steps)
+    const history=requestSteps(steps).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
+    const next=workspace.waitingFor(r)
+    const waiting=!next?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
+    const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
+    const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
+    const status=r.cancelled?'cancelled':r.status
+    const short=effect&&effectSummary(effect)
+    const result=short?`<span class="request-effect ${short.tone}" data-live="summary"${effect.pending||effect.updating||effect.combining?' data-waiting':''}>${esc(short.text)}</span>`:''
+    // What the team's manager thinks and what approving would do are what the decision rests on, so both show without opening the row.
+    const adviceLine=advice?`<span class="request-advice${advice.by?'':' is-missing'}">${advice.by?icon('approved'):''}<strong>${advice.text}</strong>${advice.by?` <span>${esc(advice.by)}</span> <small>${recentStamp(advice.at,now)}</small>`:''}</span>`:''
+    const soon=mine(r)&&!over&&Date.parse(r.leaves_at+'Z')-Date.parse(now+'Z')<=2*86400000
+    const opened=r.id===openId||groups.mine.length===1&&groups.mine[0]===r
+    return `<li><article class="request" id="request-${r.id}"><details class="request-card"${opened?' open':''}><summary class="request-row">
+      <span class="request-dates">${leavePoint('יציאה',r.leaves_at,now)} ${leavePoint('חזרה',r.returns_at,now)}</span>
+      <span class="request-who"><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong>${showTeam?` <span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span>`:''}</span>
+      <span class="request-until${soon?' is-soon':''}">${r.cancelled||['rejected','rejected_initial'].includes(r.status)?'':untilLeave(r,now)}</span>
+      <span class="request-state"><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></span>${adviceLine||result?`<span class="request-basis">${adviceLine}${result}</span>`:''}</summary>
+      <div class="request-body"><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect">${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</div></details></article></li>`
+  }
+  const titles={mine:'מחכות להחלטה שלך',others:context.role==='employee'?'מחכות להחלטה':'מחכות להחלטה של אחרים',ahead:'מאושרות, עוד לא הסתיימו'}
+  const kinds=Object.keys(titles)
+  // Teams show the nearest requests. The rest open in the list of that team.
+  const nearest=(items,id)=>{
+    const shown=items.slice(0,teamPreview),asked=items.find(r=>r.id===openId)
+    if(asked&&!shown.includes(asked))shown.push(asked)
+    return `<ul class="request-list">${shown.map(r=>row(r,false)).join('')}</ul>${items.length>shown.length?`<p class="request-more"><a href="${address({team:id})}">ועוד ${items.length-shown.length}, לכל הבקשות של הצוות</a></p>`:''}`
+  }
+  const paged=(kind,showTeam)=>{
+    const items=groups[kind],at=items.findIndex(r=>r.id===openId)
+    const page=pageOf(items,at<0?params?.get(kind):Math.floor(at/pageSize)+1)
+    return `${page.pages>1?renderCount(page,'בקשות'):''}<ul class="request-list">${page.items.map(r=>row(r,showTeam)).join('')}</ul>${renderPager(page,to=>address({[kind]:to}))}`
+  }
+  const teamSections=()=>{
+    const ids=[...new Set(kinds.flatMap(kind=>groups[kind].map(r=>r.team_id)))]
+    // Kinds are gone through in order, so a team with a request to decide comes before one without.
+    return ids.map(id=>{
+      const own=Object.fromEntries(kinds.map(kind=>[kind,groups[kind].filter(r=>r.team_id===id)]))
+      const waiting=own.mine.length
+      return `<section class="panel request-team ${teamTone(id)}" aria-labelledby="request-team-${id}"><div class="request-team-head"><h2 id="request-team-${id}">${esc(teamNames.get(String(id)))}</h2>
+        <span class="${waiting?'status review':'muted'}">${waiting===1?'בקשה אחת מחכה לך':waiting?`${waiting} בקשות מחכות לך`:'אין בקשות שמחכות לך'}</span></div>
+        ${kinds.filter(kind=>own[kind].length).map(kind=>`${kind==='mine'?'':`<h3>${titles[kind]}</h3>`}${nearest(own[kind],id)}`).join('')}</section>`
+    }).join('')
+  }
+  const showTeam=isOwner&&!team
+  const lists=()=>kinds.filter(kind=>groups[kind].length).map(kind=>`<section class="panel request-group" id="requests-${kind}" data-partial><h2>${titles[kind]} <small>${groups[kind].length}</small></h2>${paged(kind,showTeam)}</section>`).join('')
+  const current=byTeam?teamSections():lists()
+  const pastOpen=['rejected','cancelled'].includes(selected)||params?.has('past')||groups.past.some(r=>r.id===openId)
+  const past=groups.past.length?`<details class="panel request-past"${pastOpen?' open':''}><summary>נדחו, בוטלו והסתיימו · ${groups.past.length}</summary><div id="requests-past" data-partial>${paged('past',showTeam)}</div></details>`:''
+  const scope=isOwner&&teamNames.size>1?`<form class="request-scope" method="get" action="/requests" data-auto-submit>${selected==='all'?'':`<input type="hidden" name="filter" value="${selected}">`}
+    <label>צוות<select name="team"><option value="">כל הצוותים</option>${[...teamNames].sort((a,b)=>a[1].localeCompare(b[1],'he')).map(([id,name])=>`<option value="${id}"${id===team?' selected':''}>${esc(name)}</option>`).join('')}</select></label>
+    ${team?'':`<label>תצוגה<select name="view"><option value="team">לפי צוות</option><option value="time"${byTeam?'':' selected'}>לפי זמן, כל הצוותים יחד</option></select></label>`}<button>הצגה</button></form>`:''
+  const links={...kept};delete links.filter
+  return `${submit}<div class="request-toolbar"><nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${requestFilters.map(([key,label])=>
+    `<a href="/requests?${esc(String(new URLSearchParams({filter:key,...links})))}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${scope}</div>${current||(past&&pastOpen?'':'<p class="panel empty">אין בקשות פתוחות בתצוגה.</p>')}${past}`
 }
 
 function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
-  if(view==='calendar')return renderWorkspaceCalendar(workspace,account,context,params)
+  if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
   if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)
@@ -491,34 +865,51 @@ function renderWorkspace(view,account,context,params) {
     const teams=context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
     const tasks=workspace.tasks(context)
     const editId=params?.get('edit'),task=editable&&tasks.find(row=>String(row.id)===editId)
+    // The limits of a rotation are kept with its first task.
+    let first=task
+    while(first?.follows_task_id)first=tasks.find(row=>row.id===first.follows_task_id)
     const fields=task&&!params.has('title')?new URLSearchParams({title:task.title,team:task.team_id,mode:task.start_at?'continuous':'daily',
       start:task.start_date,end:task.end_date,fromTime:task.start_at?.slice(11)||task.start_time,toTime:task.end_at?.slice(11)||task.end_time,
-      headcount:task.headcount||1,allPresent:task.all_present?'1':'',durationMode:task.max_shift_minutes?'preferred':'automatic',shiftHours:task.max_shift_minutes?task.max_shift_minutes/60:''}):params
+      headcount:task.headcount||1,allPresent:task.all_present?'1':'',durationMode:task.max_shift_minutes?'preferred':'automatic',shiftHours:task.max_shift_minutes?task.max_shift_minutes/60:'',
+      ceilingHours:(task.ceiling_minutes||defaultCeilingMinutes)/60,
+      standby:task.standby?'1':'',sleep:task.sleep?'1':'',follows:task.follows_task_id||'',stretchHours:first.stretch_minutes?first.stretch_minutes/60:'',offHours:first.off_minutes?first.off_minutes/60:''}):params
     const field=name=>esc(fields?.get(name)||'')
     const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===fields?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
+    // Each task has one task after it, so a task that already has one is not offered.
+    const previousTasks=tasks.filter(item=>!item.all_present&&item.id!==task?.id&&!tasks.some(other=>other.id!==task?.id&&other.follows_task_id===item.id))
     const closeUrl=task?`/tasks#task-${task.id}`:'/tasks'
     const form=editable&&teams.length&&(task||!editId&&(params?.has('new')||params?.has('title')))?`<dialog open class="panel task-editor-dialog" id="task-editor" aria-labelledby="task-editor-title">
-      <div class="task-editor-heading"><h2 id="task-editor-title">${task?'עריכת משימה':'משימה חדשה'}</h2>
+      <div class="task-editor-heading"><h2 id="task-editor-title" tabindex="-1" autofocus>${task?'עריכת משימה':'משימה חדשה'}</h2>
       <a class="task-editor-close" href="${closeUrl}" aria-label="${task?'סגירת עריכת משימה':'סגירת יצירת משימה'}">×</a></div>
       <form class="task-create-form" method="post" action="${task?'/tasks/edit':'/tasks'}">
       ${task?`<input type="hidden" name="taskId" value="${task.id}">`:''}
       <fieldset class="task-form-section"><legend>פרטי המשימה</legend><div class="task-form-grid">
         <label>שם משימה<input name="title" maxlength="100" value="${field('title')}" required></label><label>צוות<select name="team">${options}</select></label>
       </div></fieldset>
-      <fieldset class="task-form-section"><legend>מועדים</legend>
+      <fieldset class="task-form-section"><legend>מתי</legend>
         <label>כיסוי לאורך התקופה<select name="mode"><option value="continuous">רציף מתאריך ושעת ההתחלה עד הסיום</option><option value="daily"${fields?.get('mode')==='daily'?' selected':''}>אותן שעות בכל יום בטווח</option></select></label>
-        ${dateTimeFields(fields)}
+        <div class="task-dates">${dateTimeFields(fields)}</div>
       </fieldset>
-      <fieldset class="task-form-section task-attendance"${task&&!context.rights.includes('staff')?' disabled':''}><legend>כיסוי ושיבוץ</legend>
-        <label class="task-attendance-option"><input type="checkbox" name="allPresent" value="1"${fields?.get('allPresent')==='1'?' checked':''}> השתתפות חובה לכל הנוכחים בצוות</label>
+      <fieldset class="task-form-section task-attendance"${task&&!context.rights.includes('staff')?' disabled':''}><legend>כמה אנשים ולכמה זמן</legend>
         <p class="muted task-attendance-note">כל חברי הצוות ללא היעדרות מאושרת נדרשים להשתתף. חלון ההשתתפות יכול להימשך עד 8 שעות באותו יום. חפיפה או מנוחה חסרה יוצגו כחוסר בשיבוץ.</p>
-        <div class="task-form-grid task-attendance-standard">
-        <label>עובדים בו־זמנית<input name="headcount" type="number" min="1" max="20" value="${field('headcount')||1}" required><small>כמה עובדים נדרשים בכל רגע שבו המשימה פעילה.</small></label>
+        <div class="task-attendance-standard">
+        <label>עובדים בו־זמנית<input name="headcount" type="number" min="1" max="20" value="${field('headcount')||1}" required><small>בכל רגע שבו המשימה פעילה.</small></label>
         <div class="task-duration-choice"><label>משך משמרת<select name="durationMode">
-          <option value="automatic">אוטומטי לפי זמינות ואילוצים</option>
-          <option value="preferred"${fields?.get('durationMode')==='preferred'?' selected':''}>הזנת משך מועדף</option>
+          <option value="preferred">הזנת שעות למשמרת</option>
+          <option value="automatic"${fields?.get('durationMode')==='automatic'?' selected':''}>אוטומטי לפי זמינות ואילוצים</option>
         </select></label>
-        <label class="task-duration-hours">שעות למשמרת<input name="shiftHours" type="number" min="1" max="8" step="0.5" value="${field('shiftHours')}" placeholder="למשל 4"><small>המקטע האחרון עשוי להיות קצר יותר כדי להסתיים בזמן.</small></label></div>
+        <label class="task-duration-hours">שעות למשמרת<input name="shiftHours" type="number" min="1" max="8" step="0.5" value="${field('shiftHours')}" placeholder="למשל 4"><small>המשמרת האחרונה עשויה להיות קצרה יותר.</small></label>
+        <label class="task-duration-ceiling">תקרת שעות לאדם במשמרת<input name="ceilingHours" type="number" min="1" max="8" step="0.5" value="${fields?.has('ceilingHours')?field('ceilingHours'):defaultCeilingMinutes/60}" required><small>בין משמרות יש לפחות 8 שעות מנוחה.</small></label></div>
+        <p class="muted task-joined-note">שעות ההחלפה נקבעות לפי המשימה הראשונה בסבב.</p></div>
+        <div class="task-special"><h3>מקרים מיוחדים <small>לא חובה</small></h3>
+        <label class="task-attendance-option"><input type="checkbox" name="standby" value="1"${fields?.get('standby')==='1'?' checked':''}><span>משימת כוננות<small>העובדים זמינים לקריאה. אפשר לחבר אותה למשימה אחרת.</small></span></label>
+        <label class="task-attendance-option"><input type="checkbox" name="allPresent" value="1"${fields?.get('allPresent')==='1'?' checked':''}><span>השתתפות חובה לכל הצוות<small>כל הנוכחים משתתפים, עד 8 שעות באותו יום.</small></span></label>
+        <div class="task-standby"><label class="task-attendance-option task-standby-sleep"><input type="checkbox" name="sleep" value="1"${fields?.get('sleep')==='1'?' checked':''}><span>אפשר לישון במשימה<small>זו עדיין משימה: השעות נספרות ברצף ובעומסים, בצבע נפרד.</small></span></label>
+        <label class="task-standby-order">עוברים אליה ישר מהמשימה<select name="follows"><option value="">בלי מעבר ישיר</option>${previousTasks.map(item=>
+          `<option value="${item.id}" data-team="${item.team_id}"${String(item.id)===fields?.get('follows')?' selected':''}>${esc(item.title)}${teams.length>1?' · '+esc(item.team_name):''}</option>`).join('')}</select>
+        <small>מי שמסיים שם ממשיך ישר לכאן. אם חסרים אנשים, מצטרפים עובדים פנויים.</small></label>
+        <label class="task-standby-limit">הכי הרבה שעות ברצף בכל הסבב<input name="stretchHours" type="number" min="1" max="24" step="0.5" value="${field('stretchHours')}" placeholder="${defaultStretchMinutes/60}"><small>כולל כוננות. בלי הזנה: ${defaultStretchMinutes/60} שעות. ${lastResortHours>defaultStretchMinutes/60?`עוברים את זה רק במקום חוסר, ואף פעם לא מעל ${lastResortHours}.`:'לא עוברים את זה גם אם נשאר חוסר.'}</small></label>
+        <label class="task-standby-limit">הכי מעט שעות חופש אחרי הרצף<input name="offHours" type="number" min="1" max="24" step="0.5" value="${field('offHours')}" placeholder="${defaultOffMinutes/60}"><small>בלי הזנה: לפחות ${defaultOffMinutes/60} שעות, ויותר כשיש מספיק אנשים.</small></label></div>
       </div></fieldset>
       <output class="task-demand-summary" aria-live="polite">הזינו תאריכים ושעות כדי לראות את משך הכיסוי ואת סך שעות העבודה הנדרשות.</output>
       <div class="dialog-actions"><button class="primary">${task?'שמירת שינויים':'יצירה ושיבוץ אוטומטי'}</button><a class="btn" href="${closeUrl}">ביטול</a></div></form></dialog>`:''
@@ -533,38 +924,10 @@ function renderWorkspace(view,account,context,params) {
       <button class="primary" name="answer" value="accepted">אישור השתתפות</button><button name="answer" value="declined">דחיית הזימון</button></form></article>`).join('')
     const answered=params?.get('answered')
     const feedback=answered==='accepted'?'<p role="status">השתתפותך אושרה והפעילות מופיעה בלוח האישי.</p>':answered==='declined'?'<p role="status">הזימון נדחה והמארגן קיבל עדכון.</p>':''
-    return feedback+pending+'<form class="list-toolbar" method="post" action="/notifications/read"><button>סימון הכל כנקרא</button></form><div class="notice-list">'+
-      (notices.map(n=>`<article class="account-row${n.read_at?'':' unread'}"><p>${esc(n.message)}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small><bdi>${utcStamp(n.created_at)}</bdi></small></article>`).join('')||'<p class="empty">אין התראות בחשבון.</p>')+'</div>'
+    return feedback+pending+'<div class="notice-list">'+
+      (notices.map(n=>`<article class="account-row${n.read_at?'':' unread'}"><p>${noticeText(n.message)}${n.request?` <a href="/requests#request-${n.request.id}">${n.request.account_id===account.id?'לבקשה':`לבקשה של ${displayName(n.request)}`}</a>`:''}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small><bdi>${utcStamp(n.created_at)}</bdi></small></article>`).join('')||'<p class="empty">אין התראות בחשבון.</p>')+'</div>'
   }
-  if(view==='requests'){
-    const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">${workspacePicker({name:'start',label:'מתאריך',kind:'date',value:params?.get('start'),next:'end'})}${workspacePicker({name:'end',label:'עד תאריך (כולל)',kind:'date',value:params?.get('end'),next:'reason'})}<label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
-      context.role==='employee'?'<p class="panel">מנהל ראשי צריך לשייך את החשבון לצוות לפני הגשת בקשה.</p>':''
-    const filters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
-    const requested=params?.get('filter'),selected=filters.some(([key])=>key===requested)?requested:'all'
-    const visible=workspace.requests(account.id,context).filter(r=>{
-      if(selected==='all')return true
-      if(r.cancelled)return selected==='cancelled'
-      if(selected==='pending')return ['review','final'].includes(r.status)
-      if(selected==='rejected')return ['rejected','rejected_initial'].includes(r.status)
-      return selected===r.status
-    })
-    const rows=visible.map(r=>{
-      const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
-      const deputy=deputyCanReview(context,r)
-      const buttons=[
-        (first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':'',
-        first?'<button name="decision" value="forward">העברה לאישור סופי</button>':'',
-        final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
-        (first||deputy||final)&&context.rights.includes('reject')?'<button name="decision" value="reject">דחייה</button>':''
-      ].join('')
-      const controls=buttons?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls">${buttons}</div></form>`:''
-      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>ביטול בקשה</button></form>`:''
-      const history=workspace.history(r.id).map(h=>`<li>${h.action==='submitted'?'הוגשה':requestLabels[h.action]} · ${esc(h.first_name)} ${esc(h.last_name)} · <bdi>${utcStamp(h.at)}</bdi></li>`).join('')
-      const status=r.cancelled?'cancelled':r.status
-      return `<article class="panel request"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${dateSpan(r.start_date,r.end_date)}</b></p><p class="request-reason">${esc(r.reason)}</p>${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
-    }).join('')
-    return `${submit}<nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
-  }
+  if(view==='requests')return renderRequests(account,context,params)
   const details=workspace.profileDetails(account.id)
   const photoForm=`<form class="photo-form" method="post" action="/account/photo" enctype="multipart/form-data" data-photo-form>
     <div class="photo-form-row"><label>תמונת פרופיל<input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>
@@ -621,6 +984,7 @@ const workspacePosts={
     '/people/revoke':{view:'people',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
+  '/workload/replan':{view:'workload',update:(account,context,data)=>workspace.replan(account.id,context,data)},
   '/account/photo':{view:'account',update:(account,context,data)=>workspace.savePhoto(account.id,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
   '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
@@ -628,7 +992,7 @@ const workspacePosts={
   '/people/deputy-approval':{view:'people',update:(account,context,data)=>workspace.setDeputyApproval(account.id,data)},
   '/people/deputy':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointDeputy(account.id,data)},
   '/people/approval':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.setApproval(account.id,data)},
-  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data)},
+  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data,account.id)},
   '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.renameTeam(data)},
   '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.archiveTeam(account.id,data)},
   '/people/teams/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.restoreTeam(account.id,data)},
@@ -647,11 +1011,12 @@ const workspacePosts={
   '/tasks/cancel':{view:'tasks',update:(account,context,data)=>workspace.cancelTask(context,data)},
   '/events':{view:'events',update:(account,context,data)=>workspace.createEvent(account.id,context,data)},
   '/events/dismiss':{view:'events',ownerOnly:true,update:(account,context,data)=>workspace.dismissStaffing(account.id,data)},
+  '/events/replace':{view:'events',update:(account,context,data)=>workspace.replaceParticipant(account.id,data)},
   '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
-  '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)},
-  '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}
+  '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)}
 }
 return async function handle(req,res,url,sessionHash,session) {
+  if(workspace&&req.method==='POST')res.once('close',checks.refresh)
   const path=url.pathname
   const signedIn = pilot ? session && {...session.user,space:session.space} : sessionHash && sessionFor.get(sessionHash,now())
   const canPreview=Boolean(!pilot&&signedIn&&workspace.context(signedIn.id).role==='owner')
@@ -662,10 +1027,17 @@ return async function handle(req,res,url,sessionHash,session) {
   if(req.method==='GET'){
     if(path==='/activity-alerts'){
       if(!account)return res.writeHead(401).end()
-      return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}).end(actionAlerts(account,workspace.context(account.id)))
+      return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Unread':workspace.unread(account.id)}).end(actionAlerts(account,workspace.context(account.id)))
+    }
+    if(path==='/people/find'){
+      const rows=account&&findPeople(account,workspace.context(account.id),url.searchParams)
+      return res.writeHead(rows?200:400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(rows||[]))
     }
     if(path==='/events/ranking'){
-      const rows=account&&rankStaff(db,workspace,account.id,url.searchParams)
+      const ranked=account&&rankStaff(db,workspace,account.id,url.searchParams)
+      const context=ranked&&workspace.context(account.id)
+      const names=ranked&&new Map(workspace.roster(context.role==='employee'?{...context,role:'manager'}:context).map(p=>[p.id,`${p.first_name} ${p.last_name}${p.deputy?' · סגן':''}`]))
+      const rows=ranked&&ranked.map(row=>({...row,name:names.get(row.id)}))
       return res.writeHead(rows?200:400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(rows))
     }
     if(fonts.has(path))return res.writeHead(200,{'Content-Type':'font/woff2','Cache-Control':'public, max-age=31536000, immutable'}).end(fonts.get(path))
@@ -683,14 +1055,17 @@ return async function handle(req,res,url,sessionHash,session) {
       if(path==='/events'&&!hasEvents(workspace.context(account.id)))return redirect(res,'/calendar?scope=personal')
       if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
       if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
-      return respond(res,200,path.slice(1),'',account,url.searchParams)
+      respond(res,200,path.slice(1),'',account,url.searchParams)
+      // This visit still marks the new rows. The count starts again from the next notice.
+      if(path==='/notifications')workspace.readNotifications(account.id)
+      return
     }
     if(path==='/login'||path==='/register'||pilot&&path==='/join')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
   }
   const operation=Object.hasOwn(workspacePosts,path)?workspacePosts[path]:null
   const previewAction=path==='/people/preview'
   if(req.method!=='POST'||(!operation&&!previewAction&&!(pilot&&path==='/join')&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
-  if(req.headers.origin!==(origin?.origin||`http://${req.headers.host}`))return res.writeHead(403).end()
+  if(req.headers.origin!==(origin?.origin||`http://${req.headers.host}`)&&!fromForwarded(req))return res.writeHead(403).end()
   if(pilot&&(previewAction||path==='/account/profile'))return res.writeHead(403).end()
   if(path==='/logout'){
     if(pilot && sessionHash)pilot.logout(sessionHash)
@@ -729,12 +1104,22 @@ return async function handle(req,res,url,sessionHash,session) {
       return redirect(res,'/people')
     }
     if(operation){
+      if(path==='/requests/review'&&data.get('decision')==='approve'){
+        const reader=workspace.context(account.id),request=workspace.requests(account.id,reader).find(r=>r.id===Number(data.get('requestId')))
+        if(request&&workspace.savedEffect(account.id,reader,request))await checks.ready(request.id)
+      }
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
       const error=await operation.update(account,fresh,data)
       if(error?.preview){
         account.replacements=error.preview
         return respond(res,200,view,'',account,data)
+      }
+      if(path==='/workload/replan'){
+        const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))
+        if(typeof error==='string')return respond(res,403,view,error,account,query)
+        query.set('replanned',error)
+        return redirect(res,'/workload?'+query)
       }
       if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
@@ -766,6 +1151,8 @@ return async function handle(req,res,url,sessionHash,session) {
         if(error)query=new URLSearchParams({transferPerson:data.get('accountId')||''})
         else return redirect(res,`/people?openTeam=${encodeURIComponent(data.get('team'))}#team-${encodeURIComponent(data.get('team'))}`)
       }
+      // A refused decision shows the request open, with its warning.
+      if(error&&path==='/requests/review')query=new URLSearchParams({open:data.get('requestId')||''})
       return error?respond(res,400,view,error,account,query||(['/tasks','/events','/requests'].includes(path)?data:undefined)):
         redirect(res,'/'+view+(query?'?'+query:''))
     }
@@ -813,7 +1200,8 @@ return async function handle(req,res,url,sessionHash,session) {
 }
 }
 
-const defaultHandler=createHandler(pilot?null:openAccountDatabase())
+const localDatabase=pilot?null:openAccountDatabase()
+const defaultHandler=createHandler(localDatabase)
 const handlers=new WeakMap()
 const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
 export const server=http.createServer(async(req,res)=>{
@@ -828,6 +1216,7 @@ export const server=http.createServer(async(req,res)=>{
     const listeningPort=server.address().port
     const hosts=origin?[origin.host]:[`${localAuthority}:${listeningPort}`]
     if(host==='127.0.0.1')hosts.push(`localhost:${listeningPort}`)
+    if(forwarded)hosts.push(forwarded)
     if(!hosts.includes(req.headers.host))return res.writeHead(403).end()
     if(!req.url.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\'))return res.writeHead(400).end()
     const url=new URL(req.url,'http://localhost')
@@ -843,6 +1232,7 @@ export const server=http.createServer(async(req,res)=>{
     res.end('אירעה תקלה. נסו שוב.')
   }
 })
+server.on('close',()=>localDatabase?.close())
 server.listen(port,host,()=>{
-  console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
+  if(!demo)console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
 })

@@ -135,7 +135,154 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
-const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
+// The week board already holds every day, so choosing one needs no page load.
+const weekBoard=document.querySelector('[data-week-board]')
+weekBoard?.querySelector('.week-overview').addEventListener('click',event=>{
+  const date=event.target.closest('[data-day]')?.dataset.day
+  if(!date||event.ctrlKey||event.metaKey||event.shiftKey)return
+  event.preventDefault()
+  for(const cell of weekBoard.querySelectorAll('[data-day]'))cell.classList.toggle('is-shown',cell.dataset.day===date)
+  for(const day of weekBoard.querySelectorAll('[data-day-line]'))day.hidden=day.dataset.dayLine!==date
+  for(const link of weekBoard.querySelectorAll('.week-overview thead a')){
+    if(link.parentElement.dataset.day===date){
+      link.setAttribute('aria-current','true')
+      history.replaceState(null,'',link.href)
+    }else link.removeAttribute('aria-current')
+  }
+})
+document.addEventListener('click',event=>{
+  const button=event.target.closest('.wl-expand')
+  if(!button)return
+  const open=button.getAttribute('aria-expanded')==='true'
+  button.setAttribute('aria-expanded',String(!open))
+  document.getElementById(button.getAttribute('aria-controls')).hidden=open
+})
+
+// Links inside a [data-partial] list replace only that list, so opening a team or turning a page keeps the place on the screen.
+// Without this script the same links and forms load the whole page.
+let partialVersion=0
+async function loadPartial(id,url,{typing=false,anchor=null,focus=null}={}){
+  const version=++partialVersion,region=document.getElementById(id)
+  region.setAttribute('aria-busy','true')
+  let next
+  try{
+    const response=await fetch(url)
+    if(response.ok&&!response.redirected)next=new DOMParser().parseFromString(await response.text(),'text/html').getElementById(id)
+  }catch{}
+  if(version!==partialVersion)return region.removeAttribute('aria-busy')
+  if(!next)return window.location.assign(url)
+  const top=anchor?.getBoundingClientRect().top,anchorId=anchor?.closest('[id]').id
+  region.replaceWith(next)
+  setUpPeople(next)
+  setUpRequests()
+  if(typing)history.replaceState(null,'',url)
+  else history.pushState({partial:true},'',url)
+  const moved=anchorId&&document.getElementById(anchorId)?.querySelector('[aria-expanded]')
+  if(moved){
+    window.scrollBy(0,moved.getBoundingClientRect().top-top)
+    moved.focus({preventScroll:true})
+  }else if(focus)(next.querySelector(`[data-step=${focus}]`)||next.querySelector('[data-step]'))?.focus({preventScroll:true})
+}
+window.addEventListener('popstate',()=>{if(document.querySelector('[data-partial]'))window.location.reload()})
+document.addEventListener('click',event=>{
+  const link=event.target.closest('[data-partial] :is(.org-team-head,.wl-disclosure,.list-pager a)')
+  if(!link?.href||event.button||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return
+  event.preventDefault()
+  const step=link.dataset.step
+  loadPartial(link.closest('[data-partial]').id,link.href,step?{focus:step}:{anchor:link})
+})
+let searchTimer
+function searchList(form,wait){
+  clearTimeout(searchTimer)
+  searchTimer=setTimeout(()=>{
+    const url=new URL(form.action)
+    url.search=new URLSearchParams([...new FormData(form)].filter(([,value])=>value))
+    if(form.isConnected)loadPartial(form.dataset.results,url.href,{typing:true})
+  },wait)
+}
+document.addEventListener('input',event=>{const form=event.target.closest('.list-filters');if(form)searchList(form,event.target.matches('select')?0:250)})
+document.addEventListener('submit',event=>{if(event.target.matches('.list-filters')){event.preventDefault();searchList(event.target,0)}})
+
+// A field that finds one person among many. The form is sent only with a name chosen from the list.
+function setUpPersonPicker(field){
+  const input=field.querySelector('[role=combobox]'),value=field.querySelector('[type=hidden]'),list=field.querySelector('[role=listbox]')
+  list.id='person-options-'+Math.random().toString(36).slice(2)
+  input.setAttribute('aria-controls',list.id)
+  let version=0,timer,chosen=input.value,active=-1
+  const items=()=>[...list.querySelectorAll('[role=option]')]
+  const close=()=>{list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1}
+  function choose(item){
+    value.value=item.dataset.id
+    input.value=chosen=item.textContent
+    input.setCustomValidity('')
+    close()
+  }
+  function mark(index){
+    const all=items()
+    if(!all.length)return
+    active=(index+all.length)%all.length
+    all.forEach((item,at)=>item.setAttribute('aria-selected',String(at===active)))
+    all[active].scrollIntoView({block:'nearest'})
+    input.setAttribute('aria-activedescendant',all[active].id)
+  }
+  async function search(text){
+    const seq=++version
+    const query=new URLSearchParams({kind:field.dataset.personPicker,team:field.dataset.team,event:field.dataset.event,q:text})
+    let found=null
+    try{const response=await fetch('/people/find?'+query);if(response.ok)found=await response.json()}catch{}
+    if(seq!==version||document.activeElement!==input)return
+    list.replaceChildren(...(found?.length?found:[null]).map((person,index)=>{
+      const item=document.createElement('li')
+      item.textContent=person?person.name:found?'לא נמצאו אנשים בשם הזה':'החיפוש נכשל. נסו שוב.'
+      if(person){item.setAttribute('role','option');item.id=list.id+'-'+index;item.dataset.id=person.id}
+      return item
+    }))
+    list.hidden=false
+    active=-1
+    input.setAttribute('aria-expanded','true')
+  }
+  input.addEventListener('focus',()=>{input.select();search('')})
+  input.addEventListener('input',()=>{
+    input.setCustomValidity(input.value===chosen?'':'יש לבחור שם מהרשימה.')
+    clearTimeout(timer)
+    timer=setTimeout(()=>search(input.value),180)
+  })
+  input.addEventListener('keydown',event=>{
+    if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();mark(active+(event.key==='ArrowDown'?1:active<0?0:-1))}
+    else if(event.key==='Enter'&&!list.hidden){event.preventDefault();if(active>=0)choose(items()[active])}
+    else if(event.key==='Escape'&&!list.hidden){event.preventDefault();event.stopPropagation();close()}
+  })
+  list.addEventListener('pointerdown',event=>event.preventDefault())
+  list.addEventListener('click',event=>{const item=event.target.closest('[role=option]');if(item)choose(item)})
+  input.addEventListener('blur',()=>{version++;clearTimeout(timer);close()})
+}
+function setUpPeople(root){
+  // Results follow the typing, so the button is only for browsers without this script.
+  root.querySelectorAll('.list-filters button').forEach(button=>{button.hidden=true})
+  root.querySelectorAll('[data-person-picker]').forEach(setUpPersonPicker)
+}
+setUpPeople(document)
+
+// Everyone in the team can be ticked for a shift. A long team shows the chosen people and the first matches.
+document.querySelectorAll('[data-filter-list]').forEach(list=>{
+  const input=list.querySelector('[type=search]'),status=list.querySelector('[role=status]'),rows=[...list.querySelectorAll('label:has([type=checkbox])')]
+  const names=rows.map(row=>row.textContent.trim().toLocaleLowerCase('he-IL')),limit=Number(list.dataset.filterList)
+  function filter(){
+    const parts=input.value.trim().toLocaleLowerCase('he-IL').split(/\s+/)
+    let found=0
+    rows.forEach((row,index)=>{
+      const match=parts.every(part=>names[index].includes(part))
+      if(match)found++
+      row.hidden=!(match&&found<=limit||row.querySelector('input').checked)
+    })
+    status.textContent=found>limit?`מוצגים ${limit} מתוך ${found}. חיפוש לפי שם יציג את השאר.`:found?'':'לא נמצאו אנשים בשם הזה.'
+  }
+  input.closest('label').hidden=false
+  input.addEventListener('input',filter)
+  input.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault()})
+  filter()
+})
+const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
   if(error)(workspaceDialog.querySelector('.shift-edit-options, form')||workspaceDialog.firstElementChild).before(error)
@@ -153,15 +300,27 @@ if(taskForm){
   const number=new Intl.NumberFormat('he-IL',{maximumFractionDigits:2})
   const durationMode=taskForm.elements.namedItem('durationMode')
   const shiftHours=taskForm.elements.namedItem('shiftHours')
+  const ceilingHours=taskForm.elements.namedItem('ceilingHours')
   const allPresent=taskForm.elements.namedItem('allPresent')
   const headcount=taskForm.elements.namedItem('headcount')
+  const standby=taskForm.elements.namedItem('standby')
+  const follows=taskForm.elements.namedItem('follows')
+  const sleep=taskForm.elements.namedItem('sleep')
+  const team=taskForm.elements.namedItem('team')
   function updateDuration(){
-    durationMode.disabled=allPresent.checked
+    for(const option of follows.options)option.hidden=option.disabled=Boolean(option.value)&&option.dataset.team!==team.value
+    if(follows.selectedOptions[0]?.disabled)follows.value=''
+    standby.disabled=allPresent.checked
+    sleep.disabled=follows.disabled=allPresent.checked||!standby.checked
+    const joined=!follows.disabled&&Boolean(follows.value)
+    for(const field of taskForm.querySelectorAll('.task-standby-limit'))field.hidden=!joined||!sleep.checked
+    durationMode.disabled=allPresent.checked||joined
     headcount.disabled=allPresent.checked
-    shiftHours.required=!allPresent.checked&&durationMode.value==='preferred'
+    shiftHours.required=!durationMode.disabled&&durationMode.value==='preferred'
     shiftHours.disabled=!shiftHours.required
+    ceilingHours.disabled=durationMode.disabled||durationMode.value!=='automatic'
   }
-  durationMode.addEventListener('change',updateDuration)
+  for(const field of [durationMode,standby,sleep,follows,team])field.addEventListener('change',updateDuration)
   allPresent.addEventListener('change',()=>{updateDuration();updateDemand()})
   updateDuration()
   function updateDemand(){
@@ -191,9 +350,45 @@ if(invitees){
   const form=invitees.closest('form'),fields=form.elements
   const count=form.querySelector('[data-count]'),publish=form.querySelector('[data-publish]')
   const fill=form.querySelector('[data-fill]'),all=form.querySelector('[data-all]')
-  const candidates=[...invitees.querySelectorAll('.candidate')].map(row=>({
-    row,pick:row.querySelector('[name=participant]'),must:row.querySelector('[name=mandatory]')
-  }))
+  const template=invitees.querySelector('template'),box=invitees.querySelector('.candidates')
+  const search=invitees.querySelector('[data-candidate-search]'),found=invitees.querySelector('[data-candidate-count]'),more=invitees.querySelector('[data-candidate-more]')
+  const step=20
+  let limit=step
+  const candidates=new Map()
+  function add(row){
+    const c={row,pick:row.querySelector('[name=participant]'),must:row.querySelector('[name=mandatory]')}
+    c.must.onchange=()=>{if(c.must.checked)c.pick.checked=true;summary()}
+    c.pick.onchange=()=>{
+      if(!c.pick.checked)c.must.checked=false
+      if(c.blocked)c.pick.disabled=c.must.disabled=true
+      summary()
+    }
+    candidates.set(c.pick.value,c)
+    return c
+  }
+  function create({id,name}){
+    const row=template.content.firstElementChild.cloneNode(true)
+    row.dataset.team=fields.team.value
+    row.querySelector('label span').textContent=name
+    for(const input of row.querySelectorAll('input'))input.value=id
+    return add(row)
+  }
+  for(const row of box.querySelectorAll('.candidate'))add(row)
+  // A large team shows the people already chosen, then the best matches, a few at a time.
+  function paint(){
+    const parts=search.querySelector('input').value.trim().toLocaleLowerCase('he-IL').split(/\s+/)
+    let matches=ranked.filter(c=>parts.every(part=>c.name.includes(part)))
+    if(ranked.length>step)matches=[...matches.filter(c=>c.pick.checked),...matches.filter(c=>!c.pick.checked)]
+    const visible=new Set(matches.slice(0,limit))
+    for(const c of ranked)c.row.hidden=!visible.has(c)
+    box.append(...matches.map(c=>c.row))
+    search.hidden=ranked.length<=step
+    more.hidden=matches.length<=limit
+    found.textContent=ranked.length<=step?'':matches.length?`מוצגים ${visible.size} מתוך ${matches.length}`:'לא נמצאו אנשים בשם הזה.'
+  }
+  search.addEventListener('input',()=>{limit=step;paint()})
+  search.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault()})
+  more.onclick=()=>{limit+=step;paint()}
   let ready=false,ranked=[],version=0,timer
   const invitedOwner=()=>fields.inviteOwner?.checked?1:0
   if(fields.inviteOwner)fields.inviteOwner.onchange=summary
@@ -236,50 +431,44 @@ if(invitees){
         if(seq!==version)return
         if(!result.ok){count.textContent='בדקו את טווח הפעילות ואת הצוות שנבחר.';return}
         ranked=[]
-        for(const c of candidates){
+        for(const c of candidates.values()){
           c.row.hidden=true
           c.pick.disabled=c.must.disabled=true
           if(c.row.dataset.team!==query.get('team'))c.pick.checked=c.must.checked=false
         }
         for(const score of scores){
-          const c=candidates.find(item=>item.pick.value===score.id)
-          if(!c)continue
+          const c=candidates.get(score.id)||create(score)
+          c.name=score.name.toLocaleLowerCase('he-IL')
           ranked.push(c)
           c.reason=score.reason
           c.movable=score.movable
           c.blocked=!!score.reason&&!score.movable
-          c.row.hidden=false
           c.row.classList.toggle('blocked',c.blocked)
           c.pick.disabled=c.blocked&&!c.pick.checked
           c.must.disabled=c.blocked&&!c.must.checked
           c.row.querySelector('meter').value=score.score
           c.row.querySelector('.rank span').textContent=(score.reason||'התאמה '+score.score+' מתוך 100')+(c.movable?' · אפשר עם החלפה במשמרת':'')+' · '+score.hours+' שעות'
-          invitees.append(c.row)
         }
         ready=true
         shown=request
+        limit=step
+        paint()
         invitees.hidden=false
         summary()
       }catch{if(seq===version)count.textContent='טעינת ההמלצות נכשלה. רעננו את העמוד.'}
     },180)
   }
-  for(const c of candidates){
-    c.must.onchange=()=>{if(c.must.checked)c.pick.checked=true;summary()}
-    c.pick.onchange=()=>{
-      if(!c.pick.checked)c.must.checked=false
-      if(c.blocked)c.pick.disabled=c.must.disabled=true
-      summary()
-    }
-  }
   fill.onclick=()=>{
     let left=needed()-selected().length-invitedOwner()
     for(const c of ranked)if(left>0&&!c.pick.checked&&!c.reason){c.pick.checked=true;left--}
+    paint()
     summary()
   }
-  all.onclick=()=>{fields.needed.value=ranked.length+invitedOwner();for(const c of ranked)c.pick.checked=true;summary()}
+  all.onclick=()=>{fields.needed.value=ranked.length+invitedOwner();for(const c of ranked)c.pick.checked=true;paint();summary()}
   form.querySelector('[data-clear]').onclick=()=>{
     if(fields.inviteOwner)fields.inviteOwner.checked=false
     for(const c of ranked)c.pick.checked=c.must.checked=false
+    paint()
     summary()
   }
   fields.needed.oninput=()=>ready?summary():refresh()
@@ -368,11 +557,20 @@ if(codeField&&copyCode){
 }
 if(actionAlerts){
   let lastAlerts=actionAlerts.innerHTML
+  function showUnread(count){
+    for(const link of document.querySelectorAll('.header-bell, nav a[href="/notifications"]')){
+      const badge=link.querySelector('em')||link.appendChild(document.createElement('em'))
+      if(count)badge.textContent=count
+      else badge.remove()
+      if(link.matches('.header-bell'))link.setAttribute('aria-label','התראות'+(count?` · ${count} חדשות`:''))
+    }
+  }
   async function refreshAlerts(){
     if(document.hidden)return
     try{
       const response=await fetch('/activity-alerts',{cache:'no-store'})
       if(!response.ok)return
+      showUnread(Number(response.headers.get('X-Unread')))
       const next=await response.text()
       if(next!==lastAlerts){
         actionAlerts.innerHTML=next
@@ -382,4 +580,41 @@ if(actionAlerts){
   }
   setInterval(refreshAlerts,30000)
   document.addEventListener('visibilitychange',refreshAlerts)
+  // Going back shows a stored page, with the count from before.
+  window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
+}
+
+// Answers that are still being worked out come in without a reload.
+let effectTimer
+async function refreshEffects(wait){
+  try{
+    const open=document.querySelector('.request:has([data-waiting])')?.id.slice('request-'.length)
+    const response=await fetch(location.pathname==='/requests'?location.href:'/requests?open='+open)
+    if(!response.ok)throw Error('No answer')
+    const page=new DOMParser().parseFromString(await response.text(),'text/html')
+    for(const card of document.querySelectorAll('.request:has([data-waiting])')){
+      const now=page.getElementById(card.id)
+      // Buttons that someone is already using stay as they are. The approval is checked again before it is saved.
+      if(now)for(const part of card.querySelectorAll('[data-live]')){
+        const next=now.querySelector(`[data-live="${part.dataset.live}"]`)
+        if(next&&!part.querySelector('details[open], :focus')&&next.outerHTML!==part.outerHTML)part.replaceWith(next)
+      }
+    }
+  }catch{ /* Tried again while offline. */ }
+  effectTimer=null
+  setUpRequests(Math.min(wait*1.3,10000))
+}
+function setUpRequests(wait=1000){
+  if(!effectTimer&&document.querySelector('.request [data-waiting]'))effectTimer=setTimeout(refreshEffects,wait,wait)
+}
+setUpRequests()
+
+// Notices link to one request. Its row opens, also when it is on another page of the list.
+const askedRequest=/^#request-(\d+)$/.exec(location.hash)?.[1]
+if(askedRequest&&location.pathname==='/requests'){
+  const card=document.getElementById('request-'+askedRequest)
+  if(card){
+    for(let part=card.querySelector('.request-card');part;part=part.parentElement?.closest('details'))part.open=true
+    card.scrollIntoView({block:'center'})
+  }else if(!new URLSearchParams(location.search).has('open'))location.replace('/requests?open='+askedRequest+location.hash)
 }

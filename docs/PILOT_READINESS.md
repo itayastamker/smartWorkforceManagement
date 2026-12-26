@@ -33,7 +33,7 @@ Before optimization 120 of 300 requests exceeded one second. In this repeat run 
 
 ## Walkthrough before a pilot
 
-1. Follow the [local startup instructions](../README.md). On a phone-sized screen and desktop, create a workspace with samples. Inspect the calendar, assigned names and hours. Check Hebrew direction, dates, narrow-screen navigation, zoom and keyboard operation.
+1. Follow the [local startup instructions](DEVELOPMENT.md). On a phone-sized screen and desktop, create a workspace with samples. Inspect the calendar, assigned names and hours. Check Hebrew direction, dates, narrow-screen navigation, zoom and keyboard operation.
 2. From People, issue a code. In a separate browser profile, join with a synthetic alias. Confirm the owner can appoint that account as manager. Repeat with a fresh code for an employee. Check copying, expired codes and error recovery.
 3. Create a shift and submit an absence. Forward it as manager and approve as owner. Verify calendar, workload and notices. Cancel and verify recalculation. Try the same approval again in a stale tab.
 4. Schedule a one-off event and answer from the invited account. Check both personal and shared calendars. Try a conflicting manual assignment, cancel the event and verify the released time.
