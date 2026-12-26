@@ -33,6 +33,12 @@ function fixture(t,now='2090-04-07T09:00Z') {
   return {db,w:workspace,owner,clock,desk,move}
 }
 
+// Approves a request as the page does, with the confirmation that a warning asks for.
+const approve=(w,actor,requestId)=>{
+  const context=w.context(actor),effect=w.leaveEffect(actor,context,w.requests(actor,context).find(row=>row.id===requestId))
+  return w.decide(actor,context,data({requestId,decision:'approve',confirmed:effect.token}))
+}
+
 test('the schedule clock follows local time in summer and winter',()=>{
   assert.equal(localNow(Date.parse('2026-07-01T09:00Z')),Date.parse('2026-07-01T12:00Z'))
   assert.equal(localNow(Date.parse('2026-12-26T22:30Z')),Date.parse('2026-12-27T00:30Z'))
@@ -434,7 +440,7 @@ test('a small change keeps the people of every shift it does not touch',t=>{
   const before=w.savedShifts(owner)
   w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
-  assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(approve(w,'manager',1),undefined)
   const after=w.savedShifts(owner)
   checkRotation(after)
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)).map(id=>[id,shift.date]))
@@ -473,7 +479,7 @@ test('patrols stay covered with people away, and standby goes short first when n
     const id='crew'+String(n).padStart(2,'0')
     w.submitRequest(id,w.context(id),data({start:'2090-04-06',end:'2090-04-12',reason:'Course'}))
     const {id:requestId}=w.requests('manager',w.context('manager')).find(row=>row.account_id===id)
-    assert.equal(w.decide('manager',w.context('manager'),data({requestId,decision:'approve'})),undefined)
+    assert.equal(approve(w,'manager',requestId),undefined)
   }
   // Thirteen people cannot cover eleven places and still get their time off, so only standby goes short.
   for(const absent of [[0,1],[2,3,4]]){
@@ -648,18 +654,17 @@ test('the effect of a request is shown before approval and saves nothing',t=>{
   const {db,w,owner}=rotation(t,15,6)
   w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
-  const before=summary(w.savedShifts(owner)),manager=w.context('manager')
-  const effect=w.approvalEffect('manager',1)
+  const before=summary(w.savedShifts(owner)),manager=w.context('manager'),request=()=>w.requests('manager',manager)[0]
+  const effect=w.leaveEffect('manager',manager,request())
   assert.deepEqual(summary(w.savedShifts(owner)),before)
-  assert.equal(db.prepare('SELECT status FROM account_requests').get().status,'review')
-  assert.ok(effect.shifts>0&&!effect.refused&&!effect.moved.includes('crew04 Sample'))
-  assert.equal(w.approvalEffect('crew04',1),null)
+  assert.equal(request().status,'review')
+  assert.ok(effect.changed>0&&!effect.blocked)
+  assert.equal(w.leaveEffect('crew04',w.context('crew04'),request()),null)
   // The approval does what was shown.
-  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'approve',confirmed:effect.token})),undefined)
   const after=summary(w.savedShifts(owner))
-  assert.equal(after.filter((row,i)=>row.join()!==before[i].join()).length,effect.shifts)
-  assert.equal(w.openPlaces().reduce((sum,row)=>sum+row.missing,0),effect.after)
-  for(const {passed,limit} of w.stretches(owner).values())assert.deepEqual([...new Set(passed.map(({person})=>person.id+' Sample'))].sort(),limit===effect.limit?effect.long.toSorted():[])
+  assert.equal(after.filter((row,i)=>row.join()!==before[i].join()).length,effect.changed)
+  assert.equal(w.openPlaces().reduce((sum,row)=>sum+row.missing,0),effect.gaps.reduce((sum,gap)=>sum+gap.missing,0))
 })
 
 test('leave for part of a day keeps the person free only in those hours',t=>{

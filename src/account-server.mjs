@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
 import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
-import { accountWorkspace, requestLabels, requestSteps } from './account-workspace.mjs'
+import { accountWorkspace, effectWarnings, requestLabels, requestSteps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { absenceSpan, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager } from './people-lists.mjs'
@@ -56,6 +56,10 @@ const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last
 const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts
   WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>? ORDER BY first_name,last_name,id`)
 
+// Notices from earlier versions wrote dates with slashes, which change places inside Hebrew text.
+function noticeText(message){
+  return esc(message).replace(/\b(\d{2})\/(\d{2})\/(\d{4})\b/g,'<bdi>$1.$2.$3</bdi>').replace(/\b(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})\b/g,'<bdi>$3.$2.$1</bdi> בשעה <bdi>$4</bdi>')
+}
 function actionAlerts(account,context){
   const queue=context.role==='manager'?workspace.staffingQueue(context):[]
   const invites=workspace.pendingInvites(account.id)
@@ -76,7 +80,7 @@ function render(view, error = '', account = null, params = null) {
     </form><p class="auth-switch"><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
   const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
-  const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
+  const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
     <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
     ${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
@@ -297,6 +301,17 @@ function activeRequests(account,context){
   return workspace.requests(account.id,context).filter(r=>!r.cancelled&&(
     ['review','final'].includes(r.status)||r.status==='approved'&&r.end_date>=current
   ))
+}
+
+// What the schedule would look like after an approval, shown before the buttons.
+function renderEffect(effect,warnings){
+  if(effect.blocked)return `<section class="leave-effect has-warning"><h3>אי אפשר לאשר עדיין</h3><p>${esc(effect.blocked)}</p></section>`
+  const count=effect.others,together=effect.together
+  const list=texts=>`<ul>${texts.map(text=>`<li>${esc(text)}</li>`).join('')}</ul>`
+  const others=count?`<p>${count===1?'יש עוד בקשה פתוחה אחת בצוות לאותו זמן.':`יש עוד ${count} בקשות פתוחות בצוות לאותו זמן.`} ${together.length?
+    '<strong>אם כולן יאושרו, יהיה חוסר:</strong></p>'+list(effectWarnings({gaps:together,worse:[]})):'גם אם כולן יאושרו, לא יהיה חוסר.</p>'}`:''
+  return `<section class="leave-effect${warnings.length?' has-warning':''}"><h3>${effect.gaps.length?'אזהרה: האישור יגרום לחוסר בלוחמים':warnings.length?'אזהרה: האישור יכביד על הצוות':'אם הבקשה תאושר, לא יהיה חוסר'}</h3>
+    ${warnings.length?list(warnings):''}<p>${esc(effect.replacements)}</p>${effect.changed?`<p class="muted">${effect.changed===1?'משמרת אחת תשתנה':effect.changed+' משמרות ישתנו'} בלוח של הצוות.</p>`:''}${others}</section>`
 }
 
 // In the team that the main manager manages, requests come straight to them.
@@ -645,22 +660,6 @@ function renderEvents(context,params,proposal){
   return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
 
-// What approving a request would change, so the manager decides with the result in view.
-function renderEffect(effect) {
-  if(!effect)return ''
-  const {refused,shifts,before,after,places,moved,long,limit}=effect
-  if(refused)return '<div class="request-effect is-warning"><p>אי אפשר לבנות לוח תקין עם הבקשה הזו, ולכן אישור שלה לא יישמר.</p></div>'
-  const names=list=>list.slice(0,6).map(esc).join(', ')+(list.length>6?` ועוד ${list.length-6}`:'')
-  const more=after-before
-  const lines=[
-    more>0?`<strong class="line-gap">${more===1?'ייווסף מקום ריק אחד':`ייווספו ${more} מקומות ריקים`}</strong>: ${places.map(item=>`${esc(item.title)}, ${dateSpan(new Date(item.starts).toISOString().slice(0,10))} <bdi dir="ltr">${new Date(item.starts).toISOString().slice(11,16)}–${new Date(item.stops).toISOString().slice(11,16)}</bdi>`).join('; ')}${places.length<after?' ועוד':''}`:
-      after?'לא ייווסף מקום ריק.':'כל המקומות יישארו מאוישים.',
-    shifts?`${shifts===1?'משמרת אחת תשתנה':shifts+' משמרות ישתנו'}${moved.length?`, אצל: ${names(moved)}`:''}.`:'שום משמרת לא תשתנה.',
-    long.length?`מעל ${limit/3600000} שעות ברצף: ${names(long)}.`:''
-  ].filter(Boolean)
-  return `<div class="request-effect${more>0||long.length?' is-warning':''}"><h3>אם נאשר</h3><ul>${lines.map(line=>`<li>${line}</li>`).join('')}</ul></div>`
-}
-
 // Names and hours of people who pass the usual limit.
 function longList(passed) {
   return passed.slice(0,4).map(({person,start,stop})=>`${displayName(person)} (${dateSpan(new Date(start).toISOString().slice(0,10))}, ${hours.format((stop-start)/3600000)} שעות)`).join(', ')+
@@ -780,8 +779,8 @@ function renderWorkspace(view,account,context,params) {
       <button class="primary" name="answer" value="accepted">אישור השתתפות</button><button name="answer" value="declined">דחיית הזימון</button></form></article>`).join('')
     const answered=params?.get('answered')
     const feedback=answered==='accepted'?'<p role="status">השתתפותך אושרה והפעילות מופיעה בלוח האישי.</p>':answered==='declined'?'<p role="status">הזימון נדחה והמארגן קיבל עדכון.</p>':''
-    return feedback+pending+'<form class="list-toolbar" method="post" action="/notifications/read"><button>סימון הכל כנקרא</button></form><div class="notice-list">'+
-      (notices.map(n=>`<article class="account-row${n.read_at?'':' unread'}"><p>${esc(n.message)}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small><bdi>${utcStamp(n.created_at)}</bdi></small></article>`).join('')||'<p class="empty">אין התראות בחשבון.</p>')+'</div>'
+    return feedback+pending+'<div class="notice-list">'+
+      (notices.map(n=>`<article class="account-row${n.read_at?'':' unread'}"><p>${noticeText(n.message)}${n.request?` <a href="/requests#request-${n.request.id}">${n.request.account_id===account.id?'לבקשה':`לבקשה של ${displayName(n.request)}`}</a>`:''}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small><bdi>${utcStamp(n.created_at)}</bdi></small></article>`).join('')||'<p class="empty">אין התראות בחשבון.</p>')+'</div>'
   }
   if(view==='requests'){
     const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
@@ -806,19 +805,25 @@ function renderWorkspace(view,account,context,params) {
       const over=r.returns_at<=now
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final',own=!r.cancelled&&ownTeamReview(context,r)
       const deputy=deputyCanReview(context,r)
+      const mine=!over&&(first||deputy||final||own)
+      const effect=mine&&shown===r.id?workspace.leaveEffect(account.id,context,r):null
+      const warnings=effect?.token?effectWarnings(effect):[]
+      // With a warning, the approval takes a second step in which the warning is confirmed.
+      const approval=label=>effect?.blocked?'':effect?.token?`<details class="risky-approval"><summary>${label}</summary><input type="hidden" name="confirmed" value="${effect.token}">
+        <p>האישור ישפיע על הצוות כמו שכתוב באזהרה. לאשר בכל זאת?</p><button class="danger" name="decision" value="approve">כן, לאשר בכל זאת</button></details>`:
+        `<button class="primary" name="decision" value="approve">${label}</button>`
       const buttons=[
-        !over&&(first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
+        !over&&(first||deputy)&&context.rights.includes('approve')?approval('אישור סופי'):'',
         !over&&first?'<button name="decision" value="forward"'+(context.rights.includes('approve')?'':' class="primary"')+'>המלצה לאישור והעברה למנהל הראשי</button>':'',
-        !over&&own?'<button class="primary" name="decision" value="approve">אישור</button>':'',
-        !over&&final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
+        !over&&own?approval('אישור'):'',
+        !over&&final?approval('אישור סופי'):'',
       ].join('')
       // Rejecting has a form of its own, so Enter in the reason field can never approve.
       const review=content=>`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}">${content}</form>`
       const refusal=(first||deputy||final||own)&&context.rights.includes('reject')?`<details class="reject-request"><summary>דחייה</summary>${review(`<label>סיבת הדחייה (לא חובה)<input name="rejection" maxlength="300" autocomplete="off"></label>
         <p class="muted">הסיבה תוצג למגיש הבקשה ולמנהלים.</p><button class="danger" name="decision" value="reject">אישור הדחייה</button>`)}</details>`:''
-      const effect=!buttons||shown!==r.id?'':renderEffect(workspace.approvalEffect(account.id,r.id))
-      const ask=buttons&&shown!==r.id?`<p><a href="/requests?effect=${r.id}${selected==='all'?'':'&amp;filter='+selected}#request-${r.id}">מה ישתנה בלוח אם נאשר?</a></p>`:''
-      const controls=buttons||refusal?`${effect}${ask}<div class="controls request-decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
+      const ask=mine&&shown!==r.id?`<p><a data-effect href="/requests?effect=${r.id}${selected==='all'?'':'&amp;filter='+selected}#request-${r.id}">בדיקה אם יחסרו לוחמים</a></p>`:''
+      const controls=buttons||refusal?`${ask}<div class="controls request-decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
       const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
       const history=requestSteps(workspace.history(r.id)).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
       const next=workspace.waitingFor(r)
@@ -826,7 +831,7 @@ function renderWorkspace(view,account,context,params) {
       const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
       const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
       const status=r.cancelled?'cancelled':r.status
-      return `<article class="panel request" id="request-${r.id}"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${absenceSpan(r)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
+      return `<article class="panel request" id="request-${r.id}"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${absenceSpan(r)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?renderEffect(effect,warnings):''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
     }).join('')
     return `${submit}<nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
   }
@@ -915,8 +920,7 @@ const workspacePosts={
   '/events/dismiss':{view:'events',ownerOnly:true,update:(account,context,data)=>workspace.dismissStaffing(account.id,data)},
   '/events/replace':{view:'events',update:(account,context,data)=>workspace.replaceParticipant(account.id,data)},
   '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
-  '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)},
-  '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}
+  '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)}
 }
 return async function handle(req,res,url,sessionHash,session) {
   const path=url.pathname
@@ -929,7 +933,7 @@ return async function handle(req,res,url,sessionHash,session) {
   if(req.method==='GET'){
     if(path==='/activity-alerts'){
       if(!account)return res.writeHead(401).end()
-      return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}).end(actionAlerts(account,workspace.context(account.id)))
+      return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Unread':workspace.unread(account.id)}).end(actionAlerts(account,workspace.context(account.id)))
     }
     if(path==='/people/find'){
       const rows=account&&findPeople(account,workspace.context(account.id),url.searchParams)
@@ -957,7 +961,10 @@ return async function handle(req,res,url,sessionHash,session) {
       if(path==='/events'&&!hasEvents(workspace.context(account.id)))return redirect(res,'/calendar?scope=personal')
       if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
       if(path==='/requests')workspace.readRequests(account.id,workspace.context(account.id))
-      return respond(res,200,path.slice(1),'',account,url.searchParams)
+      respond(res,200,path.slice(1),'',account,url.searchParams)
+      // This visit still marks the new rows. The count starts again from the next notice.
+      if(path==='/notifications')workspace.readNotifications(account.id)
+      return
     }
     if(path==='/login'||path==='/register'||pilot&&path==='/join')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
   }
@@ -1046,6 +1053,8 @@ return async function handle(req,res,url,sessionHash,session) {
         if(error)query=new URLSearchParams({transferPerson:data.get('accountId')||''})
         else return redirect(res,`/people?openTeam=${encodeURIComponent(data.get('team'))}#team-${encodeURIComponent(data.get('team'))}`)
       }
+      // A refused decision shows the request again together with its warning.
+      if(error&&path==='/requests/review')query=new URLSearchParams({effect:data.get('requestId')||''})
       return error?respond(res,400,view,error,account,query||(['/tasks','/events','/requests'].includes(path)?data:undefined)):
         redirect(res,'/'+view+(query?'?'+query:''))
     }

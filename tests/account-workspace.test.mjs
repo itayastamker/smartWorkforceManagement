@@ -21,6 +21,12 @@ function fixture(t) {
 const data=values=>new URLSearchParams(values)
 const absence=data({start:'2090-04-05',end:'2090-04-06',reason:'Synthetic course'})
 
+// Approves a request as the page does, with the confirmation that a warning asks for.
+const approve=(w,actor,requestId)=>{
+  const context=w.context(actor),effect=w.leaveEffect(actor,context,w.requests(actor,context).find(row=>row.id===requestId))
+  return w.decide(actor,context,data({requestId,decision:'approve',confirmed:effect.token}))
+}
+
 test('confirmed event reserves rest and shift hours for both automatic and manual staffing until cancelled',t=>{
   const {workspace:w}=fixture(t)
   const owner=w.context('owner'),manager=w.context('manager')
@@ -178,7 +184,7 @@ test('civilian staffing respects overlapping demand, rest, approved leave and pe
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
   assert.match(calendar('employee','personal'),/Office coverage/)
-  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(approve(w,'owner',1),undefined)
   assert.equal((calendar('owner','all').match(/חסרים לשיבוץ: 1/g)||[]).length,3)
   assert.doesNotMatch(calendar('employee','personal'),/Office coverage/)
   assert.equal(w.cancelRequest('employee',data({requestId:1})),undefined)
@@ -493,7 +499,7 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.requests('employee',w.context('employee'))[0].status,'approved')
   assert.equal(w.unread('owner'),1)
-  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\/04\/2090.*manager Sample/)
+  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\.04\.2090.*manager Sample/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
   // A new appointment starts without the right.
   assert.equal(w.canApprove('manager'),false)
@@ -795,7 +801,7 @@ test('the history says what each person did, and an open request names who it wa
   assert.ok(w.decide('manager',manager,data({requestId:1,decision:'reject'})))
   assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
   assert.equal(waiting(),null)
-  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05/04/2090 00:00, חזרה 07/04/2090 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
+  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05.04.2090 בשעה 00:00, חזרה 07.04.2090 בשעה 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
 })
 
 test('a team average counts everyone who can be assigned and keeps sleep standby apart',()=>{

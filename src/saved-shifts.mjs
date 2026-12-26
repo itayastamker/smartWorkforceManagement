@@ -210,25 +210,6 @@ export function savedShifts(db,workspace,clock) {
   // People over the usual limit from now on, by team. It happens only where a place would otherwise stay open.
   const passedLimits=context=>stretches(context,{from:stamp(now()).slice(0,10),after:now()})
 
-  // What the schedule would become now, compared with the saved one: who moves, open places and long stretches.
-  function effect(person,team) {
-    const planned=plan(),problems=problemsIn(planned),changed=compare(planned),moment=now()
-    const missing=rows=>rows.reduce((sum,row)=>sum+row.missing,0)
-    const open=missing(db.prepare('SELECT missing FROM saved_shifts WHERE starts>? AND team_id=?').all(moment,team))
-    const opened=planned.filter(shift=>shift.start>moment&&shift.task.team_id===team)
-    const name=db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?")
-    const moved=new Set(changed.flatMap(row=>[...row.before.filter(id=>!row.after.includes(id)),...row.after.filter(id=>!row.before.includes(id))]))
-    moved.delete(person)
-    const limits=stretchLimits(workspace.tasks(everything).filter(task=>task.team_id===team)),long=new Set()
-    if(limits)for(const shift of opened)for(const {id} of shift.people){
-      const own=stretchesOf(planned.filter(item=>item.start>moment&&item.people.some(one=>one.id===id)),limits.least)
-      if(own.some(({start,stop})=>stop-start>limits.longest))long.add(id)
-    }
-    return {refused:problems.length>0,shifts:changed.length,before:open,after:missing(opened),
-      places:opened.filter(shift=>shift.missing).slice(0,3).map(shift=>({title:shift.task.title,starts:shift.start,stops:shift.stop,missing:shift.missing})),
-      moved:[...moved].map(id=>name.get(id).name),long:[...long].map(id=>name.get(id).name),limit:limits?.longest}
-  }
-
   // Call inside the transaction that changed the schedule.
   function sync(actor,action,proposed=plan(),notify=Boolean(actor)) {
     const moment=now(),planned=checked(proposed)
@@ -313,5 +294,5 @@ export function savedShifts(db,workspace,clock) {
 
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
-  return {outdated,stretches,passedLimits,effect,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {outdated,stretches,passedLimits,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }
