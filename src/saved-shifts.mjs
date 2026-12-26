@@ -1,0 +1,98 @@
+import { planCivilianShifts } from './workspace-calendar.mjs'
+
+// Schedule times are local wall-clock values stored as if they were UTC.
+const wallClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'medium'})
+export const localNow=(now=Date.now())=>Date.parse(wallClock.format(now).replace(' ','T')+'Z')
+
+const everything={role:'owner'}
+const dayBefore=date=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10)
+const keyOf=row=>`${row.task_id}:${row.starts}:${row.stops}`
+const sameList=(a,b)=>a.length===b.length&&a.every(id=>b.includes(id))
+const parse=row=>({...row,people:JSON.parse(row.people)})
+
+export function savedShifts(db,workspace,clock) {
+  const now=()=>localNow(clock())
+  const record=db.prepare('INSERT INTO shift_changes(actor_id,action,team_id,task_id,starts,stops,before,after) VALUES (?,?,?,?,?,?,?,?)')
+  const log=(actor,action,row,after)=>record.run(actor,action,row.team_id,row.task_id,row.starts,row.stops,
+    JSON.stringify(row.people),after?JSON.stringify(after):null)
+
+  // Shifts that have started keep their recorded people. Only later shifts are planned.
+  function plan(overrides=workspace.shiftOverrides(everything)) {
+    const moment=now()
+    const locked=db.prepare('SELECT * FROM saved_shifts WHERE starts<=?').all(moment).map(parse)
+    const tasks=workspace.tasks(everything).filter(task=>task.headcount)
+    if(!tasks.length)return []
+    const first=tasks[0].start_date
+    const last=tasks.reduce((end,task)=>task.end_date>end?task.end_date:end,first)
+    return planCivilianShifts(tasks,workspace.roster(everything),
+      workspace.approvedAbsences(null,everything,first,last),last,overrides,
+      workspace.eventAssignments(everything,dayBefore(first),last),locked)
+  }
+
+  // Call inside the transaction that changed the schedule.
+  function sync(actor,action,planned=plan()) {
+    const moment=now()
+    const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
+    db.prepare('DELETE FROM saved_shifts WHERE starts>?').run(moment)
+    const save=db.prepare('INSERT INTO saved_shifts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    const current=new Map()
+    for(const shift of planned){
+      const people=shift.people.map(person=>person.id)
+      save.run(shift.task.id,shift.date,shift.start,shift.stop,shift.task.team_id,shift.task.title,
+        Number(Boolean(shift.task.all_present)),Number(Boolean(shift.pinned)),shift.required,shift.missing,
+        shift.excused,shift.night,JSON.stringify(people))
+      current.set(`${shift.task.id}:${shift.start}:${shift.stop}`,people)
+    }
+    for(const row of previous){
+      const after=current.get(keyOf(row))
+      if(!after||!sameList(row.people,after))log(actor,action,row,after)
+    }
+  }
+
+  function list(context,{team=null,from='0001-01-01',end='9999-12-31'}={}) {
+    const moment=now()
+    const people=new Map(db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role FROM accounts a
+      LEFT JOIN account_memberships m ON m.account_id=a.id`).all().map(person=>[person.id,person]))
+    return db.prepare(`SELECT s.*,t.name AS team_name FROM saved_shifts s JOIN account_teams t ON t.id=s.team_id
+      WHERE s.date>=? AND s.date<=? AND (?='owner' OR s.team_id=?) AND (? IS NULL OR s.team_id=?)
+        AND s.team_id NOT IN (SELECT team_id FROM account_team_archives)
+      ORDER BY s.starts,s.all_present DESC,s.task_id`)
+      .all(from,end,context.role,context.team?.team_id??null,team,team).map(row=>({
+        task:{id:row.task_id,title:row.title,team_id:row.team_id,team_name:row.team_name,all_present:Boolean(row.all_present)},
+        date:row.date,start:row.starts,stop:row.stops,night:row.night,required:row.required,missing:row.missing,
+        excused:row.excused,manual:Boolean(row.manual),locked:row.starts<=moment,
+        people:JSON.parse(row.people).map(id=>({...people.get(id),team_id:row.team_id,team_name:row.team_name}))
+      }))
+  }
+
+  // A manager may correct who worked a shift that already started. Rest rules no longer apply, overlaps still do.
+  function correct(actor,context,shift,people) {
+    const members=workspace.roster(context).filter(person=>person.team_id===shift.task.team_id).map(person=>person.id)
+    const known=new Set([...members,...shift.people.map(person=>person.id)])
+    if(people.length>shift.required||people.some(id=>!known.has(id)))return 'אפשר לבחור עובדים מהצוות, עד הכמות הנדרשת למשבצת.'
+    const overlapping=db.prepare('SELECT people FROM saved_shifts WHERE starts<? AND stops>? AND NOT (task_id=? AND starts=? AND stops=?)')
+      .all(shift.stop,shift.start,shift.task.id,shift.start,shift.stop).flatMap(row=>JSON.parse(row.people))
+    if(people.some(id=>overlapping.includes(id)))return 'אחד העובדים רשום במשבצת אחרת באותו זמן.'
+    const before=shift.people.map(person=>person.id)
+    if(sameList(before,people))return
+    db.prepare('UPDATE saved_shifts SET people=?,missing=?,manual=1 WHERE task_id=? AND starts=? AND stops=?')
+      .run(JSON.stringify(people),shift.required-people.length,shift.task.id,shift.start,shift.stop)
+    // The recorded people replace any earlier manual choice for this shift.
+    db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(shift.task.id,shift.start,shift.stop)
+    log(actor,'correction',{team_id:shift.task.team_id,task_id:shift.task.id,starts:shift.start,stops:shift.stop,people:before},people)
+    sync(actor,'correction')
+  }
+
+  function changes(shift) {
+    const names=new Map(db.prepare("SELECT id,trim(first_name||' '||last_name) AS name FROM accounts").all().map(row=>[row.id,row.name]))
+    return db.prepare('SELECT * FROM shift_changes WHERE task_id=? AND starts=? AND stops=? ORDER BY id DESC LIMIT 20')
+      .all(shift.task.id,shift.start,shift.stop).map(row=>({
+        action:row.action,at:Date.parse(row.created_at.replace(' ','T')+'Z'),actor:names.get(row.actor_id)||'',
+        before:JSON.parse(row.before).map(id=>names.get(id)),after:JSON.parse(row.after||'[]').map(id=>names.get(id))
+      }))
+  }
+
+  // Databases from before shifts were saved have nothing to read until the first plan is stored.
+  const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
+  return {plan,sync,list,correct,changes,needsImport}
+}

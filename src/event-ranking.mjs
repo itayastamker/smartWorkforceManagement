@@ -1,4 +1,3 @@
-import { scopedShifts } from './workspace-calendar.mjs'
 import { parseDateInput,parseTimeInput } from './date-time-input.mjs'
 
 const hour=3600000
@@ -23,8 +22,7 @@ export function rankStaff(db,workspace,actor,data){
     if(a<end&&b>start)p.reason='חפיפה עם שיבוץ קיים'
     else if(!p.reason&&a<end+8*hour&&b>start-8*hour)p.reason='פחות מ־8 שעות מנוחה'
   }
-  const tasks=workspace.tasks(context).filter(t=>t.team_id===team)
-  for(const shift of scopedShifts(workspace,actor,context,tasks,until))
+  for(const shift of workspace.savedShifts(context,{team,from:dateOf(since-day),end:until}))
     for(const person of shift.people)record(person.id,shift.start,shift.stop)
   const events=db.prepare(`SELECT e.start_at,e.end_at,p.account_id FROM account_events e
     LEFT JOIN event_participants p ON p.event_id=e.id WHERE e.team_id=? AND e.cancelled_at IS NULL

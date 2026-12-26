@@ -1,7 +1,7 @@
 import { permissions } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
-import { scopedShifts } from './workspace-calendar.mjs'
+import { savedShifts } from './saved-shifts.mjs'
 export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',reassigned:'הועברה לבדיקה בצוות החדש'}
 const photoMatches=(type,bytes)=>{
   if(type==='image/png')return bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
@@ -10,7 +10,7 @@ const photoMatches=(type,bytes)=>{
   return false
 }
 
-export function accountWorkspace(db) {
+export function accountWorkspace(db,clock=Date.now) {
   const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
   const rights=permissions(db)
   const deputySeat=db.prepare('SELECT 1 FROM team_deputies WHERE team_id=? AND account_id=?')
@@ -47,10 +47,22 @@ export function accountWorkspace(db) {
     try {const result=callback();db.exec('COMMIT');return result}
     catch(error){db.exec('ROLLBACK');throw error}
   }
-  return {
+  // Save the resulting schedule in the same transaction as the change that caused it.
+  function reschedule(actor,action,callback) {
+    return atomic(()=>{
+      const error=callback()
+      if(!error)shifts.sync(actor,action)
+      return error
+    })
+  }
+  const workspace={
+    savedShifts:(context,range)=>shifts.list(context,range),
+    shiftChanges:shift=>shifts.changes(shift),
+    syncShifts:(actor,action)=>shifts.sync(actor,action),
+    importShifts(){atomic(()=>{if(shifts.needsImport())shifts.sync(null,'import')})},
     appointManager(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
-      return atomic(()=>{
+      return reschedule(actor,'roster',()=>{
         if(owner.get()?.account_id!==actor||!activeTeam.get(team)||id===null)return 'אין הרשאה למנות מנהל.'
         const prior=managerFor.get(team)?.account_id||''
         if(prior!==data.get('previousManager'))return 'מנהל המסגרת השתנה. יש לרענן את הדף.'
@@ -184,22 +196,26 @@ export function accountWorkspace(db) {
     archiveTeam(actor,data) {
       const team=Number(data.get('teamId'))
       if(owner.get()?.account_id!==actor||!Number.isSafeInteger(team))return 'אין הרשאה למחוק את הצוות.'
-      const result=db.prepare(`INSERT INTO account_team_archives(team_id,actor_id) SELECT id,? FROM account_teams t
-        WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_memberships WHERE team_id=t.id)
-        ON CONFLICT(team_id) DO NOTHING`).run(actor,team)
-      if(!result.changes)return 'הצוות אינו זמין למחיקה. אם עדיין יש בו אנשים, יש להעביר אותם תחילה.'
+      return reschedule(actor,'team',()=>{
+        const result=db.prepare(`INSERT INTO account_team_archives(team_id,actor_id) SELECT id,? FROM account_teams t
+          WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_memberships WHERE team_id=t.id)
+          ON CONFLICT(team_id) DO NOTHING`).run(actor,team)
+        if(!result.changes)return 'הצוות אינו זמין למחיקה. אם עדיין יש בו אנשים, יש להעביר אותם תחילה.'
+      })
     },
     restoreTeam(actor,data) {
       const team=Number(data.get('teamId'))
       if(owner.get()?.account_id!==actor||!Number.isSafeInteger(team))return 'אין הרשאה לשחזר את הצוות.'
-      if(!db.prepare('DELETE FROM account_team_archives WHERE team_id=?').run(team).changes)return 'הצוות לא נמצא בארכיון.'
+      return reschedule(actor,'team',()=>{
+        if(!db.prepare('DELETE FROM account_team_archives WHERE team_id=?').run(team).changes)return 'הצוות לא נמצא בארכיון.'
+      })
     },
     changeMembership(actor,data,transfer=false) {
       const id=data.get('accountId'),team=Number(data.get('team')),role=data.get('role')
       const administrator=owner.get()?.account_id
       if(administrator!==actor||id===administrator)return 'אין הרשאה לשנות את השיוך של החשבון הזה.'
       if(!Number.isSafeInteger(team)||!['employee','manager'].includes(role))return 'יש לבחור צוות ותפקיד תקינים.'
-      return atomic(()=>{
+      return reschedule(actor,'roster',()=>{
         if(!activeTeam.get(team)||!db.prepare('SELECT 1 FROM accounts WHERE id=?').get(id))return 'הצוות או החשבון לא נמצאו.'
         const current=membership.get(id),lead=managerFor.get(team)
         if(transfer&&(!current||String(current.team_id)!==data.get('previousTeam')||current.role!==data.get('previousRole')))return 'השיוך השתנה. פתחו את הפרופיל מחדש לפני השמירה.'
@@ -293,7 +309,7 @@ export function accountWorkspace(db) {
       const windowHours=(Date.parse((mode==='daily'?start+'T'+toTime:endAt)+'Z')-Date.parse(startAt+'Z'))/3600000
       if(allPresent&&(windowHours>8||mode==='continuous'&&start!==end))return 'השתתפות כל הצוות אפשרית בחלון של עד 8 שעות בתוך אותו יום, או בחלון כזה שחוזר מדי יום.'
       if(Date.parse(end)-Date.parse(start)>365*86400000)return 'אפשר לשבץ משימה בטווח של עד 366 ימים.'
-      return atomic(()=>{
+      return reschedule(id,'task',()=>{
         // Existing task rows keep the daily envelope; continuous tasks have exact endpoints in their own table.
         const times=mode==='daily'?[fromTime,toTime]:['00:00','24:00']
         const task=editId===null?db.prepare(`INSERT INTO account_tasks(team_id,title,start_date,end_date,start_time,end_time,created_by)
@@ -332,12 +348,14 @@ export function accountWorkspace(db) {
       const headcount=Number(staffing)
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('staff'))return 'אין הרשאה לעדכן את המשימה.'
       if(!/^\d+$/.test(staffing)||headcount<1||headcount>20)return 'יש לבחור בין 1 ל־20 עובדים למשמרת.'
-      const result=db.prepare(`INSERT INTO account_task_staffing(task_id,headcount)
-        SELECT id,? FROM account_tasks WHERE id=? AND cancelled_at IS NULL
-          AND (?='owner' OR team_id=?) AND team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND julianday(end_date)-julianday(start_date)<=365
-        ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(headcount,id,context.role,context.team?.team_id??null)
-      if(!result.changes)return 'יש לבחור משימה פעילה של הצוות שלך, בטווח של עד 366 ימים.'
+      return reschedule(context.accountId,'staffing',()=>{
+        const result=db.prepare(`INSERT INTO account_task_staffing(task_id,headcount)
+          SELECT id,? FROM account_tasks WHERE id=? AND cancelled_at IS NULL
+            AND (?='owner' OR team_id=?) AND team_id NOT IN (SELECT team_id FROM account_team_archives)
+            AND julianday(end_date)-julianday(start_date)<=365
+          ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(headcount,id,context.role,context.team?.team_id??null)
+        if(!result.changes)return 'יש לבחור משימה פעילה של הצוות שלך, בטווח של עד 366 ימים.'
+      })
     },
     shiftOverrides(context) {
       return db.prepare(`SELECT o.* FROM account_shift_overrides o JOIN account_tasks t ON t.id=o.task_id
@@ -350,17 +368,19 @@ export function accountWorkspace(db) {
       const date=parseDateInput(data.get('shiftDate')||data.get('date'))
       if(!date||![taskId,starts,stops].every(Number.isSafeInteger)||taskId<1||stops<=starts)return 'המשבצת אינה זמינה.'
       return atomic(()=>{
-        const tasks=this.tasks(context)
-        const existing=this.shiftOverrides(context)
-        const same=row=>row.task_id===taskId&&row.starts===starts&&row.stops===stops
-        const others=existing.filter(row=>!same(row))
+        const matches=shift=>shift.task.id===taskId&&shift.start===starts&&shift.stop===stops&&shift.date===date
+        const saved=this.savedShifts(context,{from:date,end:date}).find(matches)
+        if(!saved)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
+        if(saved.task.all_present)return 'משבצת לכל הצוות נקבעת אוטומטית.'
         const clear=data.get('reset')==='1'
         const people=[...new Set(data.getAll('person'))]
+        if(saved.locked)return clear?'המשבצת כבר התחילה ולכן השיבוץ שלה נעול.':shifts.correct(actor,context,saved,people)
+        const same=row=>row.task_id===taskId&&row.starts===starts&&row.stops===stops
+        const others=this.shiftOverrides({role:'owner'}).filter(row=>!same(row))
         const proposed={task_id:taskId,starts,stops,people}
-        const planned=scopedShifts(this,actor,context,tasks,date,clear?others:[...others,proposed])
-          .find(shift=>shift.task.id===taskId&&shift.start===starts&&shift.stop===stops&&shift.date===date)
+        const schedule=shifts.plan(clear?others:[...others,proposed])
+        const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
-        if(planned.task.all_present)return 'משבצת לכל הצוות נקבעת אוטומטית.'
         const rest=8*3600000
         if(!clear&&(planned.pinned.length!==people.length||others.some(row=>
           starts<row.stops+rest&&row.starts<stops+rest&&row.people.some(person=>people.includes(person)))))
@@ -368,14 +388,17 @@ export function accountWorkspace(db) {
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)
         else db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
           ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`).run(taskId,starts,stops,JSON.stringify(people))
+        shifts.sync(actor,'staffing',schedule)
       })
     },
     cancelTask(context,data) {
       const id=Number(data.get('taskId'))
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('deleteTask'))return 'אין הרשאה להסיר את המשימה.'
-      const result=db.prepare(`UPDATE account_tasks SET cancelled_at=CURRENT_TIMESTAMP
-        WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
-      if(!result.changes)return 'המשימה כבר אינה פעילה או שאינה שייכת לצוות שלך.'
+      return reschedule(context.accountId,'task',()=>{
+        const result=db.prepare(`UPDATE account_tasks SET cancelled_at=CURRENT_TIMESTAMP
+          WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
+        if(!result.changes)return 'המשימה כבר אינה פעילה או שאינה שייכת לצוות שלך.'
+      })
     },
     pendingInvites(id){
       return db.prepare(`SELECT e.*,a.first_name,a.last_name FROM event_replies r JOIN account_events e ON e.id=r.event_id
@@ -388,7 +411,7 @@ export function accountWorkspace(db) {
     replyToInvite(id,data){
       const eventId=Number(data.get('eventId')),answer=data.get('answer')
       if(!['accepted','declined'].includes(answer))return 'יש לבחור אישור או דחייה.'
-      return atomic(()=>{
+      return reschedule(id,'event',()=>{
         const event=this.pendingInvites(id).find(e=>e.id===eventId)
         if(!event)return 'הזימון כבר נענה או בוטל.'
         if(answer==='accepted'){
@@ -457,7 +480,7 @@ export function accountWorkspace(db) {
       const startAt=start+'T'+from,endAt=end+'T'+to
       if(startAt>=endAt)return 'שעת הסיום צריכה להיות אחרי שעת ההתחלה.'
       if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
-      return atomic(()=>{
+      return reschedule(id,'event',()=>{
         const current=this.context(id)
         if(current.role!=='owner'&&current.team?.team_id!==team)return 'אין הרשאה לצוות הזה.'
         const draft=data.get('draft')
@@ -509,7 +532,7 @@ export function accountWorkspace(db) {
     cancelEvent(context,data) {
       const id=Number(data.get('eventId'))
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('cancelEvent'))return 'אין הרשאה להסיר את הפעילות.'
-      return atomic(()=>{
+      return reschedule(context.accountId,'event',()=>{
         const result=db.prepare(`UPDATE account_events SET cancelled_at=CURRENT_TIMESTAMP
         WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?) RETURNING *`).get(id,context.role,context.team?.team_id??null)
         if(!result)return 'הפעילות כבר אינה מוצגת או שאינה שייכת לצוות שלך.'
@@ -584,12 +607,13 @@ export function accountWorkspace(db) {
           notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · ${deputy?'סגן':'מנהל'}: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
         }
         if(next==='final')notify([owner.get()?.account_id],id,request,'בקשת היעדרות ממתינה לאישור סופי.')
+        if(next==='approved')shifts.sync(id,'leave')
       })
     },
     cancelRequest(id,data) {
       const request=Number(data.get('requestId'))
       if(!Number.isSafeInteger(request))return 'בקשה לא תקינה.'
-      return atomic(()=>{
+      return reschedule(id,'leave',()=>{
         const row=db.prepare(`SELECT team_id,status FROM account_requests WHERE id=? AND account_id=? AND status IN ('review','final','approved')`).get(request,id)
         if(!row||!db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?) ON CONFLICT DO NOTHING').run(request).changes)
           return 'הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
@@ -598,4 +622,6 @@ export function accountWorkspace(db) {
       })
     }
   }
+  const shifts=savedShifts(db,workspace,clock)
+  return workspace
 }
