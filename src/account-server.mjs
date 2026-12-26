@@ -9,7 +9,7 @@ import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from 
 import { accountWorkspace, requestLabels, requestSteps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { absenceSpan, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { balanceSummary, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -344,6 +344,36 @@ function workloadControls(params,period,teams,scope,first,last,invalid){
   </section>`
 }
 
+const averageHours=new Intl.NumberFormat('he-IL',{maximumFractionDigits:1})
+
+// The top of the report: what a manager can act on in this period.
+function workloadSummary({groups,open,covered,needed,participants,calendar}){
+  const number=value=>`<bdi dir="ltr">${value}</bdi>`
+  const tile=(label,value,note='')=>`<div><dt>${label}</dt><dd>${value}${note?` <small>${note}</small>`:''}</dd></div>`
+  const missing=[...open.values()].reduce((sum,count)=>sum+count,0)
+  const tiles=needed?[tile('מקומות פנויים בתקופה',missing&&calendar?`<a href="${calendar}">${number(missing)}</a>`:number(missing),
+    !missing?'כל המשמרות מאוישות':groups.length>1?[...open].map(([name,count])=>`${esc(name)}: ${count}`).join(', '):'')]:[]
+  const spread=groups.map(({name,members})=>({name,...teamLoad(members)})).filter(load=>load.people>1&&load.high>0)
+    .sort((a,b)=>b.high-b.low-a.high+a.low)
+  if(spread.length){
+    const [{name,low,high}]=spread,between=`בין ${number(hours.format(low))} ל־${number(hours.format(high))} שעות לאדם`
+    tiles.push(high-low<0.01?tile('פער בין אנשים באותו צוות','אין','השעות שוות'):
+      groups.length>1?tile('הפער הגדול ביותר בתוך צוות',esc(name),between):
+        tile('פער בין אנשי הצוות',`${number(hours.format(high-low))} שעות`,between))
+  }
+  tiles.push(needed?tile('איוש משמרות',number(`${covered} / ${needed}`)):tile('משתתפים',number(participants)))
+  return `<dl class="wl-stats">${tiles.join('')}</dl>`
+}
+
+// Teams do different tasks, so each row describes one person in that team and not a sum to compare between teams.
+function teamFigures(members){
+  const {average,tasks,standby,events,low,high}=teamLoad(members)
+  const parts=[['משימות',tasks],['כוננות עם שינה',standby],['פעילויות',events]].filter(([,value])=>value>0)
+  return `<span class="wl-average"><small>ממוצע לאדם</small> <span><bdi>${averageHours.format(average)}</bdi> שעות</span>
+      ${parts.length>1?`<small>${parts.map(([label,value])=>`${label} ${averageHours.format(value)}`).join(' · ')}</small>`:''}</span>
+    <span class="wl-range"><span><small>הכי מעט</small> <bdi>${hours.format(low)}</bdi></span> <span><small>הכי הרבה</small> <bdi>${hours.format(high)}</bdi></span></span>`
+}
+
 function renderWorkload(account,context,params){
   const custom=params?.get('mode')==='range'
   const period=calendarPeriod(custom?null:params)
@@ -366,7 +396,7 @@ function renderWorkload(account,context,params){
   }
   const controls=workloadControls(params,period,teams,scope,first,last,invalid)
   if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
-  const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,oneShift}=workloadTotals(workspace,account,context,first,last,team)
+  const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,open,oneShift}=workloadTotals(workspace,account,context,first,last,team)
   const track=(day,night,extra,max,sleep=0)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i><i class="sleep" style="width:${sleep/max*100}%"></i></span>`
   const byTeam=new Map()
   for(const total of entries){
@@ -400,7 +430,7 @@ function renderWorkload(account,context,params){
       row('החופש הקצר ביותר בין רצפים',members.map(member=>member.off).filter(off=>off!==null),false,`לפחות ${least/3600000} שעות`)
   }
   const balanceTable=(id,members)=>{
-    const measures=personal?[]:balanceSummary(members,oneShift.get(id))
+    const measures=personal?[]:balanceSummary(members.filter(total=>total.assignable),oneShift.get(id))
     if(!measures.length)return ''
     const value=number=>`<bdi>${hours.format(number)}</bdi>`
     const note=({kind,low,high,even})=>kind==='night'&&!high?`אין משמרות פעילות בין <bdi dir="ltr">${nightStartClock}</bdi> ל־<bdi dir="ltr">${nightEndClock}</bdi>`:
@@ -421,7 +451,7 @@ function renderWorkload(account,context,params){
     return `<details class="workload-team ${teamTone(members[0].person.team_id)}"${team||personal?' open':''}>
       <summary class="wl-disclosure">
         <span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
-        ${totalHours?`${split(sum,night,extra,largest,sleep)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:''}
+        ${!totalHours?'':personal?`${split(sum,night,extra,largest,sleep)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:teamFigures(members)}
         <span class="wl-toggle" aria-hidden="true"></span>
       </summary>
       <div class="wl-table"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
@@ -439,13 +469,11 @@ function renderWorkload(account,context,params){
   const rows=planned.map(({task,hours:duration})=>
     `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="wl-bars">${track(duration,0,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`).join('')
   const assignedCount=new Set(entries.filter(total=>total.hours>0).map(total=>total.person.id)).size
-  const summary=personal||!totalHours&&!needed?[]:[
-    ['שעות משובצות',hours.format(totalHours),standbyHours?`מתוכן ${hours.format(standbyHours)} כוננות עם שינה`:''],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
-    needed?['איוש משמרות',`${covered} / ${needed}`]:['משתתפים',assignedCount]]
+  const calendar=custom?'':esc('/calendar?'+new URLSearchParams({mode:period.mode,date:first,...team?{scope}:{}}))
+  const summary=personal||!totalHours&&!needed?'':workloadSummary({groups,open,covered,needed,participants:assignedCount,calendar})
   return `<div class="wl-report">
     ${controls}${replanned}
-    ${summary.length?`<dl class="wl-stats">${summary.map(([label,value,note])=>
-      `<div><dt>${label}</dt><dd><bdi dir="ltr">${value}</bdi>${note?` <small>${note}</small>`:''}</dd></div>`).join('')}</dl>`:''}
+    ${summary}
     <section class="wl-results">
       <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>
         ${totalHours&&!personal?'<p class="wl-hint">לחיצה על שם מציגה את השעות בכל משימה.</p>':''}${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}${standbyHours?'<span class="sleep">כוננות עם שינה</span>':''}</div>`:
