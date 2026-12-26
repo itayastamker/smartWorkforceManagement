@@ -659,11 +659,12 @@ export function workloadTotals(workspace,account,context,first,last,team){
     total.items.set(key,item)
   }
   for(const person of roster){
-    if((!team||person.team_id===team.id)&&(context.role!=='employee'||person.id===account.id))forPerson(person)
+    if((!team||person.team_id===team.id)&&(context.role!=='employee'||person.id===account.id))forPerson(person).assignable=true
   }
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
   let covered=0,needed=0,standbyHours=0
+  const open=new Map()
   // The largest share one shift can add to each measure, by team. People cannot always be closer than that.
   const oneShift=new Map()
   function measure(shift){
@@ -682,6 +683,8 @@ export function workloadTotals(workspace,account,context,first,last,team){
     measure(shift)
     covered+=shift.people.length
     needed+=shift.required
+    const missing=shift.required-shift.people.length
+    if(missing>0)open.set(shift.task.team_name,(open.get(shift.task.team_name)||0)+missing)
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
     for(const person of shift.people){
       if(context.role==='employee'&&person.id!==account.id)continue
@@ -716,7 +719,17 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
   const totalHours=entries.reduce((sum,total)=>sum+total.hours,0)
-  return {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,oneShift}
+  return {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,open,oneShift}
+}
+
+// What one person in a team carries. People who can be assigned but have no shifts count too.
+export function teamLoad(members){
+  const pool=members.filter(total=>total.assignable)
+  const people=pool.length?pool:members
+  const average=read=>people.reduce((sum,total)=>sum+read(total),0)/people.length
+  const all=people.map(total=>total.hours)
+  return {people:people.length,average:average(total=>total.hours),tasks:average(total=>total.hours-total.standby-total.eventHours),
+    standby:average(total=>total.standby),events:average(total=>total.eventHours),low:Math.min(...all),high:Math.max(...all)}
 }
 
 // The lowest and highest share in a team for each measure that planning keeps even, and whether one shift explains the gap.

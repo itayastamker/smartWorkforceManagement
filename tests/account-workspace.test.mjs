@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
-import { workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
+import { teamLoad, workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
 function fixture(t) {
@@ -796,4 +796,10 @@ test('the history says what each person did, and an open request names who it wa
   assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
   assert.equal(waiting(),null)
   assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05.04.2090 בשעה 00:00, חזרה 07.04.2090 בשעה 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
+})
+
+test('a team average counts everyone who can be assigned and keeps sleep standby apart',()=>{
+  const member=(hours,standby=0,eventHours=0,assignable=true)=>({hours,standby,eventHours,assignable})
+  assert.deepEqual(teamLoad([member(30,12),member(18,0,6),member(0),member(100,0,100,false)]),
+    {people:3,average:16,tasks:10,standby:4,events:2,low:0,high:30})
 })

@@ -127,6 +127,9 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.match(workload,/יום לתצוגה/)
   assert.match(workload,/Worker Synthetic<\/th>\s*<td class="wl-bars"><span class="workload-track"[^\n]*\s*<td><bdi>8<\/bdi><\/td>/)
   assert.match(workload,/איוש משמרות<\/dt><dd><bdi dir="ltr">1 \/ 2/)
+  assert.match(workload,/מקומות פנויים בתקופה<\/dt><dd><a href="\/calendar\?mode=day&amp;date=2090-04-05&amp;scope=team-2"><bdi dir="ltr">1</)
+  assert.match(workload,/ממוצע לאדם<\/small>[^\n]*שעות/)
+  assert.doesNotMatch(workload,/שעות משובצות|ממוצע לאדם ששובץ/)
   assert.equal((await request('/calendar/staffing',ownerCookie,{...selection,reset:'1'})).status,303)
   assert.match(await (await request(calendar+'&scope=personal',workerCookie)).text(),/Synthetic office coverage/)
   const defaultTask=await request('/tasks',ownerCookie,{title:'Default staffing',team:'2',mode:'daily',
