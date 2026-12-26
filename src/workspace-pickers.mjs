@@ -587,21 +587,26 @@ if(actionAlerts){
 const unchecked=document.querySelectorAll('.request [data-effect]')
 if(unchecked.length){
   let queue=Promise.resolve()
-  async function check(link){
+  async function check(link,label){
     const card=link.closest('.request')
     try{
       const response=await fetch(link.href)
-      if(!response.ok)return
+      if(!response.ok)throw Error('No answer')
       const page=new DOMParser().parseFromString(await response.text(),'text/html')
       const checked=page.getElementById(card.id)
       // A card that someone is already working in stays as it is. Its link still leads to the check.
-      if(checked&&!card.querySelector('details[open], :focus'))card.replaceWith(checked)
+      if(checked&&!checked.querySelector('[data-effect]')&&!card.querySelector('details[open], :focus'))return card.replaceWith(checked)
     }catch{ /* The link stays usable while offline. */ }
+    link.textContent=label
+    link.removeAttribute('aria-busy')
   }
   const seen=new IntersectionObserver(entries=>{
     for(const {target,isIntersecting} of entries)if(isIntersecting){
       seen.unobserve(target)
-      queue=queue.then(()=>check(target))
+      target.setAttribute('aria-busy','true')
+      const label=target.textContent
+      queue=queue.then(()=>check(target,label))
+      target.textContent='בודק אם יחסרו לוחמים…'
     }
   })
   for(const link of unchecked)seen.observe(link)

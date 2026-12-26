@@ -128,27 +128,56 @@ export function rotationLinks(tasks){
     .map(task=>[task.id,task.follows_task_id]))
 }
 
-// What one person is booked for, kept by day so that long schedules stay quick to search.
+// What one person is booked for, in order of time, so that long schedules stay quick to search.
 export class Diary {
-  #days=new Map()
-  #items=new Set()
-  add(item){
-    this.#items.add(item)
-    for(let day=Math.floor(item.start/millisPerDay);day<=Math.floor(item.stop/millisPerDay);day++){
-      if(!this.#days.has(day))this.#days.set(day,new Set())
-      this.#days.get(day).add(item)
+  #items=[]
+  #longest=0
+  // The place of the first item that starts at this moment or later.
+  #from(start){
+    let low=0,high=this.#items.length
+    while(low<high){
+      const middle=(low+high)>>1
+      if(this.#items[middle].start<start)low=middle+1
+      else high=middle
     }
+    return low
+  }
+  add(item){
+    let place=this.#from(item.start)
+    for(;this.#items[place]?.start===item.start;place++)if(this.#items[place]===item)return
+    this.#items.splice(place,0,item)
+    this.#longest=Math.max(this.#longest,item.stop-item.start)
   }
   delete(item){
-    this.#items.delete(item)
-    for(let day=Math.floor(item.start/millisPerDay);day<=Math.floor(item.stop/millisPerDay);day++)this.#days.get(day)?.delete(item)
+    for(let place=this.#from(item.start);this.#items[place]?.start===item.start;place++)
+      if(this.#items[place]===item)return void this.#items.splice(place,1)
   }
   // Everything close enough to matter for the rest before and after this shift.
   near(shift,margin=8*3600000){
-    const found=new Set()
-    for(let day=Math.floor((shift.start-margin)/millisPerDay);day<=Math.floor((shift.stop+margin)/millisPerDay);day++)
-      for(const item of this.#days.get(day)||[])found.add(item)
+    const found=[]
+    for(let place=this.#from(shift.start-margin-this.#longest);this.#items[place]?.start<=shift.stop+margin;place++)
+      if(this.#items[place].stop>=shift.start-margin)found.push(this.#items[place])
     return found
+  }
+  // What comes before and after this shift without a break of at least "off".
+  joined(shift,off){
+    const before=[],after=[],place=this.#from(shift.start)
+    let {start,stop}=shift
+    for(let i=place;i<this.#items.length;i++){
+      const item=this.#items[i]
+      if(item===shift||item.start<shift.stop)continue
+      if(item.start-stop>=off)break
+      stop=Math.max(stop,item.stop)
+      after.push(item)
+    }
+    for(let i=place-1;i>=0;i--){
+      const item=this.#items[i]
+      if(item===shift||item.stop>shift.start)continue
+      if(start-item.stop>=off)break
+      start=Math.min(start,item.start)
+      before.push(item)
+    }
+    return {length:stop-start,before,after}
   }
   [Symbol.iterator](){return this.#items.values()}
 }
@@ -179,16 +208,7 @@ export function restRules(tasks){
   // so someone who works through a rotation is not blocked by its first shift.
   const limits=stretchLimits(tasks)
   // The unbroken stretch on duty that this shift would be part of.
-  function stretch(diary,shift,off=limits.off) {
-    const items=[...diary.near(shift,2*longestStretchMinutes*60000)].filter(item=>item!==shift)
-    const later=items.filter(item=>item.start>=shift.stop).sort((a,b)=>a.start-b.start)
-    const earlier=items.filter(item=>item.stop<=shift.start).sort((a,b)=>b.stop-a.stop)
-    let {start,stop}=shift
-    const before=[],after=[]
-    for(const item of later){if(item.start-stop>=off)break;stop=Math.max(stop,item.stop);after.push(item)}
-    for(const item of earlier){if(start-item.stop>=off)break;start=Math.min(start,item.start);before.push(item)}
-    return {length:stop-start,before,after}
-  }
+  const stretch=(diary,shift,off=limits.off)=>diary.joined(shift,off)
   // "longest" is the limit for one stretch. The last resort before an open place allows more.
   const clashes=(diary,shift,longest=limits?.longest,off=limits?.off)=>restClash(diary,shift)||Boolean(limits)&&stretch(diary,shift,off).length>longest
   function restClash(diary,shift) {
@@ -213,14 +233,21 @@ export function restRules(tasks){
     }
     return length>activeMinutes*60000
   }
-  // What a person would have to give up to take this shift.
-  function inTheWay(diary,shift) {
-    const found=new Set([...diary.near(shift)].filter(other=>conflicts(shift,other)))
-    if(limits&&!found.size){
-      const {length,before,after}=stretch(diary,shift)
-      if(length>limits.longest)for(const item of after.length?after:before)found.add(item)
-    }
-    return found
+  // What a person would have to give up to take this shift: one or more choices, each a list of shifts.
+  function inTheWay(diary,shift,longest=limits?.longest) {
+    const found=[...diary.near(shift)].filter(other=>conflicts(shift,other))
+    if(!limits)return found.length?[found]:[]
+    for(const item of found)diary.delete(item)
+    const {length,before,after}=stretch(diary,shift)
+    // Any single shift that leaves enough time off in its place ends the stretch.
+    const choices=length<=longest?[found]:[...before,...after].filter(item=>{
+      diary.delete(item)
+      const fits=stretch(diary,shift).length<=longest
+      diary.add(item)
+      return fits
+    }).map(item=>[...found,item])
+    for(const item of found)diary.add(item)
+    return choices.filter(choice=>choice.length)
   }
   return {links,resting,follows,conflicts,clashes,inTheWay,limits}
 }
