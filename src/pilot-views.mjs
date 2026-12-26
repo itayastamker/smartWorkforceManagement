@@ -1,28 +1,69 @@
 import { escapeHtml as esc } from './workspace-layout.mjs'
 
-export function pilotForm(view, retry=null) {
+const emailField=(value='')=>`<label>אימייל<input name="email" type="email" value="${esc(value)}" autocomplete="email" maxlength="254" required dir="ltr"></label>`
+const newPassword=(label='סיסמה')=>`<label>${label}<input type="password" name="password" autocomplete="new-password" minlength="12" aria-describedby="password-help" maxlength="128" required dir="ltr"></label>
+  <small id="password-help">לפחות 12 תווים.</small>`
+const nameFields=(first='',last='')=>`<label>שם פרטי<input name="firstName" value="${esc(first)}" autocomplete="given-name" maxlength="60" required></label>
+  <label>שם משפחה<input name="lastName" value="${esc(last)}" autocomplete="family-name" maxlength="60" required></label>`
+const toLogin='<div class="pilot-links"><a href="/login">חזרה להתחברות</a></div>'
+export const pilotTitles={login:'התחברות',join:'הצטרפות לצוות',register:'פתיחת סביבת ניסיון',forgot:'שחזור סיסמה',sent:'בדקו את האימייל',link:'המשך מהקישור'}
+
+export function pilotForm(view, params=null, canMail=false) {
+  if (view === 'sent') return `<p role="status">אם הפרטים נכונים, שלחנו קישור לכתובת שהוזנה. ההודעה יכולה להגיע גם לתיקיית הספאם.</p>${toLogin}`
+  if (view === 'forgot') return canMail
+    ? `<form class="pilot-form" method="post" action="/forgot"><p>נשלח קישור לבחירת סיסמה חדשה לכתובת האימייל המאומתת של החשבון.</p>${emailField()}<button class="primary">שליחת קישור</button></form>${toLogin}`
+    : `<p>שליחת אימייל עדיין לא מופעלת במערכת. בקשו מהמנהל הראשי בארגון ליצור עבורכם קישור לאיפוס סיסמה, מתוך הפרופיל שלכם.</p>${toLogin}`
+  if (view === 'link') return linkForm(params)
   const login = view === 'login', join = view === 'join'
-  const label = login ? 'התחברות' : join ? 'הצטרפות לצוות' : 'פתיחת סביבת ניסיון'
-  const username = login
-    ? '<label>שם משתמש או מזהה התחברות<input name="identifier" autocomplete="username" maxlength="32" required dir="ltr"></label>'
-    : `<label>שם משתמש בדוי<input name="username"${retry?' value="'+esc(retry.username)+'"':''} placeholder="teamlead27" autocomplete="username" minlength="3" maxlength="32" required dir="ltr" aria-describedby="alias-hint"></label><small id="alias-hint">הכינוי יוצג לצוות. התחילו באות באנגלית והשתמשו באותיות באנגלית ובספרות.</small>`
-  const extra = login ? '' : join
-    ? '<label>קוד הזמנה חד־פעמי<input name="code" dir="ltr" autocomplete="off" maxlength="32" required></label>'
-    : `<label>שם הצוות הראשון<input name="teamName"${retry?' value="'+esc(retry.teamName)+'"':''} placeholder="למשל, צוות הקבלה" maxlength="80" required></label>`
+  const fields = login
+    ? `<label>אימייל, שם משתמש או מזהה התחברות<input name="identifier" autocomplete="username" maxlength="254" required dir="ltr"></label>
+      <label>סיסמה<input type="password" name="password" autocomplete="current-password" maxlength="128" required dir="ltr"></label>`
+    : `${join
+      ? '<label>קוד הזמנה חד־פעמי<input name="code" dir="ltr" autocomplete="off" maxlength="32" required></label>'
+      : `<label>שם הצוות הראשון<input name="teamName" value="${esc(params?.teamName||'')}" placeholder="למשל, צוות הקבלה" maxlength="80" required></label>`}
+      ${nameFields(params?.firstName,params?.lastName)}${emailField(params?.email)}
+      <small>השם יוצג לחברי הארגון. האימייל משמש לכניסה ולשחזור סיסמה, ומוצג רק לך ולמנהל הראשי.</small>${newPassword()}`
   return `<form class="pilot-form" method="post" action="/${view}">
-      ${extra}${username}
-      <label>סיסמה<input type="password" name="password" autocomplete="${login?'current-password':'new-password'}" ${login?'':'minlength="12" aria-describedby="password-help"'} maxlength="128" required dir="ltr"></label>
-      ${login?'':'<small id="password-help">בחרו סיסמה ייחודית לניסיון, באורך 12 תווים לפחות. בשלב זה אין שחזור סיסמה.</small>'}
-      ${view==='register'?`<label class="pilot-sample"><input name="samples" type="checkbox"${!retry||retry.samples?' checked':''}>להוסיף 4 עובדים לדוגמה ומשמרות ל־5 ימים</label>`:''}
-      <button class="primary">${label}</button>
+      ${fields}
+      ${view==='register'?`<label class="pilot-sample"><input name="samples" type="checkbox"${!params||params.samples?' checked':''}>להוסיף 4 עובדים לדוגמה ומשמרות ל־5 ימים</label>`:''}
+      <button class="primary">${pilotTitles[view]}</button>
     </form>
-    <div class="pilot-links">${login?'<a href="/register">פתיחת סביבת ניסיון</a>':'<a href="/login">חזרה להתחברות</a>'}
+    <div class="pilot-links">${login?'<a href="/register">פתיחת סביבת ניסיון</a><a href="/forgot">שכחתי סיסמה</a>':'<a href="/login">חזרה להתחברות</a>'}
     ${join?'<a href="/register">פתיחת סביבה משלי</a>':'<a href="/join">יש לי קוד הזמנה</a>'}</div>`
+}
+
+// Mail scanners open links on their own, so nothing happens until the person presses the button.
+function linkForm(link) {
+  if (!link) return `<p>הקישור אינו תקף או שכבר נעשה בו שימוש. אפשר לבקש קישור חדש.</p>${toLogin}`
+  const [text,fields,button] = {
+    signup:['נשאר רק לאשר את כתובת האימייל.','','אישור והמשך'],
+    email:['אישור הכתובת יאפשר להתחבר ולשחזר סיסמה באמצעותה.','','אישור הכתובת']
+  }[link.purpose] || ['בחרו סיסמה חדשה. לאחר השמירה החשבון ינותק מכל המכשירים.',newPassword('סיסמה חדשה'),'שמירת הסיסמה']
+  return `<form class="pilot-form" method="post" action="/link"><input type="hidden" name="token" value="${esc(link.token)}">
+    <p>${text}</p>${fields}<button class="primary">${button}</button></form>`
+}
+
+export function pilotAccount(account, login, details, canMail, saved, owner) {
+  const current='<label>הסיסמה הנוכחית<input type="password" name="current" autocomplete="current-password" maxlength="128" required dir="ltr"></label>'
+  const status=login.verified_at?'מאומת':'טרם אומת'
+  return `${saved?`<p role="status">${{name:'השם עודכן.',email:'כתובת האימייל עודכנה.',sent:'שלחנו קישור לאישור הכתובת. הכתובת תתעדכן לאחר פתיחת הקישור.',password:'הסיסמה עודכנה ושאר המכשירים נותקו.'}[saved]||''}</p>`:''}
+    <section class="panel"><h2>פרטי החשבון</h2><dl>
+      <dt>שם</dt><dd>${esc(account.first_name)} ${esc(account.last_name)}</dd>
+      <dt>אימייל</dt><dd>${login.email?`<bdi>${esc(login.email)}</bdi> · ${status}`:'לא הוזן'}</dd>
+      ${login.username===account.id.toLowerCase()?'':`<dt>שם משתמש</dt><dd><bdi>${esc(login.username)}</bdi></dd>`}
+      <dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd>${details}</dl>
+      <form method="post" action="/logout"><button>התנתקות</button></form></section>
+    ${login.verified_at?'':`<section class="panel"><p>${!login.email?'לחשבון אין אימייל, ולכן אי אפשר לשחזר סיסמה לבד. אפשר להוסיף אימייל כאן למטה.':
+      canMail?'האימייל טרם אומת. כדי לאמת אותו, שמרו את הכתובת שוב בטופס האימייל ופתחו את הקישור שיישלח.':
+      `אימות אימייל ייפתח לאחר הפעלת שליחת האימייל במערכת. ${owner?'עד אז אין דרך לשחזר את הסיסמה שלך, לכן שמרו אותה במקום בטוח.':'עד אז המנהל הראשי יכול ליצור קישור לאיפוס סיסמה.'}`}</p></section>`}
+    <section class="panel"><h2>עדכון שם</h2><form method="post" action="/account/name">${nameFields(account.first_name,account.last_name)}<button class="primary">שמירת השם</button></form></section>
+    <section class="panel"><h2>אימייל</h2><form method="post" action="/account/email">${emailField(login.email||'')}${current}<button>שמירת האימייל</button></form></section>
+    <section class="panel"><h2>החלפת סיסמה</h2><form method="post" action="/account/password">${current}${newPassword('סיסמה חדשה')}<button>החלפת הסיסמה</button></form></section>`
 }
 
 export function pilotWelcome(owner, hasTasks) {
   return `<section class="panel pilot-intro"><h2>${owner?'סביבת הניסיון שלך':'הצטרפת לצוות'}</h2>
-    <p>השתמשו בנתונים בדויים בלבד. אין להזין פרטים אישיים, מידע רגיש או מידע מבצעי.</p>
+    <p>סביבת ניסיון. אין להזין מידע רגיש, מידע רפואי או מידע מבצעי.</p>
     <div class="pilot-links">
       <a href="/calendar">${owner?'לוח הצוות':'המשמרות בצוות'}</a>
       ${owner?`<a href="/people#invite">הזמנת חברים</a><a href="/tasks">${hasTasks?'עריכת משימות':'יצירת משימה ראשונה'}</a>`:'<a href="/calendar?scope=personal">הלוח האישי שלי</a>'}

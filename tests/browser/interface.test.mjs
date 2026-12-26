@@ -38,7 +38,7 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   page.on('pageerror',error=>problems.push(error.message))
 
   await page.goto(origin+'/register')
-  for(const [name,value] of Object.entries({teamName:'צוות קבלה',username:'interface-owner',password:'synthetic-pilot-pass'}))
+  for(const [name,value] of Object.entries({teamName:'צוות קבלה',firstName:'interface',lastName:'owner',email:'interface@example.test',password:'synthetic-pilot-pass'}))
     await page.fill(`[name=${name}]`,value)
   await page.click('button.primary')
   await page.waitForURL(origin+'/overview')

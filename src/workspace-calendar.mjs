@@ -13,7 +13,8 @@ const today=()=>asDate(localDate.format(new Date()))
 const labels=new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeZone:'UTC'})
 const changeTime=new Intl.DateTimeFormat('he-IL',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jerusalem'})
 const changeLabels={task:'שינוי במשימה',staffing:'שיבוץ ידני',correction:'תיקון ידני',leave:'שינוי בהיעדרות',
-  roster:'שינוי בצוות',team:'ארכיון צוות',event:'שינוי בפעילות'}
+  roster:'שינוי בצוות',team:'ארכיון צוות',event:'שינוי בפעילות',
+  removal:'הסרה מהארגון',owner:'שינוי במנהלים הראשיים'}
 const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'long',timeZone:'UTC'})
 const weekdayLetter=new Intl.DateTimeFormat('he-IL',{weekday:'narrow',timeZone:'UTC'})
 const monthShort=new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'})

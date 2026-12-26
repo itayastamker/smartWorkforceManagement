@@ -5,12 +5,14 @@ import { once } from 'node:events'
 import { mkdtemp, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { backupPilot } from '../src/backup-pilot.mjs'
 import { accountConfig } from '../src/account-config.mjs'
 
 const password='synthetic-pilot-pass'
+const person=name=>({firstName:name,lastName:'Sample',email:name.toLowerCase()+'@example.test'})
 
 test('the original database stays local and a hosted pilot requires HTTPS and a matching mount',()=>{
   const local=accountConfig({PORT:'8888',ACCOUNT_DB:'local.sqlite'})
@@ -31,7 +33,7 @@ test('the original database stays local and a hosted pilot requires HTTPS and a 
   assert.throws(()=>accountConfig({ACCOUNT_PUBLIC_ORIGIN:'https://pilot.example.test'}))
 })
 
-async function fixture(t, max=4) {
+async function fixture(t, max=4, env={}) {
   const directory=await mkdtemp(join(tmpdir(),'workforce-pilot-'))
   let server, exited, origin
   async function stop(){
@@ -45,7 +47,7 @@ async function fixture(t, max=4) {
     await stop()
     server=spawn(process.execPath,['src/account-server.mjs'],{
       env:{...process.env,ACCOUNT_PORT:'0',ACCOUNT_DB:'',ACCOUNT_PUBLIC_ORIGIN:'',RAILWAY_ENVIRONMENT_ID:'',
-        ACCOUNT_PILOT_DIR:storage,ACCOUNT_PILOT_LIMIT:String(max)},stdio:['ignore','pipe','inherit']
+        ACCOUNT_PILOT_DIR:storage,ACCOUNT_PILOT_LIMIT:String(max),...env},stdio:['ignore','pipe','inherit']
     })
     exited=once(server,'exit')
     const lines=createInterface({input:server.stdout})
@@ -61,7 +63,7 @@ async function fixture(t, max=4) {
       cookie:response.headers.get('set-cookie')?.split(';')[0],headers:response.headers}
   }
   async function register(username,teamName,extra={}){
-    const result=await request('/register','',{username,teamName,password,...extra})
+    const result=await request('/register','',{...person(username),teamName,password,...extra})
     assert.equal(result.status,303)
     assert.equal(result.location,'/overview')
     return result.cookie
@@ -73,7 +75,13 @@ async function fixture(t, max=4) {
     assert.ok(code)
     return code
   }
-  return {directory,request,register,invite,restart:start}
+  async function addPerson(owner,username){
+    const {status,cookie}=await request('/join','',{...person(username),password,code:await invite(owner)})
+    assert.equal(status,303)
+    return {cookie,id:await accountId(cookie)}
+  }
+  const accountId=async cookie=>(await request('/account',cookie)).html.match(/W-[0-9A-F]{16}/)[0]
+  return {directory,request,register,invite,addPerson,accountId,restart:start}
 }
 
 test('a first-time owner can correct an unavailable alias without adding samples by mistake',async t=>{
@@ -86,7 +94,7 @@ test('a first-time owner can correct an unavailable alias without adding samples
     assert.ok(page.html.includes('method="post" action="'+action+'"'))
   }
   await register('testlead','Example')
-  const retry=await request('/register','',{username:'testlead',teamName:'Reception & Services',password})
+  const retry=await request('/register','',{...person('testlead'),teamName:'Reception & Services',password})
   assert.equal(retry.status,400)
   assert.match(retry.html,/role="alert"/)
   assert.ok(!retry.html.includes(password))
@@ -101,7 +109,7 @@ test('four live sessions reflect each appointment, work queue, delegation and re
   const {request,register,invite}=await fixture(t)
   const owner=await register('chief','Reception')
   async function add(username){
-    const response=await request('/join','',{username,password,code:await invite(owner)})
+    const response=await request('/join','',{...person(username),password,code:await invite(owner)})
     assert.equal(response.status,303)
     const {cookie}=response
     const profile=await request('/account',cookie)
@@ -159,9 +167,9 @@ test('restore reopens both workspaces without reactivating sessions or invitatio
   await assert.rejects(backupPilot(directory,snapshot),{code:'EEXIST'})
   await restart(join(snapshot,'verified'))
   assert.equal((await request('/overview',first)).location,'/login')
-  assert.equal((await request('/join','',{username:'testuser',password,code})).status,400)
+  assert.equal((await request('/join','',{...person('testuser'),password,code})).status,400)
   for(const [identifier,name] of [['backupone','First team'],['backuptwo','Second team']]){
-    const session=await request('/login','',{identifier,password})
+    const session=await request('/login','',{identifier:identifier+'@example.test',password})
     const result=await request('/people',session.cookie)
     assert.ok(result.html.includes(name))
     if(identifier==='backupone')assert.match((await request('/calendar',session.cookie)).html,/משמרת קבלה/)
@@ -188,7 +196,7 @@ test('pilot opens from login, creates a private sample roster and persists acros
   assert.doesNotMatch(people,/people\/preview/)
   assert.match((await request('/calendar',owner)).html,/משמרת קבלה/)
   const account=(await request('/account',owner)).html
-  assert.doesNotMatch(account,/identityNumber|personalNumber|type="file"|@example.test/)
+  assert.doesNotMatch(account,/identityNumber|personalNumber|type="file"/)
   const id=account.match(/W-[0-9A-F]{16}/)[0]
   assert.equal((await request('/people/preview',owner,{accountId:id})).status,403)
   assert.equal((await request('/account/profile',owner,{identityNumber:'test'})).status,403)
@@ -197,8 +205,8 @@ test('pilot opens from login, creates a private sample roster and persists acros
   assert.match((await request('/people',owner)).html,/Workshop/)
   assert.equal((await request('/logout',owner,{})).location,'/login')
   assert.equal((await request('/people',owner)).location,'/login')
-  assert.equal((await request('/login','',{identifier:'lead1',password:'incorrect'})).status,401)
-  for(const identifier of [id,'LEAD1']){
+  assert.equal((await request('/login','',{identifier:'lead1@example.test',password:'incorrect'})).status,401)
+  for(const identifier of [id,'LEAD1@example.test']){
     const session=await request('/login','',{identifier,password})
     assert.equal(session.location,'/overview')
     assert.match((await request('/people',session.cookie)).html,/Workshop/)
@@ -207,25 +215,25 @@ test('pilot opens from login, creates a private sample roster and persists acros
 
 test('invalid signups do not create files and login throttling does not lock every user',async t=>{
   const {request,register,directory}=await fixture(t)
-  const invalid={teamName:'Team',username:'real@example.test',password}
+  const invalid={teamName:'Team',...person('real'),email:'not-an-address',password}
   assert.equal((await request('/register','',invalid)).status,400)
-  assert.equal((await request('/register','',{...invalid,username:'invalidpass',password:'short'})).status,400)
-  assert.equal((await request('/register','',{...invalid,username:'badteam',teamName:''})).status,400)
+  assert.equal((await request('/register','',{...invalid,...person('invalidpass'),password:'short'})).status,400)
+  assert.equal((await request('/register','',{...invalid,...person('badteam'),teamName:''})).status,400)
   assert.deepEqual(await readdir(directory),['directory.sqlite'])
-  for(let i=0;i<12;i++)assert.equal((await request('/register','',{...invalid,username:'limited',password:''})).status,400)
-  const blocked=await request('/login','',{identifier:'limited',password})
+  for(let i=0;i<12;i++)assert.equal((await request('/register','',{...invalid,...person('limited'),password:''})).status,400)
+  const blocked=await request('/login','',{identifier:'limited@example.test',password})
   assert.equal(blocked.status,429)
   assert.equal(blocked.headers.get('retry-after'),'60')
   const session=await register('another','<Workshop> & Friends')
   assert.match((await request('/people',session)).html,/&lt;Workshop&gt; &amp; Friends/)
-  assert.equal((await request('/register','',{...invalid,username:'u'.repeat(8500)})).status,413)
+  assert.equal((await request('/register','',{...invalid,firstName:'u'.repeat(8500)})).status,413)
 })
 
 test('concurrent workspaces with overlapping numeric IDs stay separate in reads and writes',async t=>{
   const {request,register,invite}=await fixture(t)
   const [a,b]=await Promise.all([register('leadA','FirstCo'),register('leadB','SecondCo')])
   const code=await invite(a)
-  const member=await request('/join','',{code,password,username:'workerA',team:99,role:'owner'})
+  const member=await request('/join','',{code,password,...person('workerA'),team:99,role:'owner'})
   assert.equal(member.status,303)
   const memberId=(await request('/account',member.cookie)).html.match(/W-[0-9A-F]{16}/)[0]
   assert.match((await request('/account',member.cookie)).html,/עובד.*FirstCo/s)
@@ -251,8 +259,8 @@ test('concurrent workspaces with overlapping numeric IDs stay separate in reads 
 test('one-use invitations handle replacement, revocation, expiry, a simultaneous join and a full pilot',async t=>{
   const {request,register,invite,directory}=await fixture(t,1)
   const owner=await register('manager1','Pilot')
-  const joinBy=(code,username='invitee')=>request('/join','',{code,username,password})
-  assert.equal((await request('/register','',{username:'manager2',teamName:'Other',password})).status,400)
+  const joinBy=(code,username='invitee')=>request('/join','',{code,...person(username),password})
+  assert.equal((await request('/register','',{...person('manager2'),teamName:'Other',password})).status,400)
   assert.equal((await joinBy('')).status,400)
   assert.equal((await request('/people/invite',owner,{team:2})).status,400)
   const old=await invite(owner)
@@ -286,7 +294,7 @@ test('a blank workspace can appoint a manager and complete the leave and event c
   const {request,register,invite}=await fixture(t)
   const owner=await register('chief','Workshop')
   const add=async username=>{
-    const {cookie}=await request('/join','',{username,password,code:await invite(owner)})
+    const {cookie}=await request('/join','',{...person(username),password,code:await invite(owner)})
     const id=(await request('/account',cookie)).html.match(/W-[0-9A-F]{16}/)[0]
     return {cookie,id}
   }
@@ -296,7 +304,8 @@ test('a blank workspace can appoint a manager and complete the leave and event c
   assert.equal((await request('/requests/review',lead.cookie,{requestId:1,decision:'forward'})).status,303)
   assert.equal((await request('/requests/review',owner,{requestId:1,decision:'approve'})).status,303)
   assert.match((await request('/overview',owner)).html,/אנשים נעדרים באישור<\/small><strong>0/)
-  const event={team:1,title:'Workshop meeting',start:'2090-04-07',end:'2090-04-07',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:employee.id,inviteOwner:'1',needed:2}
+  const ownerId=(await request('/account',owner)).html.match(/W-[0-9A-F]{16}/)[0]
+  const event={team:1,title:'Workshop meeting',start:'2090-04-07',end:'2090-04-07',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:employee.id,inviteOwner:ownerId,needed:2}
   assert.equal((await request('/events',lead.cookie,event)).status,303)
   for(const cookie of [owner,employee.cookie])assert.match((await request('/activity-alerts',cookie)).html,/זימונים שממתינים/)
   const reply=(cookie,answer)=>request('/notifications/reply',cookie,{eventId:1,answer})
@@ -313,7 +322,7 @@ test('a blank workspace can appoint a manager and complete the leave and event c
 test('simultaneous approve and reject cannot replace a committed decision',async t=>{
   const {register,invite,request}=await fixture(t)
   const owner=await register('officelead','Test office')
-  const joinTeam=async username=>(await request('/join','',{username,password,code:await invite(owner)})).cookie
+  const joinTeam=async username=>(await request('/join','',{...person(username),password,code:await invite(owner)})).cookie
   const manager=await joinTeam('manager')
   const employee=await joinTeam('employee')
   const accountId=(await request('/account',manager)).html.match(/W-[0-9A-F]{16}/)[0]
@@ -324,4 +333,185 @@ test('simultaneous approve and reject cannot replace a committed decision',async
   assert.deepEqual(decisions.map(r=>r.status).sort(),[303,400])
   const result=await request('/requests',employee)
   assert.match(result.html,decisions[0].status===303?/מאושרת/:/נדחתה/)
+})
+
+test('a removed person loses access at once and an owner can restore them',async t=>{
+  const {request,register,addPerson,accountId,invite}=await fixture(t)
+  const owner=await register('chief','Office',{samples:'on'})
+  const other=await register('stranger','Elsewhere')
+  const worker=await addPerson(owner,'worker')
+  const remove=(cookie,id)=>request('/people/remove',cookie,{accountId:id})
+  assert.equal((await remove(worker.cookie,await accountId(owner))).status,403)
+  assert.equal((await remove(other,worker.id)).status,400)
+  assert.equal((await remove(owner,await accountId(owner))).status,400)
+  assert.match((await request(`/profile?id=${worker.id}&confirm=remove`,owner)).html,/action="\/people\/remove"/)
+  assert.equal((await remove(owner,worker.id)).status,303)
+
+  assert.equal((await request('/overview',worker.cookie)).location,'/login')
+  for(const identifier of ['worker@example.test',worker.id])
+    assert.equal((await request('/login','',{identifier,password})).status,401)
+  assert.match((await request('/people',owner)).html,/אנשים שהוסרו מהארגון.*worker/s)
+  assert.match((await request('/profile?id='+worker.id,owner)).html,/האדם הוסר מהארגון/)
+  assert.equal((await request('/people/assign',owner,{accountId:worker.id,team:1,role:'employee'})).status,400)
+  assert.match((await request('/join','',{...person('worker'),password,code:await invite(owner)})).html,/לשחזר אותו/)
+
+  assert.equal((await request('/people/restore',owner,{accountId:worker.id})).status,303)
+  assert.equal((await request('/overview',worker.cookie)).location,'/login','an old session came back')
+  assert.equal((await request('/login','',{identifier:'worker@example.test',password})).status,303)
+  assert.equal((await request('/people/assign',owner,{accountId:worker.id,team:1,role:'employee'})).status,303)
+
+  // The address is free for an account elsewhere. The old account can then no longer be restored.
+  await remove(owner,worker.id)
+  await register('worker','New place')
+  assert.equal((await request('/people/restore',owner,{accountId:worker.id})).status,400)
+})
+
+test('owners can share the role, hand it over, and never leave the organization without one',async t=>{
+  const {request,register,addPerson,accountId}=await fixture(t)
+  const owner=await register('chief','Office',{samples:'on'}),ownerId=await accountId(owner)
+  const second=await addPerson(owner,'second')
+  const appoint=(cookie,id,extra={})=>request('/people/owners/appoint',cookie,{accountId:id,...extra})
+  const release=(cookie,id)=>request('/people/owners/release',cookie,{accountId:id})
+  assert.equal((await appoint(second.cookie,second.id)).status,403)
+  assert.equal((await release(owner,ownerId)).status,400)
+  // A sample employee has no login and could not run the organization.
+  const people=(await request('/people',owner)).html
+  assert.ok(people.split('id="owners"')[1].includes(second.id))
+  const sample=[...people.matchAll(/profile\?id=(W-[0-9A-F]{16})/g)].map(match=>match[1]).find(id=>![ownerId,second.id].includes(id))
+  assert.equal((await appoint(owner,sample)).status,400)
+  assert.equal((await appoint(owner,second.id)).status,303)
+  for(const cookie of [owner,second.cookie])assert.equal((await request('/people/teams',cookie,{name:'Team '+cookie.slice(-5)})).status,303)
+  assert.equal((await request('/people/remove',second.cookie,{accountId:ownerId})).status,400)
+  assert.equal((await release(second.cookie,ownerId)).status,303)
+  assert.equal((await request('/people/teams',owner,{name:'Blocked'})).status,403)
+  assert.equal((await appoint(second.cookie,ownerId,{transfer:'1'})).location,'/overview')
+  assert.equal((await request('/people/teams',second.cookie,{name:'Blocked'})).status,403)
+  assert.equal((await request('/people/teams',owner,{name:'Allowed'})).status,303)
+})
+
+test('without email delivery an owner can issue one password link and people can update their account',async t=>{
+  const {request,register,addPerson,accountId}=await fixture(t)
+  const owner=await register('chief','Office'),worker=await addPerson(owner,'worker'),other=await register('stranger','Elsewhere')
+  assert.match((await request('/forgot')).html,/בקשו מהמנהל הראשי/)
+  assert.equal((await request('/people/reset-link',other,{accountId:worker.id})).status,400)
+  assert.equal((await request('/people/reset-link',owner,{accountId:await accountId(owner)})).status,400)
+  const issued=await request('/people/reset-link',owner,{accountId:worker.id})
+  const token=issued.html.match(/\/link\?token=([\w-]{43})/)[1]
+  assert.ok(!(await request('/profile?id='+worker.id,owner)).html.includes(token))
+  assert.match((await request('/link?token='+token)).html,/סיסמה חדשה/)
+  assert.equal((await request('/link','',{token,password:'short'})).status,400)
+  const changed=await request('/link','',{token,password:'another-synthetic-pass'})
+  assert.equal(changed.location,'/overview')
+  assert.equal((await request('/link','',{token,password:'third-synthetic-pass'})).status,400)
+  assert.equal((await request('/overview',worker.cookie)).location,'/login')
+  assert.equal((await request('/login','',{identifier:'worker@example.test',password})).status,401)
+
+  let cookie=changed.cookie
+  assert.equal((await request('/account/name',cookie,{firstName:'Dana',lastName:'<Levi>'})).status,303)
+  assert.match((await request('/people',owner)).html,/Dana &lt;Levi&gt;/)
+  const next={current:'another-synthetic-pass',password:'fourth-synthetic-pass'}
+  assert.equal((await request('/account/password',cookie,{...next,current:'wrong'})).status,400)
+  const renewed=await request('/account/password',cookie,next)
+  assert.equal(renewed.location,'/account?saved=password')
+  assert.equal((await request('/overview',cookie)).location,'/login')
+  cookie=renewed.cookie
+  const email=(address,current=next.password)=>request('/account/email',cookie,{email:address,current})
+  assert.equal((await email('new@example.test','wrong')).status,400)
+  assert.equal((await email('chief@example.test')).status,400)
+  assert.equal((await email('new@example.test')).status,303)
+  assert.equal((await request('/login','',{identifier:'new@example.test',password:next.password})).status,303)
+  assert.equal((await request('/login','',{identifier:'worker@example.test',password:next.password})).status,401)
+})
+
+test('with email delivery an address is confirmed before the account exists and recovers the password',async t=>{
+  const sent=[]
+  let failing=false
+  const provider=createServer(async(req,res)=>{
+    let body=''
+    for await(const chunk of req)body+=chunk
+    if(!failing)sent.push({key:req.headers['api-key'],...JSON.parse(body)})
+    res.writeHead(failing?500:201,{'content-type':'application/json'}).end('{}')
+  }).listen(0,'127.0.0.1')
+  await once(provider,'listening')
+  t.after(()=>provider.close())
+  const {request,invite,directory}=await fixture(t,4,{ACCOUNT_MAIL_KEY:'synthetic-key',ACCOUNT_MAIL_FROM:'sender@example.test',
+    ACCOUNT_MAIL_ENDPOINT:`http://127.0.0.1:${provider.address().port}/`})
+  const received=async count=>{
+    for(let i=0;i<100&&sent.length<count;i++)await new Promise(done=>setTimeout(done,20))
+    assert.equal(sent.length,count)
+    return sent.at(-1)
+  }
+  const tokenIn=mail=>mail.htmlContent.match(/token=([\w-]{43})/)?.[1]
+  const signup={...person('chief'),teamName:'Office',password}
+  failing=true
+  assert.equal((await request('/register','',signup)).status,502)
+  failing=false
+  const waiting=await request('/register','',signup)
+  assert.equal(waiting.status,200)
+  assert.equal(waiting.cookie,undefined)
+  const mail=await received(1),token=tokenIn(mail)
+  assert.equal(mail.key,'synthetic-key')
+  assert.deepEqual(mail.to,[{email:'chief@example.test'}])
+  assert.equal((await request('/login','',{identifier:'chief@example.test',password})).status,401)
+  // Opening the link does nothing, so a mail scanner cannot use it up.
+  for(let i=0;i<2;i++)assert.equal((await request('/link?token='+token)).status,200)
+  assert.deepEqual((await readdir(directory)).filter(name=>name.endsWith('.sqlite')),['directory.sqlite'])
+  const uses=await Promise.all([1,2].map(()=>request('/link','',{token})))
+  assert.deepEqual(uses.map(r=>r.status).sort(),[303,400])
+  const owner=uses.find(r=>r.status===303).cookie
+  assert.match((await request('/account',owner)).html,/chief@example\.test<\/bdi> · מאומת/)
+
+  // The page is the same for an address that already has an account.
+  const again=await request('/register','',{...signup,teamName:'Copy'})
+  assert.equal(again.html,waiting.html)
+  assert.equal(tokenIn(await received(2)),undefined)
+
+  const unknown=await request('/forgot','',{email:'nobody@example.test'})
+  const known=await request('/forgot','',{email:'chief@example.test'})
+  assert.equal(known.html,unknown.html)
+  const reset=tokenIn(await received(3))
+  // The limit for one address covers every kind of message.
+  await request('/forgot','',{email:'chief@example.test'})
+  await request('/forgot','',{email:'chief@example.test'})
+  await new Promise(done=>setTimeout(done,200))
+  assert.ok(sent.length<=4)
+  assert.equal((await request('/link','',{token:reset,password:'another-synthetic-pass'})).status,303)
+  assert.equal((await request('/overview',owner)).location,'/login')
+  const session=(await request('/login','',{identifier:'chief@example.test',password:'another-synthetic-pass'})).cookie
+
+  // An invited person joins only after confirming, and an owner cannot take over a verified account.
+  const code=await invite(session)
+  const before=sent.length
+  assert.equal((await request('/join','',{...person('worker'),password,code})).status,200)
+  const joined=await request('/link','',{token:tokenIn(await received(before+1))})
+  assert.equal(joined.status,303)
+  const id=(await request('/account',joined.cookie)).html.match(/W-[0-9A-F]{16}/)[0]
+  assert.equal((await request('/people/reset-link',session,{accountId:id})).status,400)
+
+  assert.equal((await request('/account/email',joined.cookie,{email:'moved@example.test',current:password})).location,'/account?saved=sent')
+  assert.doesNotMatch((await request('/account',joined.cookie)).html,/<bdi>moved@/)
+  assert.equal((await request('/link','',{token:tokenIn(await received(before+2))})).status,303)
+  assert.match((await request('/account',joined.cookie)).html,/<bdi>moved@example\.test<\/bdi> · מאומת/)
+})
+
+test('accounts created before email sign-in keep their username, history and owner',async t=>{
+  const {directory,request,register,restart,accountId}=await fixture(t)
+  const owner=await register('chief','Office'),id=await accountId(owner)
+  const file=(await readdir(directory)).find(name=>/^[0-9a-f]{32}\.sqlite$/.test(name))
+  await restart()
+  const old=new DatabaseSync(join(directory,'directory.sqlite')),space=new DatabaseSync(join(directory,file))
+  try{
+    old.exec(`UPDATE logins SET username='oldlead'; DROP TABLE account_links; DROP INDEX login_email;
+      ALTER TABLE logins DROP COLUMN email; ALTER TABLE logins DROP COLUMN verified_at; ALTER TABLE logins DROP COLUMN removed_at`)
+    space.exec(`DROP VIEW all_workspace_notices; DROP VIEW workspace_notices; DROP TABLE workspace_owner;
+      CREATE TABLE workspace_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), account_id TEXT UNIQUE NOT NULL REFERENCES accounts(id));
+      INSERT INTO workspace_owner VALUES (1,'${id}')`)
+  }finally{old.close();space.close()}
+  await restart()
+  const session=await request('/login','',{identifier:'OldLead',password})
+  assert.equal(session.status,303)
+  assert.match((await request('/account',session.cookie)).html,/oldlead.*לחשבון אין אימייל/s)
+  assert.equal((await request('/people/teams',session.cookie,{name:'Second team'})).status,303)
+  assert.equal((await request('/account/email',session.cookie,{email:'lead@example.test',current:password})).status,303)
+  assert.equal((await request('/login','',{identifier:'lead@example.test',password})).status,303)
 })

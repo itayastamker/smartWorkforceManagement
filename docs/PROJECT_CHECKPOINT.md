@@ -31,3 +31,11 @@ Planned shifts are stored in `saved_shifts` and every page reads them from there
 `shift_changes` records who changed the people on an existing shift, when, and the names before and after, including shifts removed from the plan. New shifts are not logged. People with the staffing right see this in the shift window. A database from before this version stores its first plan when the server opens it, so earlier shifts reflect the team at that moment.
 
 Code that changes the roster, tasks, leave or events outside `accountWorkspace` must call `syncShifts` in its transaction.
+
+## Accounts and access
+
+- An owner removes a person from the profile page. In one transaction this ends their sessions, blocks sign-in, closes undecided requests, declines future activities and replans later shifts. History stays. `account_removals` records who removed and restored whom. A restored person has no team until assigned.
+- `workspace_owner` holds any number of owners. An owner can appoint another, hand over the role or release an owner, but never the last one. `owner_changes` keeps the log. Existing databases are converted when opened, and earlier server versions cannot write to them afterwards.
+- Pilot accounts sign in by email. Older usernames still work, and those accounts can add an address on the account page. `directory.sqlite` stores the address, when it was confirmed, and hashed single-use links in `account_links`.
+- With mail configured (`src/mailer.mjs`), an account is created only after the address is confirmed. Replies never reveal whether an address has an account. Each address receives at most three links an hour.
+- Without mail, an owner can issue a 24-hour password link for a person whose address is unconfirmed. This is refused for owners and for confirmed addresses.

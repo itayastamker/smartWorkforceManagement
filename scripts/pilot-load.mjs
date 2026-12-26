@@ -20,7 +20,7 @@ function seed(){
       let owner, space, db
       for(let n=0;n<100;n++){
         const username='bench'+org+'x'+n
-        const {id,error}=pilot.register({username,teamName:'Office '+org,code:n?pilot.invite(space,owner,1):null,
+        const {id,error}=pilot.register({first:username,last:'Sample',email:username+'@example.test',teamName:'Office '+org,code:n?pilot.invite(space,owner,1):null,
           samples:false,today,salt:randomBytes(16).toString('hex'),verifier:randomBytes(64).toString('hex')})
         if(error)throw Error('Seed failed')
         if(n<10){

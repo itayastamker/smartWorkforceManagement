@@ -7,6 +7,20 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
   if(db.prepare(`SELECT 1 FROM sqlite_master WHERE name='workspace_notices' AND sql LIKE '%m.role=''employee''%'
     OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'`).get())
     db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
+  // Earlier databases allowed a single owner. The views that read the table are created again below.
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='workspace_owner' AND sql LIKE '%singleton%'").get())
+    db.exec(`
+      BEGIN IMMEDIATE;
+      DROP VIEW IF EXISTS all_workspace_notices;
+      DROP VIEW IF EXISTS workspace_notices;
+      ALTER TABLE workspace_owner RENAME TO single_owner;
+      CREATE TABLE workspace_owner (
+        position INTEGER PRIMARY KEY, account_id TEXT UNIQUE NOT NULL REFERENCES accounts(id)
+      );
+      INSERT INTO workspace_owner(account_id) SELECT account_id FROM single_owner;
+      DROP TABLE single_owner;
+      COMMIT;
+    `)
   db.exec(`
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
@@ -22,8 +36,17 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       photo_type TEXT, photo BLOB
     );
     CREATE TABLE IF NOT EXISTS workspace_owner (
-      singleton INTEGER PRIMARY KEY CHECK(singleton=1), account_id TEXT UNIQUE NOT NULL REFERENCES accounts(id)
+      position INTEGER PRIMARY KEY, account_id TEXT UNIQUE NOT NULL REFERENCES accounts(id)
     );
+    CREATE TABLE IF NOT EXISTS owner_changes (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), actor_id TEXT NOT NULL REFERENCES accounts(id),
+      action TEXT NOT NULL CHECK(action IN ('appointed','released')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS account_removals (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), actor_id TEXT NOT NULL REFERENCES accounts(id),
+      removed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, restored_by TEXT REFERENCES accounts(id), restored_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS account_removed ON account_removals(account_id) WHERE restored_at IS NULL;
     CREATE TABLE IF NOT EXISTS account_teams (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS account_team_archives (
       team_id INTEGER PRIMARY KEY REFERENCES account_teams(id), actor_id TEXT NOT NULL REFERENCES accounts(id),

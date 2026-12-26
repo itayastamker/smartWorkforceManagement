@@ -25,7 +25,13 @@ $env:ACCOUNT_PILOT_DIR = Join-Path $env:LOCALAPPDATA 'SmartWorkforce\pilot-data'
 node src/account-server.mjs
 ```
 
-Start at http://127.0.0.1:3014/login. Create a workspace with a fictitious username, unique test password and team name. The optional sample roster adds four employees and five days of shifts. A colleague can use a one-time invitation from People to create a separate employee login. To return to local single-workspace mode, stop the pilot and start the original command in a fresh shell without pilot variables.
+Start at http://127.0.0.1:3014/login. Create a workspace with a sample name, an address such as `name@example.test`, a unique test password and a team name. The optional sample roster adds four employees and five days of shifts. A colleague can use a one-time invitation from People to create a separate employee login. To return to local single-workspace mode, stop the pilot and start the original command in a fresh shell without pilot variables.
+
+### Email delivery
+
+Address confirmation and password recovery need a mail service. The server uses the HTTPS interface of Brevo, because hosts such as Railway block SMTP on their smaller plans. Set `ACCOUNT_MAIL_KEY` to the API key and `ACCOUNT_MAIL_FROM` to a sender verified in Brevo. Keep both in the host's private variables, never in Git. A sender on a free address such as Gmail works, but Brevo replaces the visible address, so a domain of your own is preferable.
+
+Without these variables the pilot still works. Addresses stay unconfirmed, and an owner can issue a one-time password link from a person's profile. An owner whose own address is unconfirmed has no way to recover a password.
 
 Run `node scripts/pilot-load.mjs` separately for the synthetic read benchmark. It creates a temporary pilot, issues 100 concurrent local requests per round for three rounds and removes only its own temporary directory.
 
