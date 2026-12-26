@@ -493,7 +493,7 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.requests('employee',w.context('employee'))[0].status,'approved')
   assert.equal(w.unread('owner'),1)
-  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\/04\/2090.*manager Sample/)
+  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\.04\.2090.*manager Sample/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
   // A new appointment starts without the right.
   assert.equal(w.canApprove('manager'),false)
@@ -795,5 +795,5 @@ test('the history says what each person did, and an open request names who it wa
   assert.ok(w.decide('manager',manager,data({requestId:1,decision:'reject'})))
   assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
   assert.equal(waiting(),null)
-  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05/04/2090 00:00, חזרה 07/04/2090 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
+  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05.04.2090 בשעה 00:00, חזרה 07.04.2090 בשעה 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
 })

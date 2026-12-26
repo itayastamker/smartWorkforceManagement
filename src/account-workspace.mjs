@@ -14,8 +14,10 @@ const photoMatches=(type,bytes)=>{
   return false
 }
 
-const readableDate=date=>date.split('-').reverse().join('/')
-const readableStamp=stamp=>readableDate(clockStamp(stamp).slice(0,10))+' '+clockStamp(stamp).slice(11)
+const readableStamp=stamp=>{
+  const [date,time]=clockStamp(stamp).split('T')
+  return `${date.split('-').reverse().join('.')} בשעה ${time}`
+}
 const timesOf=(start_at,end_at)=>`${readableStamp(start_at)} עד ${readableStamp(end_at)}`
 const leaveOf=(leaves_at,returns_at)=>`יציאה ${readableStamp(leaves_at)}, חזרה ${readableStamp(returns_at)}`
 // Midnight closes the day before it, so the last day of a request is always the date of its return.
@@ -87,7 +89,7 @@ export function accountWorkspace(db,clock=Date.now) {
   }
   const alert=db.prepare('INSERT INTO activity_alerts(account_id,team_id,message) VALUES (?,?,?)')
   function announce(event,cancelled=false){
-    const message=(cancelled?'ביטול זימון':'זימון')+' · '+event.title+' · '+event.start_at.replace('T',' ')+' – '+event.end_at.replace('T',' ')
+    const message=(cancelled?'ביטול זימון':'זימון')+' · '+event.title+' · '+timesOf(event.start_at,event.end_at)
     db.prepare(`INSERT INTO event_notices(account_id,event_id,message)
       SELECT r.account_id,r.event_id,? FROM event_replies r JOIN workspace_owner o ON o.account_id=r.account_id
       WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
@@ -763,7 +765,7 @@ export function accountWorkspace(db,clock=Date.now) {
           const manager=managerFor.get(team).account_id
           if(manager===id)return 'הצוות הזה בניהולך. אפשר לבחור את המשתתפים ולשמור את הפעילות ישירות.'
           if(!rights.read(manager).includes('fillEvent'))return 'יש להעניק למנהל הרשאה לשיבוץ פעילות שהתקבלה.'
-          alert.run(manager,team,'משימה חדשה לשיבוץ · '+title+' · '+startAt.replace('T',' ')+' · נדרשים '+needed)
+          alert.run(manager,team,'משימה חדשה לשיבוץ · '+title+' · '+readableStamp(startAt)+' · נדרשים '+needed)
           db.prepare('INSERT INTO staffing_requests(team_id,title,start_at,end_at,needed,created_by) VALUES (?,?,?,?,?,?)').run(team,title,startAt,endAt,needed,id)
           return
         }
@@ -823,7 +825,7 @@ export function accountWorkspace(db,clock=Date.now) {
         const {mandatory}=db.prepare('SELECT mandatory FROM event_requirements WHERE event_id=?').get(eventId)||{}
         if(mandatory)db.prepare('UPDATE event_requirements SET mandatory=? WHERE event_id=?').run(JSON.stringify(JSON.parse(mandatory).filter(key=>key!==out)),eventId)
         propose(event,chosen.movable?[into]:[],ask,data)
-        const when=event.title+' · '+event.start_at.replace('T',' ')+' – '+event.end_at.replace('T',' ')
+        const when=event.title+' · '+timesOf(event.start_at,event.end_at)
         db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=? AND read_at IS NULL').run(out,eventId)
         if(leaving.status!=='declined')alert.run(out,event.team_id,'הוסרת מהפעילות · '+when)
         db.prepare('INSERT INTO event_notices(account_id,event_id,message) VALUES (?,?,?)').run(into,eventId,'זימון · '+when)
@@ -838,7 +840,7 @@ export function accountWorkspace(db,clock=Date.now) {
         // The hours already worked stay in the workload, so an activity under way ends now instead of disappearing.
         if(event?.start_at<at){
           db.prepare('UPDATE account_events SET end_at=? WHERE id=?').run(at,id)
-          const message='הפעילות הסתיימה מוקדם · '+event.title+' · '+at.replace('T',' ')
+          const message='הפעילות הסתיימה מוקדם · '+event.title+' · '+readableStamp(at)
           for(const {account_id} of db.prepare(`SELECT p.account_id FROM event_participants p LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
             WHERE p.event_id=? AND COALESCE(r.status,'accepted')='accepted'`).all(id))db.prepare('INSERT INTO event_notices(account_id,event_id,message) VALUES (?,?,?)').run(account_id,id,message)
           return
@@ -853,7 +855,11 @@ export function accountWorkspace(db,clock=Date.now) {
       return db.prepare('SELECT COUNT(*) AS count FROM all_workspace_notices WHERE account_id=? AND read_at IS NULL').get(id).count
     },
     notifications(id) {
-      return db.prepare('SELECT message,created_at,read_at,event_date FROM all_workspace_notices WHERE account_id=? ORDER BY created_at DESC,id DESC LIMIT 100').all(id)
+      const readable=new Map(this.requests(id,this.context(id)).map(r=>[r.id,r]))
+      return db.prepare(`SELECT v.message,v.created_at,v.read_at,v.event_date,(SELECT n.request_id FROM account_notifications n
+          WHERE n.id=v.id AND n.account_id=v.account_id AND n.message=v.message AND n.created_at=v.created_at) AS request_id
+        FROM all_workspace_notices v WHERE v.account_id=? ORDER BY v.created_at DESC,v.id DESC LIMIT 100`).all(id)
+        .map(({request_id,...notice})=>({...notice,request:readable.get(request_id)||null}))
     },
     readNotifications(id) {
       db.prepare('UPDATE shift_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
@@ -949,7 +955,7 @@ export function accountWorkspace(db,clock=Date.now) {
         notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${later}`)
         if(next==='approved')declineInvites(span)
-        if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) הומלצה לאישור על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך. סיבת הבקשה: ${pending.reason}`)
+        if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) הומלצה לאישור על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך. סיבת הבקשה: ${pending.reason}.`)
         if(next!=='approved')return
         const mine=()=>this.savedShifts({role:'owner'},{person:updated.account_id}).filter(shift=>!shift.locked)
         const before=mine()

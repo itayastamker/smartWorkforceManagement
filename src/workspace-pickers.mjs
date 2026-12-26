@@ -400,11 +400,20 @@ if(codeField&&copyCode){
 }
 if(actionAlerts){
   let lastAlerts=actionAlerts.innerHTML
+  function showUnread(count){
+    for(const link of document.querySelectorAll('.header-bell, nav a[href="/notifications"]')){
+      const badge=link.querySelector('em')||link.appendChild(document.createElement('em'))
+      if(count)badge.textContent=count
+      else badge.remove()
+      if(link.matches('.header-bell'))link.setAttribute('aria-label','התראות'+(count?` · ${count} חדשות`:''))
+    }
+  }
   async function refreshAlerts(){
     if(document.hidden)return
     try{
       const response=await fetch('/activity-alerts',{cache:'no-store'})
       if(!response.ok)return
+      showUnread(Number(response.headers.get('X-Unread')))
       const next=await response.text()
       if(next!==lastAlerts){
         actionAlerts.innerHTML=next
@@ -414,4 +423,6 @@ if(actionAlerts){
   }
   setInterval(refreshAlerts,30000)
   document.addEventListener('visibilitychange',refreshAlerts)
+  // Going back shows a stored page, with the count from before.
+  window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
 }

@@ -82,13 +82,31 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await manager.click('button[value=approve]')
   await manager.locator('article.request .status.approved').waitFor()
 
-  // Opening notifications keeps new items marked until the reader clears them.
+  // Opening notifications marks the new items for this visit only.
   await employee.goto(origin+'/overview')
   await employee.locator('nav a[href="/notifications"]').click()
   assert.match(await employee.textContent('main'),/חדשה/)
-  await employee.getByRole('button',{name:'סימון הכל כנקרא'}).click()
+  // Opening the page already clears the count, and the next visit has nothing new.
+  await employee.locator('nav a[href="/notifications"] em').waitFor({state:'detached'})
+  assert.equal(await employee.locator('.header-bell em').count(),0)
+  assert.equal(await employee.locator('.notice-list a[href="/requests#request-1"]').first().innerText(),'לבקשה')
+  await employee.reload()
   await employee.locator('nav a[href="/notifications"] em').waitFor({state:'detached'})
   assert.doesNotMatch(await employee.textContent('main'),/חדשה/)
+
+  // A new notice brings the count back, also on a page that stays open, and counts only what arrived since.
+  await employee.goto(origin+'/requests?new=1')
+  for(const [name,value] of [['start','08/04/2090'],['fromTime','08:00'],['end','08/04/2090'],['toTime','12:00'],['reason','בדיקה']])
+    await employee.fill(`[name=${name}]`,value)
+  await employee.locator('form[action="/requests"] button.primary').click()
+  await employee.locator('article.request').nth(1).waitFor()
+  await manager.goto(origin+'/requests')
+  await manager.locator('.reject-request summary').click()
+  await manager.click('button[value=reject]')
+  await manager.locator('article.request .status.rejected').waitFor()
+  await employee.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  await employee.locator('nav a[href="/notifications"] em',{hasText:/^1$/}).waitFor()
+  assert.equal(await employee.innerText('.header-bell em'),'1')
 
   // Taking someone off a shift for an urgent activity needs an explicit approval of the replacement.
   const tomorrow=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(Date.now()+86400000)
