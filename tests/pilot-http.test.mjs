@@ -279,7 +279,7 @@ test('one-use invitations handle replacement, revocation, expiry, a simultaneous
   const pair=await Promise.all([joinBy(code,'worker1'),joinBy(code,'worker2')])
   assert.deepEqual(pair.map(r=>r.status).sort(),[303,400])
   assert.equal((await joinBy(code)).status,400)
-  assert.match((await request('/people',owner)).html,/1 חברי צוות/)
+  assert.match((await request('/people',owner)).html,/אדם אחד בצוות/)
 })
 
 test('a blank workspace can appoint a manager and complete the leave and event cycles',async t=>{

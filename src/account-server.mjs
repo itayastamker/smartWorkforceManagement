@@ -186,7 +186,7 @@ function renderDirectory(account,context,params){
       }).join('')||'<p>אין מסגרות פעילות.</p>'}
     </dialog>`:''
   const cards=teams.map(team=>{
-    const members=people.filter(p=>p.team_id===team.id),direct=ownerLed.find(p=>p.led_team===team.id),leader=direct||members.find(p=>p.role==='manager'),teamMatch=team.name.toLocaleLowerCase('he-IL').includes(lower)
+    const members=people.filter(p=>p.team_id===team.id),direct=ownerLed.find(p=>p.led_team===team.id),size=members.length+(direct?1:0),leader=direct||members.find(p=>p.role==='manager'),teamMatch=team.name.toLocaleLowerCase('he-IL').includes(lower)
     const deputy=members.find(p=>p.deputy)
     const slot=(person,role,style)=>person?card(person,style):`<div class="org-vacant ${style}"><strong>${role}</strong><small>טרם מונה</small></div>`
     const managerControl=isOwner?`<details class="lead-control"><summary>${leader?'החלפת מנהל מסגרת':'מינוי מנהל מסגרת'}</summary>
@@ -208,7 +208,7 @@ function renderDirectory(account,context,params){
         <button>שמירה</button></form></details>`:''
     const shown=teamMatch?members:members.filter(matches)
     if(!teamMatch&&!shown.length)return ''
-    return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${members.length+(direct?1:0)} חברי צוות</small></summary><div class="org-team-content">
+    return `<li id="team-${team.id}" class="panel org-team task-record ${teamTone(team.id)}"><details${!isOwner||query||confirmId===String(team.id)||openTeam===String(team.id)||shown.some(p=>p.id===retryPerson)?' open':''}><summary class="org-team-head"><span><strong>${esc(team.name)}</strong><small>${leader?'מנהל · '+displayName(leader):'טרם מונה מנהל'}</small><small>${deputy?'סגן · '+displayName(deputy):'טרם מונה סגן'}</small></span><small>${size===1?'אדם אחד בצוות':size+' חברי צוות'}</small></summary><div class="org-team-content">
       <div class="org-command">${slot(leader,'מנהל צוות','org-lead')}${managerControl}${slot(deputy,'סגן מנהל הצוות','org-deputy')}${appointment}</div><ul class="org-members">${shown.filter(p=>p!==leader&&!p.deputy).map(p=>`<li>${card(p)}</li>`).join('')}</ul>${isOwner?teamActions(team,members.length,confirmId):''}</div></details></li>`
   }).join('')
   const tree=cards?`<ul class="people-tree org-teams">${cards}</ul>`:`<p class="panel empty">${query?'לא נמצאו אנשים או צוותים שתואמים לחיפוש.':isOwner?'אין צוותים. אפשר ליצור צוות בניהול השיוכים.':'החשבון שלך עדיין לא משויך לצוות.'}</p>`
