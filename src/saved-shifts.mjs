@@ -167,6 +167,7 @@ export function savedShifts(db,workspace,clock) {
       absences:workspace.approvedAbsences(null,everything,'0001-01-01','9999-12-31'),
       activities:workspace.eventAssignments(everything,'0001-01-01','9999-12-31')})
   }
+  const outdated=()=>problemsIn(list(everything).filter(shift=>!shift.locked)).length>0
   // A plan that fails is made once more from the start. If that fails too nothing is saved, and the change is undone.
   function checked(planned) {
     const problems=problemsIn(planned)
@@ -312,5 +313,5 @@ export function savedShifts(db,workspace,clock) {
 
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
-  return {stretches,passedLimits,effect,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {outdated,stretches,passedLimits,effect,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }
