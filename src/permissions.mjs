@@ -1,10 +1,12 @@
 export const groups=[
-  ['בקשות יציאה',{approve:'אישור ישיר של בקשות יציאה',reject:'דחיית בקשות יציאה'}],
+  ['בקשות יציאה',{approve:'אישור סופי של בקשות יציאה, בלי אישור נוסף',reject:'דחיית בקשות יציאה'}],
   ['משימות ושיבוצים',{createTask:'יצירת משימות',editTask:'עריכת משימות',deleteTask:'מחיקת משימות',staff:'עדכון כמות עובדים ושיבוץ ידני'}],
   ['פעילויות חד־פעמיות',{createEvent:'יצירת פעילות ושליחת זימונים',fillEvent:'בחירת משתתפים לפעילות שהתקבלה',cancelEvent:'ביטול פעילות'}],
   ['ניהול הצוות',{workload:'צפייה בעומסי הצוות',delegate:'האצלת סמכויות לסגן'}]
 ]
 export const keys=groups.flatMap(([,items])=>Object.keys(items))
+// Final approval belongs to the main manager until they hand it to a team manager.
+const managerDefaults=keys.filter(key=>key!=='approve')
 export function permissions(db){
   const lookup=db.prepare('SELECT rights FROM team_permissions WHERE account_id=? AND team_id=?')
   const manager=db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
@@ -16,9 +18,9 @@ export function permissions(db){
     const team=db.prepare('SELECT team_id FROM account_memberships WHERE account_id=?').get(id)?.team_id
     if(!team)return []
     const lead=manager.get(team)?.account_id
-    if(lead===id)return stored(id,team,keys)
+    if(lead===id)return stored(id,team,managerDefaults)
     if(!lead||deputy.get(team)?.account_id!==id)return []
-    const allowed=stored(lead,team,keys)
+    const allowed=read(lead)
     return stored(id,team,[]).filter(k=>k!=='delegate'&&allowed.includes(k))
   }
   function update(actor,data,one=null){

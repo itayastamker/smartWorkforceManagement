@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace } from '../src/account-workspace.mjs'
+import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
 import { workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
@@ -41,7 +41,7 @@ test('confirmed event reserves rest and shift hours for both automatic and manua
   assert.equal(shifts()[0].missing,0)
 })
 
-test('an approved absence after an invitation prevents accepting it but permits declining it',t=>{
+test('an approved absence declines an earlier invitation',t=>{
   const {workspace:w}=fixture(t)
   const manager=w.context('manager')
   const event=data({team:1,start:'2090-04-05',end:'2090-04-05',title:'Training',fromTime:'10:00',toTime:'12:00'})
@@ -50,7 +50,7 @@ test('an approved absence after an invitation prevents accepting it but permits 
   assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
   assert.equal(w.decide('owner',w.context('owner'),data({requestId:1,decision:'approve'})),undefined)
   assert.ok(w.replyToInvite('employee',data({eventId:1,answer:'accepted'})))
-  assert.equal(w.replyToInvite('employee',data({eventId:1,answer:'declined'})),undefined)
+  assert.equal(w.eventResponses(1)[0].status,'declined')
 })
 
 test('leave approval preserves a conflicting event until an authorized cancellation',t=>{
@@ -61,7 +61,7 @@ test('leave approval preserves a conflicting event until an authorized cancellat
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
   const approve=()=>w.decide('owner',owner,data({requestId:1,decision:'approve'}))
-  assert.match(approve(),/פעילות מאושרת/)
+  assert.match(approve(),/employee Sample.*Training/)
   assert.equal(w.requests('owner',owner)[0].status,'final')
   assert.equal(w.events(owner).length,1)
   assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
@@ -232,6 +232,7 @@ test('approval updates the scoped calendar, audit history and notifications unti
   assert.equal(w.unread('manager'),1)
   assert.equal(w.unread('other'),0)
   assert.equal(w.requests('owner',owner).length,0)
+  assert.ok(act('owner',owner,'approve'))
   assert.ok(act('other',other,'forward'))
   assert.equal(act('manager',manager,'forward'),undefined)
   assert.equal(w.unread('owner'),1)
@@ -480,8 +481,7 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   const approve=data({requestId:1,decision:'approve'})
   assert.ok(w.setApproval('manager',grant))
-  assert.equal(w.canApprove('manager'),true)
-  assert.equal(w.setApproval('owner',data({team:1,accountId:'manager',enabled:0})),undefined)
+  assert.equal(w.canApprove('manager'),false)
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.setApproval('owner',grant),undefined)
   assert.equal(w.setApproval('owner',data({team:2,accountId:'other',enabled:1})),undefined)
@@ -493,9 +493,10 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.requests('employee',w.context('employee'))[0].status,'approved')
   assert.equal(w.unread('owner'),1)
-  assert.match(w.notifications('owner')[0].message,/manager Sample.*employee Sample.*2090-04-05/)
+  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\.04\.2090.*manager Sample/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
-  assert.equal(w.canApprove('manager'),true)
+  // A new appointment starts without the right.
+  assert.equal(w.canApprove('manager'),false)
 })
 
 test('a person\'s breakdown by task and activity adds up to their totals',t=>{
@@ -661,7 +662,8 @@ test('a single permission save replaces all choices and restricts subdelegation'
     return w.setPermissions(actor,fields)
   }
   const manager=w.context('manager')
-  assert.equal(manager.rights.length,11)
+  assert.equal(manager.rights.length,10)
+  assert.ok(!manager.rights.includes('approve'))
   w.appointDeputy('owner',data({team:1,accountId:'employee'}))
   assert.ok(save('manager','manager',[]))
   assert.ok(save('other','deputy',['approve']))
@@ -729,12 +731,12 @@ test('the main manager can manage one team directly and still manage every other
   const request=(id,date)=>w.submitRequest(id,w.context(id),data({start:date,end:date,reason:'Synthetic'}))
   const decide=(id,requestId,decision)=>w.decide(id,w.context(id),data({requestId,decision}))
   assert.equal(request('clerk','2090-05-01'),undefined)
-  assert.match(w.notifications('owner')[0].message,/בצוות שבניהולך/)
+  assert.match(w.notifications('owner')[0].message,/clerk Sample.*ממתינה להחלטה שלך/)
   assert.equal(decide('owner',1,'approve'),undefined)
   assert.equal(w.requests('clerk',w.context('clerk'))[0].status,'approved')
   assert.equal(request('employee','2090-05-01'),undefined)
   assert.notEqual(decide('owner',2,'approve'),undefined)
-  assert.ok(!w.requests('owner',w.context('owner')).some(r=>r.id===2))
+  assert.equal(w.requests('owner',w.context('owner')).some(r=>r.id===2),false)
   assert.equal(decide('manager',2,'forward'),undefined)
   assert.equal(decide('owner',2,'approve'),undefined)
 
@@ -774,4 +776,24 @@ test('the main manager can manage one team directly and still manage every other
   for(const id of ['aide','clerk'])assert.equal(w.changeMembership('owner',data({accountId:id,team:1,role:'employee',previousTeam:own,previousRole:'employee'}),true),undefined)
   assert.equal(w.archiveTeam('owner',data({teamId:own})),undefined)
   assert.equal(w.context('owner').team,undefined)
+})
+
+test('the history says what each person did, and an open request names who it waits for',t=>{
+  const {workspace:w}=fixture(t)
+  const manager=w.context('manager'),owner=w.context('owner')
+  const steps=()=>requestSteps(w.history(1)).map(step=>step.text)
+  const waiting=()=>w.waitingFor(w.requests('employee',w.context('employee'))[0])
+  w.submitRequest('employee',w.context('employee'),absence)
+  assert.equal(waiting().first_name,'manager')
+  // The main manager cannot decide before the team manager has.
+  assert.ok(w.decide('owner',owner,data({requestId:1,decision:'approve'})))
+  assert.ok(w.decide('owner',owner,data({requestId:1,decision:'reject'})))
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
+  assert.equal(waiting().first_name,'owner')
+  // The team manager's part is over once the request was passed on.
+  assert.ok(w.decide('manager',manager,data({requestId:1,decision:'approve'})))
+  assert.ok(w.decide('manager',manager,data({requestId:1,decision:'reject'})))
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(waiting(),null)
+  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05.04.2090 בשעה 00:00, חזרה 07.04.2090 בשעה 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
 })

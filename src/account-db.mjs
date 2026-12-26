@@ -60,6 +60,17 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES account_requests(id),
       actor_id TEXT NOT NULL REFERENCES accounts(id), action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    -- Why a request was rejected, when the manager chose to say so.
+    CREATE TABLE IF NOT EXISTS account_request_rejections (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), reason TEXT NOT NULL
+    );
+    -- The exact times of a request. Requests from before this table cover whole days.
+    -- returns_at says T24:00 for a return at midnight, so its date is always the request's end_date.
+    CREATE TABLE IF NOT EXISTS account_request_times (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id),
+      leaves_at TEXT NOT NULL, returns_at TEXT NOT NULL, asked_from TEXT NOT NULL, asked_until TEXT NOT NULL,
+      CHECK(leaves_at<returns_at)
+    );
     CREATE TABLE IF NOT EXISTS account_notifications (
       id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
       request_id INTEGER NOT NULL REFERENCES account_requests(id), message TEXT NOT NULL,
@@ -93,6 +104,12 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     -- Standby in which people may sleep. Its hours are assigned hours, but not active duty.
     CREATE TABLE IF NOT EXISTS account_task_sleep (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
+    );
+    -- How long people may stay on duty through a rotation, standby included, and how long they are fully off after it.
+    -- Kept with the first task of the rotation. Without a value the default limit applies.
+    CREATE TABLE IF NOT EXISTS account_task_stretch (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      longest_minutes INTEGER CHECK(longest_minutes BETWEEN 60 AND 1440), off_minutes INTEGER CHECK(off_minutes BETWEEN 60 AND 1440)
     );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE

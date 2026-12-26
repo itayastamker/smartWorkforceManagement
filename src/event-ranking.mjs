@@ -45,7 +45,7 @@ export function rankStaff(db,workspace,actor,data){
   }
   for(const r of workspace.approvedAbsences(actor,scope,date,dateOf(end-1))){
     const p=people.get(r.account_id)
-    if(p){p.reason='היעדרות מאושרת';p.fixed=true}
+    if(p&&r.starts<end&&r.stops>start){p.reason='היעדרות מאושרת';p.fixed=true}
   }
   const order=p=>p.reason?p.fixed?2:1:0
   const rows=[...people.values()].sort((a,b)=>order(a)-order(b)||a.hours-b.hours)

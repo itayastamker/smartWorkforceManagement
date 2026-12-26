@@ -1,5 +1,7 @@
+import { stretchesOf } from './duty-stretch.mjs'
+import { checkPlan, PlanRefused } from './plan-check.mjs'
 import { openCost, planShifts } from './shift-optimizer.mjs'
-import { allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool } from './workspace-calendar.mjs'
+import { absenceSpan, allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool, stretchLimits } from './workspace-calendar.mjs'
 
 // Schedule times are local wall-clock values stored as if they were UTC.
 const wallClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'medium'})
@@ -18,11 +20,11 @@ const slotText=({title,starts,stops})=>{
 const slotList=slots=>slots.slice(0,3).map(slotText).join(', ')+(slots.length>3?` ועוד ${slots.length-3}`:'')
 const parse=row=>({...row,people:JSON.parse(row.people)})
 
-// The week under way, and at least the next 24 hours. People already count on these shifts.
+// The week that is under way a day from now, so from Saturday on the coming week too. People already count on these shifts.
 const dayMs=86400000
 function settledUntil(moment) {
-  const midnight=Math.floor(moment/dayMs)*dayMs
-  return Math.max(midnight+(7-new Date(midnight).getUTCDay())*dayMs,moment+dayMs)
+  const midnight=Math.floor(moment/dayMs)*dayMs+dayMs
+  return midnight+(7-new Date(midnight).getUTCDay())*dayMs
 }
 
 export function savedShifts(db,workspace,clock) {
@@ -84,7 +86,7 @@ export function savedShifts(db,workspace,clock) {
       .filter(row=>keyOf(row)!==released&&row.team_id!==fresh)
     return [tasks,workspace.roster(everything).map(person=>({...person,joined:joined.get(person.id)})),
       workspace.approvedAbsences(null,everything,first,last),last,overrides,
-      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment)}]
+      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment),soon:moment+dayMs}]
   }
 
   // Open places in shifts that have not started, by team.
@@ -141,23 +143,95 @@ export function savedShifts(db,workspace,clock) {
     options.sort((a,b)=>Boolean(a.places)-Boolean(b.places)||a.places-b.places)
 
     // What each person is doing around the first open place.
-    const rest=8*3600000,why={busy:0,resting:0,absent:0,activity:0}
+    const rest=8*3600000,why={busy:0,resting:0,timeOff:0,absent:0,activity:0}
     const near=db.prepare('SELECT * FROM saved_shifts WHERE starts<? AND stops>?').all(gap.stops+rest,gap.starts-rest).map(parse)
+    const limits=stretchLimits(tasks),around=db.prepare('SELECT * FROM saved_shifts WHERE starts<? AND stops>?').all(gap.stops+2*dayMs,gap.starts-2*dayMs).map(parse)
     const pool=staffingPool(people),sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id))
     for(const {id} of pool){
       const own=near.filter(row=>row.people.includes(id))
       const activity=events.some(event=>event.id===id&&Date.parse(event.start_at+'Z')<gap.stops+rest&&Date.parse(event.end_at+'Z')>gap.starts-rest)
-      if(absences.some(row=>row.account_id===id&&row.start_date<=gap.date&&gap.date<=row.end_date))why.absent++
+      if(absences.some(row=>row.account_id===id&&absenceSpan(row).starts<gap.stops&&absenceSpan(row).stops>gap.starts))why.absent++
       else if(own.some(row=>row.starts<gap.stops&&row.stops>gap.starts))why.busy++
       else if(activity)why.activity++
       else if(!sleeping.has(gap.task_id)&&own.some(row=>!sleeping.has(row.task_id)))why.resting++
+      else if(limits&&stretchesOf([...around.filter(row=>row.people.includes(id)).map(row=>({start:row.starts,stop:row.stops})),{start:gap.starts,stop:gap.stops}],limits.least)
+        .some(({start,stop})=>stop-start>limits.longest))why.timeOff++
     }
     return {gap,team:pool.length,why,until:end,places,options:options.filter(option=>option.places<places).slice(0,4)}
   }
 
+  // Every plan passes a separate check before it is saved.
+  function problemsIn(planned) {
+    const moment=now(),started=db.prepare('SELECT * FROM saved_shifts WHERE starts<=?').all(moment).map(parse)
+    return checkPlan({planned,started,tasks:workspace.tasks(everything),people:workspace.roster(everything),
+      absences:workspace.approvedAbsences(null,everything,'0001-01-01','9999-12-31'),
+      activities:workspace.eventAssignments(everything,'0001-01-01','9999-12-31')})
+  }
+  const outdated=()=>problemsIn(list(everything).filter(shift=>!shift.locked)).length>0
+  // A plan that fails is made once more from the start. If that fails too nothing is saved, and the change is undone.
+  function checked(planned) {
+    const problems=problemsIn(planned)
+    if(!problems.length)return planned
+    let again=planned
+    for(const team of new Set(problems.map(problem=>problem.team))){
+      const fresh=plan(undefined,null,team)
+      again=[...again.filter(shift=>shift.task.team_id!==team),...fresh.filter(shift=>shift.task.team_id===team)]
+    }
+    const left=problemsIn(again)
+    if(left.length)throw new PlanRefused(left)
+    return again.sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+  }
+
+  // The stretches on duty of everyone in the teams whose rotation limits them, one-off activities included.
+  function stretches(context,{team=null,from='0001-01-01',end='9999-12-31',after=null}={}) {
+    const begin=Date.parse(from+'T00:00Z'),finish=Date.parse(end+'T00:00Z')+dayMs,result=new Map()
+    const tasks=workspace.tasks(everything),rows=db.prepare('SELECT * FROM saved_shifts WHERE stops>? AND starts<?').all(begin-2*dayMs,finish+2*dayMs).map(parse)
+    const people=new Map(workspace.roster(context).map(person=>[person.id,person]))
+    const activities=workspace.eventAssignments(everything,'0001-01-01','9999-12-31')
+    for(const id of new Set(tasks.map(task=>task.team_id))){
+      const limits=(team===null||team===id)&&(context.role==='owner'||context.team?.team_id===id)&&stretchLimits(tasks.filter(task=>task.team_id===id))
+      if(!limits)continue
+      const mine=new Map()
+      const book=(person,item)=>{if(people.has(person))mine.set(person,[...mine.get(person)||[],item])}
+      for(const row of rows)if(row.team_id===id)for(const person of row.people)book(person,{start:row.starts,stop:row.stops})
+      for(const event of activities)if(event.team_id===id)book(event.id,{start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
+      const members=[],passed=[]
+      for(const [person,items] of mine){
+        const own=stretchesOf(items,limits.least).filter(({start,stop})=>stop>(after??begin)&&start<finish)
+        if(!own.length)continue
+        const breaks=own.slice(1).map((next,i)=>next.start-own[i].stop)
+        members.push({longest:Math.max(...own.map(({start,stop})=>stop-start)),off:breaks.length?Math.min(...breaks):null})
+        for(const {start,stop} of own)if(stop-start>limits.longest)passed.push({person:people.get(person),start,stop})
+      }
+      if(members.length)result.set(id,{limit:limits.longest,least:limits.least,members,passed:passed.sort((a,b)=>a.start-b.start)})
+    }
+    return result
+  }
+  // People over the usual limit from now on, by team. It happens only where a place would otherwise stay open.
+  const passedLimits=context=>stretches(context,{from:stamp(now()).slice(0,10),after:now()})
+
+  // What the schedule would become now, compared with the saved one: who moves, open places and long stretches.
+  function effect(person,team) {
+    const planned=plan(),problems=problemsIn(planned),changed=compare(planned),moment=now()
+    const missing=rows=>rows.reduce((sum,row)=>sum+row.missing,0)
+    const open=missing(db.prepare('SELECT missing FROM saved_shifts WHERE starts>? AND team_id=?').all(moment,team))
+    const opened=planned.filter(shift=>shift.start>moment&&shift.task.team_id===team)
+    const name=db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?")
+    const moved=new Set(changed.flatMap(row=>[...row.before.filter(id=>!row.after.includes(id)),...row.after.filter(id=>!row.before.includes(id))]))
+    moved.delete(person)
+    const limits=stretchLimits(workspace.tasks(everything).filter(task=>task.team_id===team)),long=new Set()
+    if(limits)for(const shift of opened)for(const {id} of shift.people){
+      const own=stretchesOf(planned.filter(item=>item.start>moment&&item.people.some(one=>one.id===id)),limits.least)
+      if(own.some(({start,stop})=>stop-start>limits.longest))long.add(id)
+    }
+    return {refused:problems.length>0,shifts:changed.length,before:open,after:missing(opened),
+      places:opened.filter(shift=>shift.missing).slice(0,3).map(shift=>({title:shift.task.title,starts:shift.start,stops:shift.stop,missing:shift.missing})),
+      moved:[...moved].map(id=>name.get(id).name),long:[...long].map(id=>name.get(id).name),limit:limits?.longest}
+  }
+
   // Call inside the transaction that changed the schedule.
-  function sync(actor,action,planned=plan(),notify=Boolean(actor)) {
-    const moment=now()
+  function sync(actor,action,proposed=plan(),notify=Boolean(actor)) {
+    const moment=now(),planned=checked(proposed)
     const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
     db.prepare('DELETE FROM saved_shifts WHERE starts>?').run(moment)
     const save=db.prepare('INSERT INTO saved_shifts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -239,5 +313,5 @@ export function savedShifts(db,workspace,clock) {
 
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
-  return {plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {outdated,stretches,passedLimits,effect,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }

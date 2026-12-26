@@ -1,9 +1,9 @@
 // One score for how evenly a team shares its work over the whole period, history included.
 // Unequal shares cost more the further apart they are, because every share counts squared.
 // An active hour counts in its task, in the active hours and in all hours, so together it weighs the most (13).
-// After it come active hours at night, standby, and last the time off between active shifts.
+// After it come active hours at night, standby, its nights, and last the time off between active shifts.
 const hour=3600000
-const weightOf={hard:6,night:12,task:6,standby:2,all:1,spacing:0.05}
+const weightOf={hard:6,night:12,sleepNight:3,task:6,standby:2,all:1,spacing:0.05}
 // Time off beyond a day is as good as it gets. Shorter breaks cost more the shorter they are.
 const fullBreak=24
 // How far apart, in periods, the two halves of a trade may be.
@@ -13,15 +13,15 @@ export const smallestGain=1
 
 const breakCost=(from,to)=>from===null||to===null?0:Math.max(0,fullBreak-(to-from)/hour)**2
 
-export function balance({items,loadOf,rules:{conflicts,follows,resting}}) {
+export function balance({items,loadOf,rules:{conflicts,follows,resting,limits}}) {
   const taskIds=[...new Set(items.map(item=>item.task.id))]
-  const weights=[weightOf.all,weightOf.hard,weightOf.night,...taskIds.map(id=>resting({task:{id}})?weightOf.standby:weightOf.task)]
+  const weights=[weightOf.all,weightOf.hard,weightOf.night,weightOf.sleepNight,...taskIds.map(id=>resting({task:{id}})?weightOf.standby:weightOf.task)]
   // The hours these shifts add to each measure.
   const sizes=new Map()
   function sizeOfOne(item) {
     if(!sizes.has(item)){
-      const {minutes,hard,night}=loadOf(item)
-      sizes.set(item,[minutes/60,hard/60,night/60,...taskIds.map(id=>id===item.task?.id?minutes/60:0)])
+      const {minutes,hard,night,sleepNight}=loadOf(item)
+      sizes.set(item,[minutes/60,hard/60,night/60,sleepNight/60,...taskIds.map(id=>id===item.task?.id?minutes/60:0)])
     }
     return sizes.get(item)
   }
@@ -30,7 +30,7 @@ export function balance({items,loadOf,rules:{conflicts,follows,resting}}) {
     for(const item of shifts)sizeOfOne(item).forEach((hours,i)=>{sum[i]+=hours})
     return sum
   }
-  const totals=({minutes,hard,night,tasks})=>[minutes/60,hard/60,night/60,...taskIds.map(id=>(tasks.get(id)||0)/60)]
+  const totals=({minutes,hard,night,sleepNight,tasks})=>[minutes/60,hard/60,night/60,sleepNight/60,...taskIds.map(id=>(tasks.get(id)||0)/60)]
   // How much the score improves when the first person gets "change" more and the second that much less.
   const gainOf=(a,b,change)=>weights.reduce((sum,weight,i)=>sum-2*weight*change[i]*(a[i]-b[i]+change[i]),0)
 
@@ -50,20 +50,25 @@ export function balance({items,loadOf,rules:{conflicts,follows,resting}}) {
   function periodsOf(mine,theirs) {
     const all=[...mine.map(item=>({item,first:true})),...theirs.map(item=>({item,first:false}))].sort((x,y)=>x.item.start-y.item.start)
     const waiting=[all.filter(entry=>!entry.first).map(entry=>entry.item),all.filter(entry=>entry.first).map(entry=>entry.item)]
-    const last=[null,null],worked=[null,null],periods=[]
+    const last=[null,null],worked=[null,null],begun=[null,null],periods=[]
     // Neither is in the middle of a round, and each has enough rest before what the other does next.
     const free=(from,to)=>{
       const own=waiting[from][0],next=waiting[to][0],active=waiting[to].find(item=>!resting(item))
       return !(last[from]&&own&&follows(last[from],own))&&
         !(last[from]&&next&&(last[from].stop>next.start||follows(last[from],next)))&&
-        !(worked[from]&&active&&conflicts(worked[from],active))
+        !(worked[from]&&active&&conflicts(worked[from],active))&&
+        !(limits&&last[from]&&next&&next.start-last[from].stop<limits.off)
     }
+    // Two people who have just done the same shift after the same time on duty can swap everything that follows.
+    const alike=()=>limits&&last[0]&&last[0]===last[1]&&begun[0]===begun[1]&&worked[0]?.stop===worked[1]?.stop&&
+      [0,1].every(side=>!waiting[side][0]||waiting[side][0].start>=last[0].stop)
     let period=[]
     for(const entry of all){
       const own=Number(entry.first)
-      if(period.length&&free(0,1)&&free(1,0)){periods.push(period);period=[]}
+      if(period.length&&(alike()||free(0,1)&&free(1,0))){periods.push(period);period=[]}
       period.push(entry)
       waiting[own].shift()
+      if(limits&&(!last[own]||entry.item.start-last[own].stop>=limits.off))begun[own]=entry.item.start
       if(!last[own]||entry.item.stop>last[own].stop)last[own]=entry.item
       if(!resting(entry.item)&&(!worked[own]||entry.item.stop>worked[own].stop))worked[own]=entry.item
     }

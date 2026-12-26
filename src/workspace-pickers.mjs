@@ -186,13 +186,14 @@ if(taskForm){
     standby.disabled=allPresent.checked
     sleep.disabled=follows.disabled=allPresent.checked||!standby.checked
     const joined=!follows.disabled&&Boolean(follows.value)
+    for(const field of taskForm.querySelectorAll('.task-standby-limit'))field.hidden=!joined||!sleep.checked
     durationMode.disabled=allPresent.checked||joined
     headcount.disabled=allPresent.checked
     shiftHours.required=!durationMode.disabled&&durationMode.value==='preferred'
     shiftHours.disabled=!shiftHours.required
     ceilingHours.disabled=durationMode.disabled||durationMode.value!=='automatic'
   }
-  for(const field of [durationMode,standby,follows,team])field.addEventListener('change',updateDuration)
+  for(const field of [durationMode,standby,sleep,follows,team])field.addEventListener('change',updateDuration)
   allPresent.addEventListener('change',()=>{updateDuration();updateDemand()})
   updateDuration()
   function updateDemand(){
@@ -399,11 +400,20 @@ if(codeField&&copyCode){
 }
 if(actionAlerts){
   let lastAlerts=actionAlerts.innerHTML
+  function showUnread(count){
+    for(const link of document.querySelectorAll('.header-bell, nav a[href="/notifications"]')){
+      const badge=link.querySelector('em')||link.appendChild(document.createElement('em'))
+      if(count)badge.textContent=count
+      else badge.remove()
+      if(link.matches('.header-bell'))link.setAttribute('aria-label','התראות'+(count?` · ${count} חדשות`:''))
+    }
+  }
   async function refreshAlerts(){
     if(document.hidden)return
     try{
       const response=await fetch('/activity-alerts',{cache:'no-store'})
       if(!response.ok)return
+      showUnread(Number(response.headers.get('X-Unread')))
       const next=await response.text()
       if(next!==lastAlerts){
         actionAlerts.innerHTML=next
@@ -413,4 +423,6 @@ if(actionAlerts){
   }
   setInterval(refreshAlerts,30000)
   document.addEventListener('visibilitychange',refreshAlerts)
+  // Going back shows a stored page, with the count from before.
+  window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
 }

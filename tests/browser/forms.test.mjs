@@ -56,25 +56,57 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await owner.locator('.lead-control select').selectOption(await choice.getAttribute('value'))
   await owner.click('.lead-control button.primary')
   await owner.locator('.org-team-head',{hasText:'מנהל · browser-manager'}).waitFor()
+  await owner.goto(origin+'/people?openTeam=1')
+  await owner.getByRole('button',{name:'האצלת אישור סופי'}).click()
+  await owner.locator('.final-say',{hasText:'מואצל למנהל הצוות'}).waitFor()
 
   await employee.goto(origin+'/requests?new=1')
   await employee.fill('[name=start]','05/04/2090')
-  await employee.fill('[name=end]','06/04/2090')
+  await employee.fill('[name=fromTime]','08:00')
+  // The return date is picked from the calendar and its time from the clock.
+  const picker=name=>employee.locator('.workspace-picker',{has:employee.locator(`[name=${name}]`)})
+  await employee.fill('[name=end]','05/04/2090')
+  await picker('end').locator('[data-picker-open]').click()
+  await picker('end').locator('[data-day="2090-04-06"]').click()
+  assert.equal(await employee.inputValue('[name=end]'),'06/04/2090')
+  await picker('toTime').locator('[data-picker-open]').click()
+  await picker('toTime').locator('[data-clock="16"]').click()
+  await picker('toTime').locator('[data-clock="30"]').click()
+  assert.equal(await employee.inputValue('[name=toTime]'),'16:30')
   await employee.fill('[name=reason]','חופשה לדוגמה')
   await employee.locator('form[action="/requests"] button.primary').click()
   await employee.locator('article.request').waitFor()
+  assert.match(await employee.locator('article.request').innerText(),/יציאה: .*08:00.*חזרה: .*16:30/)
 
   await manager.goto(origin+'/requests')
   await manager.click('button[value=approve]')
   await manager.locator('article.request .status.approved').waitFor()
 
-  // Opening notifications keeps new items marked until the reader clears them.
+  // Opening notifications marks the new items for this visit only.
   await employee.goto(origin+'/overview')
   await employee.locator('nav a[href="/notifications"]').click()
   assert.match(await employee.textContent('main'),/חדשה/)
-  await employee.getByRole('button',{name:'סימון הכל כנקרא'}).click()
+  // Opening the page already clears the count, and the next visit has nothing new.
+  await employee.locator('nav a[href="/notifications"] em').waitFor({state:'detached'})
+  assert.equal(await employee.locator('.header-bell em').count(),0)
+  assert.equal(await employee.locator('.notice-list a[href="/requests#request-1"]').first().innerText(),'לבקשה')
+  await employee.reload()
   await employee.locator('nav a[href="/notifications"] em').waitFor({state:'detached'})
   assert.doesNotMatch(await employee.textContent('main'),/חדשה/)
+
+  // A new notice brings the count back, also on a page that stays open, and counts only what arrived since.
+  await employee.goto(origin+'/requests?new=1')
+  for(const [name,value] of [['start','08/04/2090'],['fromTime','08:00'],['end','08/04/2090'],['toTime','12:00'],['reason','בדיקה']])
+    await employee.fill(`[name=${name}]`,value)
+  await employee.locator('form[action="/requests"] button.primary').click()
+  await employee.locator('article.request').nth(1).waitFor()
+  await manager.goto(origin+'/requests')
+  await manager.locator('.reject-request summary').click()
+  await manager.click('button[value=reject]')
+  await manager.locator('article.request .status.rejected').waitFor()
+  await employee.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  await employee.locator('nav a[href="/notifications"] em',{hasText:/^1$/}).waitFor()
+  assert.equal(await employee.innerText('.header-bell em'),'1')
 
   // Taking someone off a shift for an urgent activity needs an explicit approval of the replacement.
   const tomorrow=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(Date.now()+86400000)
