@@ -1,5 +1,5 @@
 import { openCost, planShifts } from './shift-optimizer.mjs'
-import { allowsSleep, defaultCeilingMinutes, rotationLinks, staffingPool } from './workspace-calendar.mjs'
+import { allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool } from './workspace-calendar.mjs'
 
 // Schedule times are local wall-clock values stored as if they were UTC.
 const wallClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'medium'})
@@ -17,6 +17,13 @@ const slotText=({title,starts,stops})=>{
 }
 const slotList=slots=>slots.slice(0,3).map(slotText).join(', ')+(slots.length>3?` ועוד ${slots.length-3}`:'')
 const parse=row=>({...row,people:JSON.parse(row.people)})
+
+// The week under way, and at least the next 24 hours. People already count on these shifts.
+const dayMs=86400000
+function settledUntil(moment) {
+  const midnight=Math.floor(moment/dayMs)*dayMs
+  return Math.max(midnight+(7-new Date(midnight).getUTCDay())*dayMs,moment+dayMs)
+}
 
 export function savedShifts(db,workspace,clock) {
   const now=()=>localNow(clock())
@@ -59,11 +66,12 @@ export function savedShifts(db,workspace,clock) {
 
   // Shifts that have started keep their recorded people. Only later shifts are planned.
   // They keep the people they have now unless a rule, an open place or a real difference in load needs a change.
-  function plan(overrides=workspace.shiftOverrides(everything),released=null) {
-    const inputs=planInputs(overrides,released)
+  // With "fresh", the shifts of that team are planned as if nobody had seen them yet.
+  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null) {
+    const inputs=planInputs(overrides,released,fresh)
     return inputs?planShifts(...inputs):[]
   }
-  function planInputs(overrides,released=null) {
+  function planInputs(overrides,released=null,fresh=null) {
     const moment=now()
     const locked=db.prepare('SELECT * FROM saved_shifts WHERE starts<=?').all(moment).map(parse)
     const tasks=workspace.tasks(everything).filter(task=>task.headcount)
@@ -72,10 +80,11 @@ export function savedShifts(db,workspace,clock) {
     const last=tasks.reduce((end,task)=>task.end_date>end?task.end_date:end,first)
     const joined=new Map(db.prepare('SELECT account_id,max(created_at) AS at FROM account_membership_history GROUP BY account_id')
       .all().map(row=>[row.account_id,localNow(Date.parse(row.at.replace(' ','T')+'Z'))]))
-    const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse).filter(row=>keyOf(row)!==released)
+    const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
+      .filter(row=>keyOf(row)!==released&&row.team_id!==fresh)
     return [tasks,workspace.roster(everything).map(person=>({...person,joined:joined.get(person.id)})),
       workspace.approvedAbsences(null,everything,first,last),last,overrides,
-      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous]
+      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment)}]
   }
 
   // Open places in shifts that have not started, by team.
@@ -193,7 +202,7 @@ export function savedShifts(db,workspace,clock) {
       ORDER BY s.starts,s.all_present DESC,s.task_id`)
       .all(from,end,team,team,person,context.role,context.team?.team_id??null,person).map(row=>({
         task:{id:row.task_id,title:row.title,team_id:row.team_id,team_name:row.team_name,all_present:Boolean(row.all_present),standby:Boolean(row.standby),sleep:Boolean(row.sleep)},
-        date:row.date,start:row.starts,stop:row.stops,night:row.night,required:row.required,missing:row.missing,
+        date:row.date,start:row.starts,stop:row.stops,night:nightMs(row.starts,row.stops),required:row.required,missing:row.missing,
         excused:row.excused,manual:Boolean(row.manual),locked:row.starts<=moment,
         people:JSON.parse(row.people).map(id=>({...people.get(id),team_id:row.team_id,team_name:row.team_name}))
       }))

@@ -9,7 +9,7 @@ import { defaultCeilingMinutes } from './workspace-calendar.mjs'
 import { accountWorkspace, requestLabels } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { calendarPeriod, nightHours, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { balanceSummary, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -350,7 +350,7 @@ function renderWorkload(account,context,params){
   }
   const controls=workloadControls(params,period,teams,scope,first,last,invalid)
   if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
-  const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed}=workloadTotals(workspace,account,context,first,last,team)
+  const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,oneShift}=workloadTotals(workspace,account,context,first,last,team)
   const track=(day,night,extra,max,sleep=0)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i><i class="sleep" style="width:${sleep/max*100}%"></i></span>`
   const byTeam=new Map()
   for(const total of entries){
@@ -373,6 +373,24 @@ function renderWorkload(account,context,params){
     `<tr><th scope="row">${esc(item.title)}${item.event?' <small>פעילות חד־פעמית</small>':''}</th>
       <td class="wl-bars">${item.event?track(0,0,item.hours,maximum):item.standby?track(0,0,0,maximum,item.standby):track(item.hours-item.night,item.night,0,maximum)}</td>
       <td>${hours.format(item.hours)}</td><td>${hours.format(item.night)}</td>${extra?`<td>${hours.format(item.event?item.hours:0)}</td>`:''}${sleep?`<td>${hours.format(item.standby)}</td>`:''}</tr>`).join('')}</tbody>`:''
+  // Absences, activities and people who joined during the period are the usual reasons for a larger gap.
+  const outside=new Set([...workspace.approvedAbsences(account.id,context,first,last),...workspace.eventAssignments(context,first,last)].map(item=>item.team_id))
+  const balanceTable=(id,members)=>{
+    const measures=personal?[]:balanceSummary(members,oneShift.get(id))
+    if(!measures.length)return ''
+    const value=number=>`<bdi>${hours.format(number)}</bdi>`
+    const note=({kind,low,high,even})=>kind==='night'&&!high?`אין משמרות פעילות בין <bdi dir="ltr">${nightStartClock}</bdi> ל־<bdi dir="ltr">${nightEndClock}</bdi>`:
+      high-low<0.01?'שווה בין כולם':even?'הפער הוא לכל היותר משמרת אחת':
+        outside.has(id)?'פער גדול ממשמרת אחת. יש היעדרויות או פעילויות בתקופה':'פער גדול ממשמרת אחת'
+    return `<table class="workspace-hours wl-balance"><caption>איזון בצוות</caption><thead><tr><th scope="col">מה נבדק</th><th scope="col">הכי מעט לאדם</th><th scope="col">הכי הרבה לאדם</th><th scope="col">הסבר</th></tr></thead>
+      <tbody>${measures.map(item=>`<tr${item.even?'':' class="is-uneven"'}><th scope="row">${esc(item.label)}</th><td>${value(item.low)}</td><td>${value(item.high)}</td><td>${note(item)}</td></tr>`).join('')}</tbody></table>`
+  }
+  const replanForm=id=>personal||!context.rights?.includes('staff')||!oneShift.has(id)?'':`<details class="wl-replan"><summary>תכנון מחדש של המשמרות הבאות</summary>
+      <form method="post" action="/workload/replan"><input type="hidden" name="team" value="${id}">${[...params||[]].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)).map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
+      <p>כל המשמרות שעוד לא התחילו יתוכננו מההתחלה, כך שהעומס והלילות יתחלקו מחדש. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
+      <button class="primary">לתכנן מחדש</button></form></details>`
+  const changed=params?.get('replanned')
+  const replanned=/^\d{1,6}$/.test(changed||'')?`<p class="notice" role="status">${changed==='0'?'התכנון מחדש הסתיים. לא היה צורך בשינוי.':changed==='1'?'התכנון מחדש הסתיים. משמרת אחת השתנתה.':`התכנון מחדש הסתיים. ${changed} משמרות השתנו.`}</p>`:''
   const assigned=groups.map(group=>{
     const {name,members,hours:sum,night,extra,sleep}=group
     const count=members.length===1?'אדם אחד':members.length+' אנשים'
@@ -387,7 +405,8 @@ function renderWorkload(account,context,params){
         ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}</th>
           <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum,total.standby)}</td>
           <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}${sleep?`<td>${hours.format(total.standby)}</td>`:''}</tr></tbody>${breakdown(total,extra,sleep)}`).join('')}
-      </table></div>
+      </table>${balanceTable(members[0].person.team_id,members)}</div>
+      ${replanForm(members[0].person.team_id)}
     </details>`
   }).join('')
   const planned=workspace.tasks(context,first,last).filter(inScope)
@@ -400,7 +419,7 @@ function renderWorkload(account,context,params){
     ['שעות משובצות'+(standbyHours?` · מתוכן ${hours.format(standbyHours)} כוננות עם שינה`:''),hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
     needed?['איוש משמרות',`${covered} / ${needed}`]:['משתתפים',assignedCount]]
   return `<div class="wl-report">
-    ${controls}
+    ${controls}${replanned}
     ${summary.length?`<dl class="wl-stats">${summary.map(([label,value])=>
       `<div><dt>${label}</dt><dd><bdi dir="ltr">${value}</bdi></dd></div>`).join('')}</dl>`:''}
     <section class="wl-results">
@@ -668,6 +687,7 @@ const workspacePosts={
     '/people/revoke':{view:'people',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
+  '/workload/replan':{view:'workload',update:(account,context,data)=>workspace.replan(account.id,context,data)},
   '/account/photo':{view:'account',update:(account,context,data)=>workspace.savePhoto(account.id,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
   '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
@@ -782,6 +802,12 @@ return async function handle(req,res,url,sessionHash,session) {
       if(error?.preview){
         account.replacements=error.preview
         return respond(res,200,view,'',account,data)
+      }
+      if(path==='/workload/replan'){
+        const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))
+        if(typeof error==='string')return respond(res,403,view,error,account,query)
+        query.set('replanned',error)
+        return redirect(res,'/workload?'+query)
       }
       if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))

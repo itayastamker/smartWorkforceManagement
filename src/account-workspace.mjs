@@ -477,6 +477,17 @@ export function accountWorkspace(db,clock=Date.now) {
         shifts.sync(actor,'staffing',schedule)
       })
     },
+    // Plans the upcoming shifts of a team again. Started shifts and manual choices stay as they are.
+    // Returns an error text, or the number of shifts that changed.
+    replan(actor,context,data) {
+      const team=Number(data.get('team'))
+      if(!rights.read(actor).includes('staff')||context.role!=='owner'&&context.team?.team_id!==team||!activeTeam.get(team))return 'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.'
+      return atomic(()=>{
+        const planned=shifts.plan(undefined,null,team),changed=shifts.compare(planned).length
+        shifts.sync(actor,'replan',planned)
+        return changed
+      })
+    },
     cancelTask(context,data) {
       const id=Number(data.get('taskId'))
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('deleteTask'))return 'אין הרשאה להסיר את המשימה.'

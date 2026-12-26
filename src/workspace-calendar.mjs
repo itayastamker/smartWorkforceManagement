@@ -13,16 +13,17 @@ const today=()=>asDate(localDate.format(new Date()))
 const labels=new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeZone:'UTC'})
 const changeTime=new Intl.DateTimeFormat('he-IL',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jerusalem'})
 const changeLabels={task:'שינוי במשימה',staffing:'שיבוץ ידני',correction:'תיקון ידני',leave:'שינוי בהיעדרות',
-  ceiling:'תקרת שעות בשיבוץ אוטומטי',roster:'שינוי בצוות',team:'ארכיון צוות',event:'שינוי בפעילות'}
+  ceiling:'תקרת שעות בשיבוץ אוטומטי',roster:'שינוי בצוות',team:'ארכיון צוות',replan:'תכנון מחדש',event:'שינוי בפעילות'}
 const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'long',timeZone:'UTC'})
 const weekdayLetter=new Intl.DateTimeFormat('he-IL',{weekday:'narrow',timeZone:'UTC'})
 const monthShort=new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'})
 const monthTitle=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
 const dayTitle=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'})
 const monthCellLimit=5
-// Hours of the day that count as night in planning and in the workload report.
-const nightStart=22,nightEnd=6
-export const nightHours=[nightStart,nightEnd].map(hour=>String(hour).padStart(2,'0')+':00').join('–')
+// When night starts and ends. Planning, the workload report and the text beside its night hours all use this.
+const nightStart=23,nightEnd=6
+export const nightStartClock=String(nightStart).padStart(2,'0')+':00',nightEndClock=String(nightEnd).padStart(2,'0')+':00'
+export const nightHours=nightStartClock+'–'+nightEndClock
 
 export function calendarPeriod(params) {
   const mode=['day','month','range'].includes(params?.get('mode'))?params.get('mode'):'week'
@@ -76,7 +77,7 @@ export function staffingPool(people){
   return people.filter(person=>person.role==='employee'||person.role==='manager'&&!employeeTeams.has(person.team_id))
 }
 
-function nightMs(from,until){
+export function nightMs(from,until){
   let total=0
   for(let cursor=from;cursor<until;){
     const dayStart=Math.floor(cursor/millisPerDay)*millisPerDay,dayEnd=dayStart+millisPerDay
@@ -87,29 +88,31 @@ function nightMs(from,until){
 }
 
 // What a person has done so far, in minutes. "hard" leaves out standby that allows sleep,
-// and "turns" counts each task of a rotation on its own, so that people take equal turns at every one.
-const noLoad=()=>({minutes:0,hard:0,night:0,turns:new Map()})
-export function addLoad(load,{minutes,hard,night,turn},sign=1){
+// "tasks" counts each task on its own, and "turns" only the tasks of a rotation.
+const noLoad=()=>({minutes:0,hard:0,night:0,turns:new Map(),tasks:new Map()})
+export function addLoad(load,{minutes,hard,night,turn,task},sign=1){
   load.minutes+=sign*minutes
   load.hard+=sign*hard
   load.night+=sign*night
   if(turn!==undefined)load.turns.set(turn,(load.turns.get(turn)||0)+sign*minutes)
+  if(task!==undefined)load.tasks.set(task,(load.tasks.get(task)||0)+sign*minutes)
 }
 
 // Someone who joined later starts from the average load the team had at that moment, not from zero.
 // Work done before joining is replaced by that average, so it is not counted twice.
 function startingLoads(candidates,normalPool,worked){
   const sum=(candidate,until)=>{
-    const load={...candidate.load,turns:new Map(candidate.load.turns)}
+    const load={...candidate.load,turns:new Map(candidate.load.turns),tasks:new Map(candidate.load.tasks)}
     for(const item of worked.get(candidate.person.id)||[])if(item.start>=candidate.joined&&item.start<until)addLoad(load,item)
     return load
   }
   for(const team of candidates.values())for(const candidate of [...team].sort((a,b)=>a.joined<b.joined?-1:a.joined>b.joined?1:0)){
     const peers=team.filter(peer=>normalPool.has(peer.person.id)&&peer.joined<candidate.joined).map(peer=>sum(peer,candidate.joined))
     if(!peers.length)continue
+    const averages=key=>new Map([...new Set(peers.flatMap(load=>[...load[key].keys()]))].map(id=>[id,average(load=>load[key].get(id)||0)]))
     const average=read=>peers.reduce((total,load)=>total+read(load),0)/peers.length
     candidate.load={minutes:average(load=>load.minutes),hard:average(load=>load.hard),night:average(load=>load.night),
-      turns:new Map([...new Set(peers.flatMap(load=>[...load.turns.keys()]))].map(id=>[id,average(load=>load.turns.get(id)||0)]))}
+      turns:averages('turns'),tasks:averages('tasks')}
   }
 }
 
@@ -233,7 +236,6 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     for(let day=asDate(task.start_date);day<=last;day=plus(day,1)){
       const date=dateKey(day),window=taskWindowOnDay(task,date)
       if(!window)continue
-      const midnight=Date.parse(date+'T00:00Z')
       const begin=Date.parse(date+'T'+window[0]+'Z')
       const finish=Date.parse(date+'T'+window[1]+'Z')
       const concurrent=tasks.filter(other=>other.headcount&&other.team_id===task.team_id).reduce((needed,other)=>{
@@ -257,7 +259,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
         // Time already covered by a locked shift of this task is not planned again.
         const start=Math.max(segment,begin,lockedUntil.get(task.id)??segment)
         if(start>=stop)continue
-        const night=Math.max(0,Math.min(stop,midnight+nightEnd*hour)-start)+Math.max(0,stop-Math.max(start,midnight+nightStart*hour))
+        const night=nightMs(start,stop)
         shifts.push({task,date,start,stop,night,
           excused:task.all_present?teamMembers.length-present.length:0,
           required:task.all_present?present.length:task.headcount})
@@ -282,13 +284,13 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
   const worked=new Map()
   const loadOf=({start,stop,task,night=nightMs(start,stop)})=>{
     const minutes=(stop-start)/60000,asleep=resting({task})
-    return {minutes,hard:asleep?0:minutes,night:asleep?0:night/60000,turn:rotating.has(task?.id)?task.id:undefined}
+    return {minutes,hard:asleep?0:minutes,night:asleep?0:night/60000,turn:rotating.has(task?.id)?task.id:undefined,task:task?.id}
   }
   const remember=(id,item)=>{
     if(!worked.has(id))worked.set(id,[])
     worked.get(id).push({start:item.start,...loadOf(item)})
   }
-  const lockedItem=row=>({start:row.starts,stop:row.stops,night:row.night,task:{id:row.task_id}})
+  const lockedItem=row=>({start:row.starts,stop:row.stops,task:{id:row.task_id}})
   for(const row of locked)for(const id of row.people){
     diaryOf(id).add({start:row.starts,stop:row.stops,task:{id:row.task_id}})
     remember(id,lockedItem(row))
@@ -586,8 +588,22 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
   let covered=0,needed=0,standbyHours=0
+  // The largest share one shift can add to each measure, by team. People cannot always be closer than that.
+  const oneShift=new Map()
+  function measure(shift){
+    const key=shift.task.team_id
+    if(!oneShift.has(key))oneShift.set(key,{active:0,night:0,all:0,tasks:new Map()})
+    const most=oneShift.get(key),hours=(shift.stop-shift.start)/3600000
+    most.all=Math.max(most.all,hours)
+    if(!shift.task.sleep){
+      most.active=Math.max(most.active,hours)
+      most.night=Math.max(most.night,shift.night/3600000)
+    }
+    if(!shift.task.all_present)most.tasks.set(shift.task.id,{title:shift.task.title,hours:Math.max(most.tasks.get(shift.task.id)?.hours||0,hours)})
+  }
   const person=context.role==='employee'?account.id:null
   for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last,person})){
+    measure(shift)
     covered+=shift.people.length
     needed+=shift.required
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
@@ -624,5 +640,21 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
   const totalHours=entries.reduce((sum,total)=>sum+total.hours,0)
-  return {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed}
+  return {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed,oneShift}
+}
+
+// The lowest and highest share in a team for each measure that planning keeps even, and whether one shift explains the gap.
+export function balanceSummary(members,most){
+  if(!most||members.length<2)return []
+  const row=(kind,label,read,shift)=>{
+    const values=members.map(read),low=Math.min(...values),high=Math.max(...values)
+    return {kind,label,low,high,even:high-low<=shift+0.01}
+  }
+  const standby=members.some(total=>total.standby)
+  return [
+    row('active',standby?'שעות פעילות':'סה״כ שעות',total=>total.hours-total.standby,most.active),
+    row('night','שעות לילה',total=>total.night,most.night),
+    ...[...most.tasks].map(([id,{title,hours}])=>row('task',title,total=>total.items.get('task-'+id)?.hours||0,hours)),
+    ...(standby?[row('all','סה״כ שעות כולל כוננות',total=>total.hours,most.all)]:[])
+  ]
 }

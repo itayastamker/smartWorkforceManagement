@@ -1,8 +1,11 @@
 import { Diary, addLoad, defaultCeilingMinutes, planCivilianShifts, rotationLinks } from './workspace-calendar.mjs'
+import { balance, smallestGain } from './schedule-balance.mjs'
 
 const hour=3600000
 // How much fairer a trade must make a known plan for every shift it changes, in squared hours.
-const calmGain=40
+const calmGain=100
+// The same for shifts of later weeks, where an even plan matters more than an unchanged one.
+const laterGain=5
 const keyOf=(task,start,stop)=>`${task}:${start}:${stop}`
 export const missingHours=shifts=>shifts.reduce((sum,shift)=>sum+shift.missing*(shift.stop-shift.start),0)/hour
 // An open place in an active task is always worse than any number of open places on standby.
@@ -11,7 +14,7 @@ export const openCost=shifts=>shifts.reduce((sum,shift)=>sum+shift.missing*costO
 
 // Improves a finished plan without breaking a rule: first fewer open places, then a more even load.
 // All limits are counted in steps, not in time, so the same input always gives the same plan.
-function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadOf},{calm,steps,known}) {
+function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadOf},{steps,known,settled}) {
   const {conflicts,clashes,resting,follows}=rules
   const team=[...candidates.values()].flat().filter(({person})=>normalPool.has(person.id))
   const booked=new Map(team.map(({person})=>[person.id,new Diary()]))
@@ -75,7 +78,8 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
       const blocking=[...booked.get(id).near({start:run[0].start,stop:run.at(-1).stop})].filter(other=>run.some(shift=>conflicts(shift,other)))
       if(!blocking.length||!blocking.every(other=>other.people&&movable(other)))continue
       const runs=[]
-      for(const other of blocking)if(!runs.some(items=>items.includes(other)))runs.push(resting(other)?[other]:runOf(id,other))
+      // Whole rounds first, because a round may already hold the standby that is also in the way.
+      for(const other of blocking.sort((a,b)=>resting(a)-resting(b)))if(!runs.some(items=>items.includes(other)))runs.push(resting(other)?[other]:runOf(id,other))
       if(runs.length>2||!runs.flat().every(other=>other.people&&movable(other)))continue
       const mark=undo.length
       for(const items of runs){remove(id,items);undo.push(()=>add(id,items))}
@@ -127,88 +131,66 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     }
   }
 
-  // Hard work weighs more than standby that allows sleep. Each task of a rotation is evened out on its own.
-  const sleeps=shifts.some(resting),easy=new Set(shifts.filter(resting).map(shift=>shift.task.id))
-  const weight=({load:{minutes,hard,night,turns}})=>{
-    let sum=(minutes/60)**2+(night/60)**2+(sleeps?(hard/60)**2:0)
-    for(const [id,time] of turns)sum+=(easy.has(id)?1:4)*(time/60)**2
-    return sum
+  const {gainOf,sizeOf,totals,trades}=balance({items:shifts.filter(movable),loadOf,rules})
+  function tradeBetween(a,b,price,even) {
+    const found=trades([...booked.get(a)],[...booked.get(b)],totals(byId.get(a).load),totals(byId.get(b).load),{
+      allowed:(item,fromFirst)=>Boolean(item.people)&&movable(item)&&!isAbsent(byId.get(fromFirst?b:a).person,item.date),
+      price:(item,fromFirst)=>fromFirst?price(item,a,b):price(item,b,a),
+      even,
+      spend:amount=>(left-=amount)>0
+    })
+    for(const {mine,theirs} of found){remove(a,mine);remove(b,theirs);add(a,theirs);add(b,mine)}
+    return found.length>0
   }
-  // Two people who trade everything between two moments leave the same places filled.
-  // "worthwhile" sees each possible trade after it is made and decides if it stays.
-  function tradeBetween(a,b,worthwhile) {
-    const items=[...[...booked.get(a)].map(item=>({item,own:a,other:b})),...[...booked.get(b)].map(item=>({item,own:b,other:a}))]
-      .sort((x,y)=>x.item.start-y.item.start)
-    left-=items.length
-    const last={[a]:null,[b]:null},worked={[a]:null,[b]:null},next={[a]:[],[b]:[]}
-    for(const {item,own} of items)next[own].push(item)
-    let part=[],changed=false
-    const trade=()=>{
-      if(part.every(({item,other})=>item.people&&movable(item)&&!isAbsent(byId.get(other).person,item.date))){
-        const mine=part.filter(({own})=>own===a).map(({item})=>item),theirs=part.filter(({own})=>own===b).map(({item})=>item)
-        const before=weight(byId.get(a))+weight(byId.get(b))
-        remove(a,mine);remove(b,theirs);add(a,theirs);add(b,mine)
-        const gain=before-weight(byId.get(a))-weight(byId.get(b))
-        if(worthwhile(part,gain))changed=true
-        else{remove(a,theirs);remove(b,mine);add(a,mine);add(b,theirs)}
-      }
-      part=[]
-    }
-    for(const entry of items){
-      // The two can switch here when neither is in the middle of a round and each has enough rest before what the other does next.
-      const free=(from,to)=>{
-        const own=next[from][0],first=next[to][0],active=next[to].find(item=>!resting(item))
-        return !(last[from]&&own&&follows(last[from],own))&&!(last[from]&&first&&(last[from].stop>first.start||follows(last[from],first)))&&!(worked[from]&&active&&conflicts(worked[from],active))
-      }
-      if(part.length&&free(a,b)&&free(b,a))trade()
-      part.push(entry)
-      next[entry.own].shift()
-      if(!last[entry.own]||entry.item.stop>last[entry.own].stop)last[entry.own]=entry.item
-      if(!resting(entry.item)&&(!worked[entry.own]||entry.item.stop>worked[entry.own].stop))worked[entry.own]=entry.item
-    }
-    trade()
-    return changed
-  }
-  function tradeAll(worthwhile) {
-    left=Math.max(left,steps/2)
+  function tradeAll(price,even=true) {
+    let any=false
     for(let changed=true;changed&&left>0;){
       changed=false
       for(let i=0;i<team.length;i++)for(let j=i+1;j<team.length&&left>0;j++)
-        if(tradeBetween(team[i].person.id,team[j].person.id,worthwhile))changed=true
+        if(tradeBetween(team[i].person.id,team[j].person.id,price,even))any=changed=true
     }
+    return any
   }
+  const before=new Map(shifts.map(shift=>[shift,known.get(keyOf(shift.task.id,shift.start,shift.stop))||[]]))
+  const had=(id,shift)=>before.get(shift)?.includes(id)?1:0
+  left=Math.max(left,steps/2)
   // Return people to the shifts they had, so the new plan is as close as possible to the one everybody knows.
-  const had=(id,shift)=>known.get(keyOf(shift.task.id,shift.start,shift.stop))?.includes(id)?1:0
-  if(known.size)tradeAll(part=>part.reduce((sum,{item,own,other})=>sum+had(other,item)-had(own,item),0)>0)
+  if(known.size)tradeAll((item,own,other)=>had(own,item)-had(other,item),false)
 
-  // Moves work from the busiest people to the least busy. A plan people already know changes only for a real difference.
-  const gainOf=(a,b,change)=>{
-    const before=weight(byId.get(a))+weight(byId.get(b))
-    change()
-    return before-weight(byId.get(a))-weight(byId.get(b))
-  }
-  left=Math.min(steps,Math.max(left,0)+steps/2)
-  for(let changed=true;changed&&left>0;){
-    changed=false
-    const order=byLoad()
-    search:for(const high of order.toReversed())for(const low of order){
-      if(byId.get(high).load.minutes<=byId.get(low).load.minutes)break
-      const seen=new Set()
-      for(const shift of [...booked.get(high)].sort((a,b)=>a.start-b.start)){
-        if(seen.has(shift)||left<0)continue
-        const run=runOf(high,shift)
-        for(const item of run)seen.add(item)
-        if(!run.every(item=>item.people&&movable(item))||!fits(low,run))continue
-        const size=(length(run)/hour)**2
-        const gain=gainOf(high,low,()=>{remove(high,run);add(low,run)})
-        if(gain>=(calm?Math.max(2*size,128):size/2)){changed=true;break search}
-        remove(low,run)
-        add(high,run)
+  // People already count on the shifts of the week under way, so those change only for a real difference.
+  const price=(item,own)=>had(own,item)*(item.start<settled?calmGain:laterGain)
+  // Moves work from the busiest people to the least busy.
+  function moveAll() {
+    let any=false
+    for(let changed=true;changed&&left>0;){
+      changed=false
+      const order=byLoad()
+      search:for(const high of order.toReversed())for(const low of order){
+        if(byId.get(high).load.minutes<=byId.get(low).load.minutes)break
+        const seen=new Set()
+        for(const shift of [...booked.get(high)].sort((a,b)=>a.start-b.start)){
+          if(seen.has(shift)||left<0)continue
+          const run=runOf(high,shift)
+          for(const item of run)seen.add(item)
+          if(!run.every(item=>item.people&&movable(item))||!fits(low,run))continue
+          if(gainOf(totals(byId.get(low).load),totals(byId.get(high).load),sizeOf(run))<smallestGain+run.reduce((sum,item)=>sum+price(item,high),0))continue
+          remove(high,run)
+          add(low,run)
+          any=changed=true
+          break search
+        }
       }
     }
+    return any
   }
-  tradeAll((part,gain)=>gain>=(calm?calmGain*part.length:16))
-  for(const shift of shifts)shift.missing=shift.required-shift.people.length
+  left=Math.max(left,0)+steps/2
+  moveAll()
+  while(tradeAll(price)&&moveAll()&&left>0);
+  for(const shift of shifts){
+    shift.missing=shift.required-shift.people.length
+    // A fixed order, so that the same people are always the same plan.
+    shift.people.sort((a,b)=>a.id.localeCompare(b.id))
+  }
 }
 
 // The shift lengths to try for an automatic task. A rotation uses lengths that divide the day evenly, so rounds stay regular.
@@ -221,7 +203,7 @@ function lengthsFor(task,first) {
 const rowsOf=shifts=>new Map(shifts.map(shift=>[keyOf(shift.task.id,shift.start,shift.stop),shift.people.map(person=>person.id)]))
 const steps=150000
 
-function planTeam(tasks,people,absences,end,overrides,events,locked,previous,quick) {
+function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{quick,settled}) {
   const known=new Map(previous.map(row=>[keyOf(row.task_id,row.starts,row.stops),row.people]))
   const changes=shifts=>{
     const now=rowsOf(shifts)
@@ -230,7 +212,7 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,qui
   const run=({lengths=new Map(),previous=null,hold,budget=steps,activeFirst=false})=>{
     const items=lengths.size?tasks.map(task=>lengths.has(task.id)?{...task,max_shift_minutes:lengths.get(task.id)}:task):tasks
     const shifts=planCivilianShifts(items,people,absences,end,overrides,events,locked,
-      {previous,hold,activeFirst,improve:context=>improve(context,{calm:Boolean(previous),steps:budget,known})})
+      {previous,hold,activeFirst,improve:context=>improve(context,{steps:budget,known,settled})})
     return {shifts,lengths,missing:openCost(shifts)}
   }
   const fewer=(plan,than)=>plan.missing<than.missing-1e-6
@@ -261,9 +243,16 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,qui
     const fresh=run({lengths})
     return fewer(steady,fresh)||brokenRounds(fresh.shifts)>=brokenRounds(steady.shifts)?steady.shifts:fresh.shifts
   }
+  // Release only the shifts around the open places first, then everything.
+  let best=steady
+  for(const days of [1,2]){
+    const open=steady.shifts.filter(shift=>shift.missing).map(shift=>shift.start)
+    const plan=run({lengths,previous:known,hold:shift=>!open.some(start=>Math.abs(start-shift.start)<days*24*hour)})
+    if(!plan.missing)return plan.shifts
+    if(fewer(plan,best))best=plan
+  }
   const free=[run({lengths,previous:known}),run({lengths})].reduce((a,b)=>fewer(b,a)||!fewer(a,b)&&changes(b.shifts)<changes(a.shifts)?b:a)
-  const settled=fewer(free,steady)?free:steady
-  return search(settled)
+  return search(fewer(free,best)?free:best)
 
   // The share of people who finish a task and do not go on to the one after it, although it needs them.
   function brokenRounds(shifts) {
@@ -297,12 +286,13 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,qui
 
 // Plans every team on its own. The plan leaves as few places open as it can find, then divides the work evenly,
 // and keeps the assignments in "previous" unless changing them fills a place or corrects a real difference in load.
+// Shifts that start before "settled" change least, because their week is already under way.
 // A quick plan starts from nothing and does not try other shift lengths. It is enough to compare staffing options.
-export function planShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],previous=[],{quick=false}={}) {
+export function planShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],previous=[],{quick=false,settled=Infinity}={}) {
   const teams=[...new Set(tasks.map(task=>task.team_id))]
   return teams.flatMap(team=>{
     const own=tasks.filter(task=>task.team_id===team),ids=new Set(own.map(task=>task.id))
     return planTeam(own,people.filter(person=>person.team_id===team),absences,end,overrides,events,locked,
-      previous.filter(row=>ids.has(row.task_id)),quick)
+      previous.filter(row=>ids.has(row.task_id)),{quick,settled})
   }).sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
 }

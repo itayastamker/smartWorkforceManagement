@@ -542,6 +542,13 @@ dd{margin:0;overflow-wrap:anywhere}
 .task-standby-sleep{flex-wrap:wrap}
 .task-standby-sleep small{flex-basis:100%}
 .workload-track i[style="width:0%"]{display:none}
+.wl-balance{margin-top:18px}
+.wl-balance caption{padding:6px 0;text-align:start;font-weight:600}
+.wl-balance .is-uneven td:last-child{color:var(--warn-ink);font-weight:600}
+.wl-replan{padding:12px 18px}
+.wl-replan summary{cursor:pointer;color:var(--accent);font-weight:600}
+.wl-replan p{max-width:65ch}
+.wl-report .wl-replan{border:0;border-top:1px solid var(--line);border-radius:0;box-shadow:none}
 .wl-report details{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
 .workspace-main .wl-disclosure{display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:18px;width:100%;padding:13px 18px;border:0;border-radius:0;text-align:start}
 .workspace-main .wl-disclosure:has(.wl-total){grid-template-columns:minmax(0,1.15fr) minmax(80px,1fr) minmax(6rem,auto) 32px}

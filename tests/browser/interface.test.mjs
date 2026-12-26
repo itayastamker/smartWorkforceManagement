@@ -133,7 +133,7 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
 
   // A person's hours in each task stay hidden until the row is pressed.
   await page.goto(`${origin}/workload?date=${nextWeek}&scope=team-1`)
-  assert.match(await page.locator('.workspace-hours thead').first().innerText(),/22:00–06:00/)
+  assert.match(await page.locator('.workspace-hours thead').first().innerText(),/23:00–06:00/)
   const breakdown=page.locator('.wl-breakdown').first()
   assert.equal(await breakdown.isVisible(),false)
   await page.locator('.wl-person').first().click()

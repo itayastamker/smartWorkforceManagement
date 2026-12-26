@@ -17,14 +17,18 @@ export function rankStaff(db,workspace,actor,data){
     .map(p=>[p.id,{id:p.id,hours:0,reason:'',fixed:false}]))
   // A shift that has not started can go to someone else. Activities, absences and started shifts cannot.
   const canReplace=context.rights.includes('staff')
-  // Standby in which people may sleep counts as rest, so only the same hours are a problem.
+  // Standby in which people may sleep is not active duty, so only the same hours are a problem.
   function record(id,a,b,movable=false,rest=8*hour){
     const p=people.get(id)
     if(!p)return
-    if(!movable&&a<end+rest&&b>start-rest)p.fixed=true
     p.hours+=Math.max(0,Math.min(start,b)-Math.max(since,a))/hour
-    if(a<end&&b>start)p.reason='חפיפה עם שיבוץ קיים'
-    else if(!p.reason&&a<end+rest&&b>start-rest)p.reason='פחות מ־8 שעות מנוחה'
+    const overlap=a<end&&b>start
+    if(!overlap&&!(a<end+rest&&b>start-rest))return
+    // Something that cannot move explains the problem better than a shift that can.
+    if(!movable&&!p.fixed){p.fixed=true;p.reason=''}
+    if(movable&&p.fixed)return
+    if(overlap)p.reason='חפיפה עם שיבוץ קיים'
+    else if(!p.reason)p.reason='פחות מ־8 שעות מנוחה'
   }
   // People may still hold shifts and confirmed activities from a previous team.
   for(const shift of workspace.savedShifts({role:'owner'},{from:dateOf(since-day),end:until}))

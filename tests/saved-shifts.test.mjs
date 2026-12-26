@@ -421,7 +421,9 @@ test('a small change keeps the people of every shift it does not touch',t=>{
   const after=w.savedShifts(owner)
   checkRotation(after)
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)).map(id=>[id,shift.date]))
-  assert.ok(lost.length<=20,`${lost.length} assignments changed`)
+  // The week under way ends on Saturday the 8th. Later shifts may move more, to stay even.
+  const settled=lost.filter(([,date])=>date<='2090-04-08')
+  assert.ok(settled.length<=20,`${settled.length} assignments changed`)
   // The same request again changes nothing.
   w.syncShifts('owner','task')
   assert.deepEqual(summary(w.savedShifts(owner)),summary(after))
@@ -471,4 +473,71 @@ test('sleep is kept only on standby and can be removed',t=>{
   assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,sleep:1})),undefined)
   assert.equal(w.editTask('owner',owner,data({...first,taskId:2,sleep:''})),undefined)
   assert.deepEqual(sleeps(),[0,0,1])
+})
+
+// The most and the least that anyone in a team has of one measure, in hours.
+function spread(w,owner,team,hoursOf) {
+  const members=w.roster(owner).filter(person=>person.team_id===team&&person.role==='employee')
+  const sums=new Map(members.map(person=>[person.id,0]))
+  for(const shift of w.savedShifts(owner).filter(shift=>shift.task.team_id===team))
+    for(const {id} of shift.people)sums.set(id,sums.get(id)+hoursOf(shift))
+  const values=[...sums.values()]
+  return +(Math.max(...values)-Math.min(...values)).toFixed(3)
+}
+const all=shift=>(shift.stop-shift.start)/3600000,active=shift=>shift.task.sleep?0:all(shift)
+const night=shift=>shift.task.sleep?0:shift.night/3600000,only=title=>shift=>shift.task.title===title?all(shift):0
+
+test('a rotation shares patrols, standby and patrol nights as evenly as the shifts allow, also after an uneven plan',t=>{
+  const {w,owner,patrol,first,second}=rotation(t,15,8,'')
+  // The limits are the smallest spreads that these shifts can be divided into, whoever takes them.
+  const even=()=>{
+    assert.deepEqual(w.openPlaces(),[])
+    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=6,title)
+    assert.ok(spread(w,owner,1,night)<=4,'night '+spread(w,owner,1,night))
+    checkRotation(w.savedShifts(owner))
+  }
+  for(const [taskId,task] of [[2,first],[3,second]])assert.equal(w.editTask('owner',owner,data({...task,taskId,sleep:1})),undefined)
+  assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,shiftHours:6})),undefined)
+  even()
+  assert.equal(typeof w.replan('owner',owner,data({team:1})),'number')
+  even()
+})
+
+test('teams with a guard post and day tasks share hours, tasks and nights within one shift',t=>{
+  const {db,w,owner}=fixture(t,'2090-04-01T09:00Z')
+  db.exec("DELETE FROM account_memberships WHERE role='employee'")
+  for(const team of [1,2])for(let n=0;n<15;n++){
+    const id=`t${team}-${String(n).padStart(2,'0')}`
+    db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,`${id}@example.test`,id,'Sample','','')
+    db.prepare("INSERT INTO account_memberships VALUES (?,?,'employee')").run(id,team)
+  }
+  const auto={start:'2090-04-02',end:'2090-04-08',fromTime:'07:00',toTime:'22:00',mode:'daily',durationMode:'automatic',ceilingHours:4}
+  const guard={...auto,title:'Guard',team:1,headcount:3}
+  const tower={...auto,title:'Tower',team:2,headcount:1,mode:'continuous',end:'2090-04-09',toTime:'07:00'}
+  // The tower was first planned in long shifts, so the plan people know is uneven.
+  for(const task of [guard,{...tower,durationMode:'preferred',shiftHours:8},{...auto,title:'Junction',team:2,headcount:2}])
+    assert.equal(w.createTask('owner',owner,data(task)),undefined)
+  assert.equal(w.editTask('owner',owner,data({...tower,taskId:2})),undefined)
+  assert.deepEqual(w.openPlaces(),[])
+  // 84 places of 3:45 hours for 15 people: five or six shifts each. No shift is at night.
+  assert.ok(spread(w,owner,1,all)<=3.75)
+  assert.equal(spread(w,owner,1,night),0)
+  // 49 night hours in shifts of 1 to 4 night hours, and 98 shifts of up to 4 hours.
+  assert.ok(spread(w,owner,2,night)<=2,'night '+spread(w,owner,2,night))
+  assert.ok(spread(w,owner,2,all)<=4)
+  for(const title of ['Tower','Junction'])assert.ok(spread(w,owner,2,only(title))<=4,title)
+})
+
+test('planning again keeps manual choices and is limited to managers of that team',t=>{
+  const {w,owner}=rotation(t,15,6)
+  const [shift]=w.savedShifts(owner).filter(shift=>!shift.locked&&shift.date==='2090-04-07')
+  const chosen=idsOf(shift)
+  assert.equal(w.setShiftStaffing('owner',owner,data({staff:shift.task.id,starts:shift.start,stops:shift.stop,shiftDate:shift.date,person:chosen[0]})),undefined)
+  assert.match(w.replan('crew01',w.context('crew01'),data({team:1})),/אין הרשאה/)
+  assert.match(w.replan('other',w.context('other'),data({team:1})),/אין הרשאה/)
+  assert.equal(typeof w.replan('owner',owner,data({team:1})),'number')
+  const after=w.savedShifts(owner).find(item=>item.task.id===shift.task.id&&item.start===shift.start)
+  assert.deepEqual([idsOf(after).includes(chosen[0]),after.manual],[true,true])
+  // Nothing is left to change the second time.
+  assert.equal(w.replan('owner',owner,data({team:1})),0)
 })
