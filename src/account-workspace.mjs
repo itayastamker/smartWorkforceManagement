@@ -1,3 +1,4 @@
+import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
 import { Diary, defaultCeilingMinutes, restRules } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
@@ -95,7 +96,11 @@ export function accountWorkspace(db,clock=Date.now) {
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
     try {const result=callback();db.exec('COMMIT');return result}
-    catch(error){db.exec('ROLLBACK');throw error}
+    catch(error){
+      db.exec('ROLLBACK')
+      if(error instanceof PlanRefused)return error.message
+      throw error
+    }
   }
   const nameOf=id=>db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?").get(id).name
   // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
@@ -174,6 +179,21 @@ export function accountWorkspace(db,clock=Date.now) {
     shiftChanges:shift=>shifts.changes(shift),
     openPlaces:()=>shifts.openPlaces(),
     explainGaps:team=>shifts.explainGaps(team),
+    // How long people are on duty without a real break, for the teams that this person can see.
+    stretches:(context,range)=>shifts.stretches(context,range),
+    passedLimits:context=>shifts.passedLimits(context),
+    // What approving a request would do to the schedule. Nothing is saved.
+    approvalEffect(id,request) {
+      const context=this.context(id)
+      if(context.role==='employee'&&!context.rights.includes('approve'))return null
+      const pending=this.requests(id,context).find(row=>row.id===request&&row.account_id!==id&&!row.cancelled&&['review','final'].includes(row.status))
+      if(!pending)return null
+      db.exec('SAVEPOINT effect')
+      try{
+        db.prepare("UPDATE account_requests SET status='approved' WHERE id=?").run(request)
+        return shifts.effect(pending.account_id,pending.team_id)
+      }finally{db.exec('ROLLBACK TO effect; RELEASE effect')}
+    },
     syncShifts:(actor,action)=>shifts.sync(actor,action),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
@@ -420,7 +440,7 @@ export function accountWorkspace(db,clock=Date.now) {
         .map(row=>({...row,starts:Date.parse(row.leaves_at+'Z'),stops:Date.parse(row.returns_at+'Z')}))
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,z.task_id IS NOT NULL AS sleep,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
+      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,z.task_id IS NOT NULL AS sleep,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present,x.longest_minutes AS stretch_minutes,x.off_minutes FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
         LEFT JOIN account_task_intervals i ON i.task_id=q.id
         LEFT JOIN account_task_staffing s ON s.task_id=q.id
         LEFT JOIN account_task_coverage c ON c.task_id=q.id
@@ -430,6 +450,7 @@ export function accountWorkspace(db,clock=Date.now) {
         LEFT JOIN account_tasks b ON b.id=w.follows_task_id AND b.cancelled_at IS NULL AND b.team_id=q.team_id
           AND b.id NOT IN (SELECT task_id FROM account_task_full_attendance)
         LEFT JOIN account_task_full_attendance f ON f.task_id=q.id
+        LEFT JOIN account_task_stretch x ON x.task_id=q.id
         WHERE q.cancelled_at IS NULL AND q.team_id NOT IN (SELECT team_id FROM account_team_archives)
           AND q.start_date<=? AND q.end_date>=? AND (i.end_at IS NULL OR i.end_at>?) AND (?='owner' OR q.team_id=?)
         ORDER BY q.start_date,COALESCE(substr(i.start_at,12),q.start_time),q.id`).all(end,start,start+'T00:00',context.role,context.team?.team_id??null)
@@ -468,6 +489,11 @@ export function accountWorkspace(db,clock=Date.now) {
       const ceilingHours=Number(follows===null?data.get('ceilingHours')??defaultCeilingMinutes/60:defaultCeilingMinutes/60)
       if(capped&&(!Number.isInteger(ceilingHours*2)||ceilingHours<1||ceilingHours>8))
         return 'בשיבוץ אוטומטי חובה להזין תקרה בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
+      // An empty field goes back to the default limit. Without the fields the rotation keeps its limits.
+      const limited=sleep&&follows!==null&&data.has('stretchHours')&&data.has('offHours')
+      const stretch=['stretchHours','offHours'].map(name=>limited&&data.get(name).trim()?Number(data.get(name)):null)
+      if(stretch.some(hours=>hours!==null&&(!Number.isInteger(hours*2)||hours<1||hours>24)))
+        return 'יש להזין רצף בסבב וזמן חופש בין שעה ל־24 שעות, בקפיצות של חצי שעה.'
       if(!title||title.length>100||!start||!end||start>end||!fromTime||!toTime||!['daily','continuous'].includes(mode)||!Number.isSafeInteger(team))
         return 'יש להזין שם, צוות וטווח תאריכים ושעות תקין.'
       if(context.role!=='owner'&&team!==context.team?.team_id)return 'אפשר להוסיף משימה רק לצוות שלך.'
@@ -515,6 +541,14 @@ export function accountWorkspace(db,clock=Date.now) {
         else if(editId!==null)db.prepare('DELETE FROM account_task_standby WHERE task_id=?').run(task.id)
         if(sleep)db.prepare('INSERT OR IGNORE INTO account_task_sleep VALUES (?)').run(task.id)
         else if(editId!==null)db.prepare('DELETE FROM account_task_sleep WHERE task_id=?').run(task.id)
+        if(limited){
+          const tasks=this.tasks({role:'owner'})
+          let first=tasks.find(item=>item.id===task.id)
+          while(first.follows_task_id)first=tasks.find(item=>item.id===first.follows_task_id)
+          db.prepare(`INSERT INTO account_task_stretch VALUES (?,?,?)
+            ON CONFLICT(task_id) DO UPDATE SET longest_minutes=excluded.longest_minutes,off_minutes=excluded.off_minutes`)
+            .run(first.id,...stretch.map(hours=>hours===null?null:hours*60))
+        }
         if(allPresent)db.prepare('INSERT OR IGNORE INTO account_task_full_attendance VALUES (?)').run(task.id)
         else if(editId!==null)db.prepare('DELETE FROM account_task_full_attendance WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=?').run(task.id)
@@ -568,7 +602,7 @@ export function accountWorkspace(db,clock=Date.now) {
         const schedule=shifts.plan(clear?others:[...others,proposed],clear?`${taskId}:${starts}:${stops}`:null)
         const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
-        const {clashes}=restRules(this.tasks({role:'owner'}))
+        const {clashes}=restRules(this.tasks({role:'owner'}).filter(task=>task.team_id===saved.task.team_id))
         // A choice made for hours that no longer exist does not hold anyone.
         const current=new Set(schedule.map(shift=>`${shift.task.id}:${shift.start}:${shift.stop}`))
         const chosenFor=id=>{

@@ -87,13 +87,14 @@ export function nightMs(from,until){
   return total
 }
 
-// What a person has done so far, in minutes. "hard" leaves out standby that allows sleep,
+// What a person has done so far, in minutes. "hard" and "night" leave out standby that allows sleep,
 // "tasks" counts each task on its own, and "turns" only the tasks of a rotation.
-const noLoad=()=>({minutes:0,hard:0,night:0,turns:new Map(),tasks:new Map()})
-export function addLoad(load,{minutes,hard,night,turn,task},sign=1){
+const noLoad=()=>({minutes:0,hard:0,night:0,sleepNight:0,turns:new Map(),tasks:new Map()})
+export function addLoad(load,{minutes,hard,night,sleepNight,turn,task},sign=1){
   load.minutes+=sign*minutes
   load.hard+=sign*hard
   load.night+=sign*night
+  load.sleepNight+=sign*sleepNight
   if(turn!==undefined)load.turns.set(turn,(load.turns.get(turn)||0)+sign*minutes)
   if(task!==undefined)load.tasks.set(task,(load.tasks.get(task)||0)+sign*minutes)
 }
@@ -111,7 +112,7 @@ function startingLoads(candidates,normalPool,worked){
     if(!peers.length)continue
     const averages=key=>new Map([...new Set(peers.flatMap(load=>[...load[key].keys()]))].map(id=>[id,average(load=>load[key].get(id)||0)]))
     const average=read=>peers.reduce((total,load)=>total+read(load),0)/peers.length
-    candidate.load={minutes:average(load=>load.minutes),hard:average(load=>load.hard),night:average(load=>load.night),
+    candidate.load={minutes:average(load=>load.minutes),hard:average(load=>load.hard),night:average(load=>load.night),sleepNight:average(load=>load.sleepNight),
       turns:averages('turns'),tasks:averages('tasks')}
   }
 }
@@ -156,12 +157,17 @@ const restMs=8*3600000
 const activeMinutes=480
 // A night's sleep. Standby that allows sleep is planned in stretches of at least this length when the ceiling allows it.
 const sleepMinutes=360
+// A rotation with standby that allows sleep: at most this long on duty in one stretch, standby included, and then
+// at least this long fully off. The planner aims for more time off when there are enough people. A manager can set
+// other limits. Only an open place can make a stretch longer, and never longer than a day.
+export const defaultStretchMinutes=1080,defaultOffMinutes=240,longestStretchMinutes=1440
 const standbyLabel=task=>task.standby?`<small class="standby-label">${task.sleep?'כוננות עם שינה':'כוננות'}</small>`:''
 export const allowsSleep=task=>Boolean(task?.standby&&task.sleep)
 
 // The rest rules for a set of tasks. A person is in one place at a time and gets 8 hours of rest between active shifts.
-// Standby that allows sleep counts as rest. Standby that does not is active work, but it may start straight after
-// the task it follows, up to 8 active hours in a row.
+// Standby that allows sleep is not active work. Standby that does not is active work, but it may start straight after
+// the task it follows, up to 8 active hours in a row. Where a rotation has standby that allows sleep, the whole
+// stretch on duty is limited too. A break shorter than the time off does not end a stretch.
 export function restRules(tasks){
   const links=rotationLinks(tasks),byId=new Map(tasks.map(task=>[task.id,task]))
   const resting=item=>allowsSleep(byId.get(item.task?.id))
@@ -170,7 +176,21 @@ export function restRules(tasks){
   const conflicts=(a,b)=>overlaps(a,b)||!resting(a)&&!resting(b)&&a.start<b.stop+restMs&&b.start<a.stop+restMs&&!follows(a,b)&&!follows(b,a)
   // Whether a shift can join what a person already has. Only the nearest active items count,
   // so someone who works through a rotation is not blocked by its first shift.
-  const clashes=(diary,shift)=>{
+  const limits=stretchLimits(tasks)
+  // The unbroken stretch on duty that this shift would be part of.
+  function stretch(diary,shift,off=limits.off) {
+    const items=[...diary.near(shift,2*longestStretchMinutes*60000)].filter(item=>item!==shift)
+    const later=items.filter(item=>item.start>=shift.stop).sort((a,b)=>a.start-b.start)
+    const earlier=items.filter(item=>item.stop<=shift.start).sort((a,b)=>b.stop-a.stop)
+    let {start,stop}=shift
+    const before=[],after=[]
+    for(const item of later){if(item.start-stop>=off)break;stop=Math.max(stop,item.stop);after.push(item)}
+    for(const item of earlier){if(start-item.stop>=off)break;start=Math.min(start,item.start);before.push(item)}
+    return {length:stop-start,before,after}
+  }
+  // "longest" is the limit for one stretch. The last resort before an open place allows more.
+  const clashes=(diary,shift,longest=limits?.longest,off=limits?.off)=>restClash(diary,shift)||Boolean(limits)&&stretch(diary,shift,off).length>longest
+  function restClash(diary,shift) {
     const active=[]
     for(const item of diary.near(shift,restMs)){
       if(overlaps(item,shift))return true
@@ -192,7 +212,31 @@ export function restRules(tasks){
     }
     return length>activeMinutes*60000
   }
-  return {links,resting,follows,conflicts,clashes}
+  // What a person would have to give up to take this shift.
+  function inTheWay(diary,shift) {
+    const found=new Set([...diary.near(shift)].filter(other=>conflicts(shift,other)))
+    if(limits&&!found.size){
+      const {length,before,after}=stretch(diary,shift)
+      if(length>limits.longest)for(const item of after.length?after:before)found.add(item)
+    }
+    return found
+  }
+  return {links,resting,follows,conflicts,clashes,inTheWay,limits}
+}
+
+// The strictest limits among the rotations of these tasks, in milliseconds, or null when nobody may sleep on standby.
+export function stretchLimits(tasks){
+  const links=rotationLinks(tasks),byId=new Map(tasks.map(task=>[task.id,task])),firsts=new Set()
+  for(const id of links.keys()){
+    if(!allowsSleep(byId.get(id)))continue
+    let first=id
+    for(let steps=0;links.has(first)&&steps<links.size;steps++)first=links.get(first)
+    firsts.add(byId.get(first))
+  }
+  if(!firsts.size)return null
+  const least=Math.max(...[...firsts].map(task=>task.off_minutes||defaultOffMinutes))*60000
+  return {least,longest:Math.min(...[...firsts].map(task=>task.stretch_minutes||defaultStretchMinutes))*60000,
+    off:Math.max(least,...[...firsts].map(task=>task.off_minutes?0:(task.aim_minutes||0)*60000))}
 }
 
 // All tasks of a rotation change shifts at the same moments, set by the first task.
@@ -202,10 +246,14 @@ function rotationGrid(first,rotation,date){
   const length=minutes(to)-minutes(from),ceiling=first.ceiling_minutes||defaultCeilingMinutes
   const active=rotation.filter(task=>!allowsSleep(task)).length
   const longest=Math.min(ceiling,active>1?activeMinutes/active:rotation.some(allowsSleep)?sleepMinutes:ceiling)
-  return {anchor:Date.parse(date+'T'+from+'Z'),duration:(first.max_shift_minutes||Math.ceil(length/Math.ceil(length/longest)))*60000}
+  return {anchor:Date.parse(date+'T'+from+'Z'),duration:(first.day_minutes?.get(date)||first.max_shift_minutes||Math.ceil(length/Math.ceil(length/longest)))*60000}
 }
 
-export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],{previous=null,hold=()=>false,activeFirst=false,improve=null}={}) {
+// When someone is away, in the same local time as shifts. Without exact times it is whole days.
+export const absenceSpan=({starts,stops,start_date,end_date})=>
+  ({starts:starts??Date.parse(start_date+'T00:00Z'),stops:stops??Date.parse(end_date+'T00:00Z')+millisPerDay})
+
+export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],{previous=null,hold=()=>false,activeFirst=false,relax=false,improve=null}={}) {
   const shifts=[]
   const hour=3600000
   const candidates=new Map()
@@ -214,7 +262,8 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     if(!candidates.has(person.team_id))candidates.set(person.team_id,[])
     candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,load:noLoad()})
   }
-  const rules=restRules(tasks),{links,resting,clashes}=rules,taskById=new Map(tasks.map(task=>[task.id,task]))
+  const rules=restRules(tasks),{links,resting}=rules,taskById=new Map(tasks.map(task=>[task.id,task]))
+  const clashes=(diary,shift)=>rules.clashes(diary,shift,relax&&rules.limits?longestStretchMinutes*60000:undefined)
   const rotating=new Set([...links.keys(),...links.values()])
   // The path from a task back to the first task of its rotation.
   const pathToFirst=id=>{
@@ -229,7 +278,15 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     if(!unavailable.has(absence.account_id))unavailable.set(absence.account_id,[])
     unavailable.get(absence.account_id).push(absence)
   }
-  const isAbsent=(person,date)=>(unavailable.get(person.id)||[]).some(absence=>absence.start_date<=date&&date<=absence.end_date)
+  const isAbsent=(person,shift)=>(unavailable.get(person.id)||[]).some(absence=>{
+    const {starts,stops}=absenceSpan(absence)
+    return shift.start<stops&&shift.stop>starts
+  })
+  // Someone who leaves for part of the day still works the rest of it.
+  const isAwayAll=(person,start,stop)=>(unavailable.get(person.id)||[]).some(absence=>{
+    const {starts,stops}=absenceSpan(absence)
+    return starts<=start&&stop<=stops
+  })
   for(const task of tasks){
     if(!task.headcount)continue
     const last=asDate(task.end_date<end?task.end_date:end)
@@ -243,7 +300,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
         return overlap&&overlap[0]<window[1]&&overlap[1]>window[0]?needed+other.headcount:needed
       },0)
       const teamMembers=candidates.get(task.team_id)||[]
-      const present=teamMembers.filter(({person})=>!isAbsent(person,date))
+      const present=teamMembers.filter(({person})=>!(task.all_present?isAbsent(person,{start:begin,stop:finish}):isAwayAll(person,begin,finish)))
       const available=present.filter(({person})=>normalPool.has(person.id)).length
       // The rest rule keeps one person off consecutive shifts, so limiting the shift limits the person.
       const longest=(task.ceiling_minutes||defaultCeilingMinutes)*60000
@@ -252,7 +309,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       const automaticMinutes=Math.ceil((finish-begin)/60000/Math.max(minimumSegments,rotations))
       const first=pathToFirst(task.id).at(-1)
       const grid=rotating.has(task.id)?rotationGrid(taskById.get(first),tasks.filter(other=>pathToFirst(other.id).at(-1)===first),date):null
-      const shiftDuration=task.all_present?finish-begin:grid?grid.duration:(task.max_shift_minutes||automaticMinutes)*60000
+      const shiftDuration=task.all_present?finish-begin:grid?grid.duration:(task.day_minutes?.get(date)||task.max_shift_minutes||automaticMinutes)*60000
       const beforeBegin=grid?((begin-grid.anchor)%shiftDuration+shiftDuration)%shiftDuration:0
       for(let segment=begin-beforeBegin;segment<finish;segment+=shiftDuration){
         const stop=Math.min(segment+shiftDuration,finish)
@@ -284,7 +341,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
   const worked=new Map()
   const loadOf=({start,stop,task,night=nightMs(start,stop)})=>{
     const minutes=(stop-start)/60000,asleep=resting({task})
-    return {minutes,hard:asleep?0:minutes,night:asleep?0:night/60000,turn:rotating.has(task?.id)?task.id:undefined,task:task?.id}
+    return {minutes,hard:asleep?0:minutes,night:asleep?0:night/60000,sleepNight:asleep?night/60000:0,turn:rotating.has(task?.id)?task.id:undefined,task:task?.id}
   }
   const remember=(id,item)=>{
     if(!worked.has(id))worked.set(id,[])
@@ -319,9 +376,9 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     for(const candidate of candidates.get(shift.task.team_id)||[]){
       if(shift.pinned.length>=shift.task.headcount)break
       const person=candidate.person
-      if(!selected.includes(person.id)||isAbsent(person,shift.date))continue
+      if(!selected.includes(person.id)||isAbsent(person,shift))continue
       const diary=diaryOf(person.id)
-      if(clashes(diary,shift))continue
+      if(rules.clashes(diary,shift,undefined,rules.limits?.least))continue
       diary.add(shift)
       shift.pinned.push(candidate)
     }
@@ -334,7 +391,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     if(before||shift.task.all_present)for(const candidate of candidates.get(shift.task.team_id)||[]){
       const person=candidate.person
       if(shift.kept.length>=shift.required)break
-      if(!shift.task.all_present&&!(before.includes(person.id)&&normalPool.has(person.id))||isAbsent(person,shift.date))continue
+      if(!shift.task.all_present&&!(before.includes(person.id)&&normalPool.has(person.id))||isAbsent(person,shift))continue
       const diary=diaryOf(person.id)
       if(clashes(diary,shift))continue
       diary.add(shift)
@@ -363,7 +420,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     countActivities(shift.start)
     const arriving=new Set(links.has(shift.task.id)?finished.get(links.get(shift.task.id)+':'+shift.start):[])
     const available=(candidates.get(shift.task.team_id)||[]).filter(candidate=>
-      (shift.task.all_present||normalPool.has(candidate.person.id))&&!isAbsent(candidate.person,shift.date)&&
+      (shift.task.all_present||normalPool.has(candidate.person.id))&&!isAbsent(candidate.person,shift)&&
       !clashes(diaryOf(candidate.person.id),shift))
     // Someone who has just finished another shift goes home first when others are free.
     const justFinished=new Set(available.filter(({person})=>!arriving.has(person.id)&&

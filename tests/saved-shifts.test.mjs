@@ -1,3 +1,4 @@
+import { checkPlan } from '../src/plan-check.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -5,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
+import { planShifts } from '../src/shift-optimizer.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
 import { renderWorkspaceCalendar, workloadTotals } from '../src/workspace-calendar.mjs'
 
@@ -328,9 +330,22 @@ function rotation(t,people,shiftHours,sleep=1) {
 }
 const idsOf=shift=>shift.people.map(person=>person.id)
 
+// The longest time on duty in hours, standby included. A break shorter than the time off does not end it.
+function longestStretch(own,off=4) {
+  let from=null,until=null,longest=0
+  for(const {start,stop} of own){
+    if(until===null||start-until>=off*3600000)from=start
+    until=stop
+    longest=Math.max(longest,(until-from)/3600000)
+  }
+  return longest
+}
+const ownShifts=(shifts,id)=>shifts.filter(shift=>idsOf(shift).includes(id))
+
 function checkRotation(shifts) {
   const before=new Map([[2,1],[3,2]]),byPerson=new Map()
   for(const shift of shifts)for(const id of idsOf(shift))byPerson.set(id,[...byPerson.get(id)||[],shift])
+  for(const own of byPerson.values())assert.ok(longestStretch(own)<=24)
   for(const own of byPerson.values())own.forEach((shift,i)=>{
     const previous=own[i-1]
     if(previous)assert.ok(shift.start>=previous.stop)
@@ -348,7 +363,7 @@ function checkRotation(shifts) {
 }
 
 test('a crew moves straight through its standby tasks and rests after the last one',t=>{
-  const {w,owner,clock,patrol,first}=rotation(t,15,8)
+  const {w,owner,clock,patrol,first}=rotation(t,15,6)
   const shifts=w.savedShifts(owner)
   assert.equal(shifts.reduce((sum,shift)=>sum+shift.missing,0),0)
   checkRotation(shifts)
@@ -372,7 +387,7 @@ test('a crew moves straight through its standby tasks and rests after the last o
   checkRotation(w.savedShifts(owner))
 
   // Without the direct move everything is still covered, by whoever is free.
-  assert.equal(w.editTask('owner',owner,data({...first,taskId:2,follows:'',durationMode:'preferred',shiftHours:8})),undefined)
+  assert.equal(w.editTask('owner',owner,data({...first,taskId:2,follows:'',durationMode:'preferred',shiftHours:6})),undefined)
   assert.deepEqual(w.openPlaces(),[])
   checkRotation(w.savedShifts(owner))
 })
@@ -415,7 +430,7 @@ test('the order of a rotation stays a single line inside one team',t=>{
 })
 
 test('a small change keeps the people of every shift it does not touch',t=>{
-  const {w,owner}=rotation(t,15,8)
+  const {w,owner}=rotation(t,15,6)
   const before=w.savedShifts(owner)
   w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
@@ -425,7 +440,8 @@ test('a small change keeps the people of every shift it does not touch',t=>{
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)).map(id=>[id,shift.date]))
   // The week under way ends on Saturday the 8th. Later shifts may move more, to stay even.
   const settled=lost.filter(([,date])=>date<='2090-04-08')
-  assert.ok(settled.length<=20,`${settled.length} assignments changed`)
+  // Fourteen people leave no spare time in this rotation, so filling its places moves some of them.
+  assert.ok(settled.length<=40,`${settled.length} assignments changed`)
   // The same request again changes nothing.
   w.syncShifts('owner','task')
   assert.deepEqual(summary(w.savedShifts(owner)),summary(after))
@@ -459,14 +475,14 @@ test('patrols stay covered with people away, and standby goes short first when n
     const {id:requestId}=w.requests('manager',w.context('manager')).find(row=>row.account_id===id)
     assert.equal(w.decide('manager',w.context('manager'),data({requestId,decision:'approve'})),undefined)
   }
-  away(0);away(1)
-  assert.deepEqual(w.openPlaces(),[])
-  checkRotation(w.savedShifts(owner))
-  for(const n of [2,3,4])away(n)
-  const shifts=w.savedShifts(owner)
-  assert.ok(shifts.some(shift=>shift.missing))
-  assert.ok(shifts.filter(shift=>shift.missing).every(shift=>shift.task.standby))
-  checkRotation(shifts)
+  // Thirteen people cannot cover eleven places and still get their time off, so only standby goes short.
+  for(const absent of [[0,1],[2,3,4]]){
+    absent.forEach(away)
+    const shifts=w.savedShifts(owner)
+    assert.ok(shifts.some(shift=>shift.missing))
+    assert.ok(shifts.filter(shift=>shift.missing).every(shift=>shift.task.standby))
+    checkRotation(shifts)
+  }
 })
 
 test('sleep is kept only on standby and can be removed',t=>{
@@ -491,16 +507,16 @@ const all=shift=>(shift.stop-shift.start)/3600000,active=shift=>shift.task.sleep
 const night=shift=>shift.task.sleep?0:shift.night/3600000,only=title=>shift=>shift.task.title===title?all(shift):0
 
 test('a rotation shares patrols, standby and patrol nights as evenly as the shifts allow, also after an uneven plan',t=>{
-  const {w,owner,patrol,first,second}=rotation(t,15,8,'')
+  const {w,owner,patrol,first,second}=rotation(t,15,4,'')
   // The limits are the smallest spreads that these shifts can be divided into, whoever takes them.
   const even=()=>{
     assert.deepEqual(w.openPlaces(),[])
-    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=6,title)
-    assert.ok(spread(w,owner,1,night)<=4,'night '+spread(w,owner,1,night))
+    for(const title of ['Patrol','Standby A','Standby B'])assert.ok(spread(w,owner,1,only(title))<=6,title+' '+spread(w,owner,1,only(title)))
+    assert.ok(spread(w,owner,1,night)<=6,'night '+spread(w,owner,1,night))
     checkRotation(w.savedShifts(owner))
   }
   for(const [taskId,task] of [[2,first],[3,second]])assert.equal(w.editTask('owner',owner,data({...task,taskId,sleep:1})),undefined)
-  assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,shiftHours:6})),undefined)
+  assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,durationMode:'automatic',ceilingHours:8})),undefined)
   even()
   assert.equal(typeof w.replan('owner',owner,data({team:1})),'number')
   even()
@@ -543,4 +559,115 @@ test('planning again keeps manual choices and is limited to managers of that tea
   assert.deepEqual([idsOf(after).includes(chosen[0]),after.manual],[true,true])
   // Nothing is left to change the second time.
   assert.equal(w.replan('owner',owner,data({team:1})),0)
+})
+
+test('nobody is on duty for more than 18 hours, also when a plan with longer stretches is already under way',t=>{
+  const {db,w,owner,clock}=rotation(t,15,6)
+  const crew=w.roster(owner).filter(person=>person.role==='employee').map(person=>person.id)
+  const longest=from=>Math.max(...crew.map(id=>longestStretch(ownShifts(w.savedShifts(owner),id).filter(shift=>shift.start>=from))))
+  assert.deepEqual(w.openPlaces(),[])
+  assert.equal(longest(0),18)
+  // The same person stands by for two days, as an older version could plan it.
+  clock.now=Date.parse('2090-04-08T10:00Z')
+  const moment=Date.parse('2090-04-08T13:00Z')
+  const put=db.prepare('UPDATE saved_shifts SET people=?,missing=0 WHERE task_id=? AND starts=? AND stops=?')
+  for(const shift of w.savedShifts(owner).filter(shift=>shift.task.id===3&&shift.start<moment))
+    put.run(JSON.stringify(['crew00',...idsOf(shift).filter(id=>id!=='crew00').slice(0,3)]),3,shift.start,shift.stop)
+  for(const shift of w.savedShifts(owner).filter(shift=>shift.task.id!==3&&shift.start<moment&&idsOf(shift).includes('crew00')))
+    put.run(JSON.stringify(idsOf(shift).filter(id=>id!=='crew00')),shift.task.id,shift.start,shift.stop)
+  const past=w.savedShifts(owner).filter(shift=>shift.start<=moment)
+  assert.equal(typeof w.replan('owner',owner,data({team:1})),'number')
+  const after=w.savedShifts(owner)
+  assert.deepEqual(summary(after.filter(shift=>shift.start<=moment)),summary(past))
+  // Time off comes first for someone who is already past the limit.
+  const next=after.find(shift=>shift.start>moment&&idsOf(shift).includes('crew00'))
+  assert.ok(next.start-past.filter(shift=>idsOf(shift).includes('crew00')).at(-1).stop>=4*3600000)
+  assert.ok(longest(moment)<=18)
+})
+
+test('a plan that breaks a rule is refused, whatever the planner believes',t=>{
+  const {w,owner}=rotation(t,15,6)
+  const tasks=w.tasks(owner),people=w.roster(owner),planned=w.savedShifts(owner)
+  const check=(change,more={})=>{
+    const shifts=planned.map(shift=>({...shift,people:[...shift.people]}))
+    change(shifts)
+    for(const shift of shifts)shift.missing=shift.required-shift.people.length
+    return [...new Set(checkPlan({planned:shifts,started:[],tasks,people,absences:[],activities:[],...more}).map(problem=>problem.kind))]
+  }
+  assert.deepEqual(check(()=>{}),[])
+  const crew=people.find(person=>person.id==='crew00')
+  assert.ok(check(shifts=>{for(const shift of shifts)if(shift.task.id===3)shift.people=[crew]}).includes('stretch'))
+  assert.ok(check(shifts=>{for(const shift of shifts.slice(0,3))shift.people=[crew]}).includes('overlap'))
+  assert.ok(check(shifts=>{for(const shift of shifts)if(shift.task.id===1)shift.people=[crew]}).includes('rest'))
+  const {task,start,stop}=planned[20]
+  assert.ok(check(()=>{},{started:[{task_id:task.id,starts:start,stops:stop,people:[]}]}).includes('past'))
+  assert.deepEqual(check(()=>{},{absences:[{account_id:'crew00',start_date:'2090-04-05',end_date:'2090-04-12'}]}),['absent'])
+})
+
+test('many absences on one day change the hours of that day only',t=>{
+  const {db,w,owner}=fixture(t,'2090-04-01T09:00Z')
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
+  db.exec("DELETE FROM account_memberships WHERE role='employee'")
+  for(let n=0;n<15;n++){
+    const id='guard'+String(n).padStart(2,'0')
+    db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,`${id}@example.test`,id,'Sample','','')
+    db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
+  }
+  assert.equal(w.createTask('owner',owner,data({title:'Guard',team:1,headcount:3,mode:'daily',start:'2090-04-02',end:'2090-04-08',
+    fromTime:'07:00',toTime:'22:00',durationMode:'automatic',ceilingHours:4})),undefined)
+  const hours=()=>w.savedShifts(owner).filter(shift=>shift.date!=='2090-04-05').map(shift=>[shift.start,shift.stop]),before=hours()
+  const busy=[...new Set(w.savedShifts(owner).filter(shift=>shift.date==='2090-04-05').flatMap(idsOf))].slice(0,4)
+  for(const id of busy){
+    w.submitRequest(id,w.context(id),data({start:'2090-04-05',end:'2090-04-05',reason:'Course'}))
+    const {id:requestId}=w.requests('manager',w.context('manager')).find(row=>row.account_id===id)
+    assert.equal(w.decide('manager',w.context('manager'),data({requestId,decision:'approve'})),undefined)
+  }
+  assert.deepEqual(w.openPlaces(),[])
+  assert.deepEqual(hours(),before)
+})
+
+test('a manager sets the longest stretch and the time off of a rotation, and an empty field returns to the default',t=>{
+  const {w,owner,second}=rotation(t,20,4)
+  const limits=()=>{const {stretch_minutes,off_minutes}=w.tasks(owner).find(task=>task.id===1);return [stretch_minutes,off_minutes]}
+  const save=more=>w.editTask('owner',owner,data({...second,taskId:3,...more}))
+  assert.deepEqual(limits(),[null,null])
+  assert.equal(save({stretchHours:12,offHours:8}),undefined)
+  assert.deepEqual(limits(),[720,480])
+  const crew=w.roster(owner).filter(person=>person.role==='employee').map(person=>ownShifts(w.savedShifts(owner),person.id))
+  assert.deepEqual(w.openPlaces(),[])
+  assert.ok(crew.every(own=>longestStretch(own,8)<=12))
+  // A form without the fields keeps the limits.
+  assert.equal(save({}),undefined)
+  assert.deepEqual(limits(),[720,480])
+  assert.match(save({stretchHours:25,offHours:8}),/בין שעה ל־24 שעות/)
+  assert.equal(save({stretchHours:'',offHours:''}),undefined)
+  assert.deepEqual(limits(),[null,null])
+})
+
+test('the effect of a request is shown before approval and saves nothing',t=>{
+  const {db,w,owner}=rotation(t,15,6)
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
+  w.submitRequest('crew04',w.context('crew04'),data({start:'2090-04-07',end:'2090-04-08',reason:'Course'}))
+  const before=summary(w.savedShifts(owner)),manager=w.context('manager')
+  const effect=w.approvalEffect('manager',1)
+  assert.deepEqual(summary(w.savedShifts(owner)),before)
+  assert.equal(db.prepare('SELECT status FROM account_requests').get().status,'review')
+  assert.ok(effect.shifts>0&&!effect.refused&&!effect.moved.includes('crew04 Sample'))
+  assert.equal(w.approvalEffect('crew04',1),null)
+  // The approval does what was shown.
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'approve'})),undefined)
+  const after=summary(w.savedShifts(owner))
+  assert.equal(after.filter((row,i)=>row.join()!==before[i].join()).length,effect.shifts)
+  assert.equal(w.openPlaces().reduce((sum,row)=>sum+row.missing,0),effect.after)
+  for(const {passed,limit} of w.stretches(owner).values())assert.deepEqual([...new Set(passed.map(({person})=>person.id+' Sample'))].sort(),limit===effect.limit?effect.long.toSorted():[])
+})
+
+test('leave for part of a day keeps the person free only in those hours',t=>{
+  const shift=(start,stop)=>({start:Date.parse(start),stop:Date.parse(stop)})
+  const task={id:1,team_id:1,title:'Desk',headcount:1,start_date:'2090-04-05',end_date:'2090-04-05',start_time:'08:00',end_time:'20:00',max_shift_minutes:240}
+  const absence={account_id:'a',start_date:'2090-04-05',end_date:'2090-04-05',starts:Date.parse('2090-04-05T13:00Z'),stops:Date.parse('2090-04-05T18:00Z')}
+  const plan=planShifts([task],[{id:'a',team_id:1,role:'employee'}],[absence],'2090-04-05')
+  const away=shift('2090-04-05T13:00Z','2090-04-05T18:00Z')
+  assert.ok(plan.some(row=>row.people.length))
+  assert.ok(plan.every(row=>!row.people.length||row.stop<=away.start||row.start>=away.stop))
 })

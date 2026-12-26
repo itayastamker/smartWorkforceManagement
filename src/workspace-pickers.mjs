@@ -186,13 +186,14 @@ if(taskForm){
     standby.disabled=allPresent.checked
     sleep.disabled=follows.disabled=allPresent.checked||!standby.checked
     const joined=!follows.disabled&&Boolean(follows.value)
+    for(const field of taskForm.querySelectorAll('.task-standby-limit'))field.hidden=!joined||!sleep.checked
     durationMode.disabled=allPresent.checked||joined
     headcount.disabled=allPresent.checked
     shiftHours.required=!durationMode.disabled&&durationMode.value==='preferred'
     shiftHours.disabled=!shiftHours.required
     ceilingHours.disabled=durationMode.disabled||durationMode.value!=='automatic'
   }
-  for(const field of [durationMode,standby,follows,team])field.addEventListener('change',updateDuration)
+  for(const field of [durationMode,standby,sleep,follows,team])field.addEventListener('change',updateDuration)
   allPresent.addEventListener('change',()=>{updateDuration();updateDemand()})
   updateDuration()
   function updateDemand(){
