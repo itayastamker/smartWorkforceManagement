@@ -87,6 +87,21 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       people TEXT NOT NULL,
       PRIMARY KEY(task_id,starts,stops)
     );
+    CREATE TABLE IF NOT EXISTS saved_shifts (
+      task_id INTEGER NOT NULL REFERENCES account_tasks(id), date TEXT NOT NULL,
+      starts INTEGER NOT NULL, stops INTEGER NOT NULL, team_id INTEGER NOT NULL REFERENCES account_teams(id),
+      title TEXT NOT NULL, all_present INTEGER NOT NULL, manual INTEGER NOT NULL,
+      required INTEGER NOT NULL, missing INTEGER NOT NULL, excused INTEGER NOT NULL, night INTEGER NOT NULL,
+      people TEXT NOT NULL, PRIMARY KEY(task_id,starts,stops), CHECK(starts<stops)
+    );
+    CREATE INDEX IF NOT EXISTS saved_shifts_by_team ON saved_shifts(team_id,date);
+    CREATE TABLE IF NOT EXISTS shift_changes (
+      id INTEGER PRIMARY KEY, actor_id TEXT REFERENCES accounts(id), action TEXT NOT NULL,
+      team_id INTEGER NOT NULL REFERENCES account_teams(id), task_id INTEGER NOT NULL REFERENCES account_tasks(id),
+      starts INTEGER NOT NULL, stops INTEGER NOT NULL, before TEXT NOT NULL, after TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS shift_changes_by_shift ON shift_changes(task_id,starts,stops);
     CREATE TABLE IF NOT EXISTS account_task_intervals (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK(start_at<end_at)

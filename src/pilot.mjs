@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomBytes, createHash } from 'node:crypto'
 import { openAccountDatabase } from './account-db.mjs'
+import { accountWorkspace } from './account-workspace.mjs'
 
 const randomId = () => 'W-' + randomBytes(8).toString('hex').toUpperCase()
 const codeHash = code => createHash('sha256').update(code.trim()).digest('hex')
@@ -118,6 +119,7 @@ export function openPilot(directory, limit = 50) {
           db.prepare('INSERT INTO account_teams VALUES (1,?)').run(teamName)
           if (samples) addSamples(db,id,today)
         }
+        accountWorkspace(db).syncShifts(id,'roster')
         db.exec('COMMIT')
         return {id}
       } catch (err) {

@@ -43,6 +43,7 @@ function rateLimited(key) {
 // The handler closes over one workspace only. Anonymous pilot pages have no database.
 function createHandler(db) {
 const workspace = db && accountWorkspace(db)
+workspace?.importShifts()
 const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
 const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
 const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts

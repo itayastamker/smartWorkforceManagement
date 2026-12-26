@@ -1,0 +1,137 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { openAccountDatabase } from '../src/account-db.mjs'
+import { accountWorkspace } from '../src/account-workspace.mjs'
+import { localNow } from '../src/saved-shifts.mjs'
+import { renderWorkspaceCalendar, workloadTotals } from '../src/workspace-calendar.mjs'
+
+const data=values=>new URLSearchParams(values)
+const summary=shifts=>shifts.map(shift=>[shift.date,shift.people.map(person=>person.id).join()])
+
+// Israel is on UTC+3 in April, so 09:00Z is noon on the local schedule.
+function fixture(t,now='2090-04-07T09:00Z') {
+  const db=openAccountDatabase(':memory:')
+  t.after(()=>db.close())
+  const add=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)')
+  for(const id of ['owner','manager','other','anna','ben','carl'])add.run(id,`${id}@example.test`,id,'Sample','','')
+  db.exec(`
+    INSERT INTO workspace_owner VALUES (1,'owner');
+    INSERT INTO account_teams VALUES(1,'Workshops'),(2,'Visitor services');
+    INSERT INTO account_memberships VALUES('manager',1,'manager'),('anna',1,'employee'),('ben',1,'employee'),('other',2,'manager');
+  `)
+  const clock={now:Date.parse(now)}
+  const workspace=accountWorkspace(db,()=>clock.now)
+  const owner=workspace.context('owner')
+  const desk={title:'Desk',team:1,mode:'daily',start:'2090-04-05',end:'2090-04-09',fromTime:'08:00',toTime:'16:00',
+    headcount:1,durationMode:'preferred',shiftHours:8}
+  const move=(id,from,to)=>workspace.changeMembership('owner',data({accountId:id,previousTeam:from,previousRole:'employee',team:to,role:'employee'}),true)
+  return {db,w:workspace,owner,clock,desk,move}
+}
+
+test('the schedule clock follows local time in summer and winter',()=>{
+  assert.equal(localNow(Date.parse('2026-07-01T09:00Z')),Date.parse('2026-07-01T12:00Z'))
+  assert.equal(localNow(Date.parse('2026-12-26T22:30Z')),Date.parse('2026-12-27T00:30Z'))
+})
+
+test('shifts that started survive roster and leave changes while later shifts are planned again',t=>{
+  const {w,owner,desk,move}=fixture(t)
+  assert.equal(w.createTask('owner',owner,data(desk)),undefined)
+  const before=summary(w.savedShifts(owner))
+  assert.deepEqual(before.map(([,id])=>id),['anna','ben','anna','ben','anna'])
+  assert.equal(move('anna',1,2),undefined)
+  const after=summary(w.savedShifts(owner))
+  assert.deepEqual(after.slice(0,3),before.slice(0,3))
+  assert.deepEqual(after.slice(3).map(([,id])=>id),['ben','ben'])
+  const {entries}=workloadTotals(w,{id:'owner'},owner,'2090-04-05','2090-04-07')
+  assert.equal(entries.find(row=>row.person.id==='anna'&&row.person.team_id===1).hours,16)
+  const last=w.savedShifts(owner).at(-1)
+  const [change]=w.shiftChanges(last)
+  assert.deepEqual([change.action,change.actor,change.before,change.after],['roster','owner Sample',['anna Sample'],['ben Sample']])
+  assert.deepEqual(w.shiftChanges(w.savedShifts(owner)[0]),[])
+})
+
+test('an approved absence replans only shifts that have not started',t=>{
+  const {w,owner,desk}=fixture(t)
+  w.createTask('owner',owner,data(desk))
+  const before=summary(w.savedShifts(owner))
+  w.submitRequest('anna',w.context('anna'),data({start:'2090-04-07',end:'2090-04-09',reason:'Course'}))
+  assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'approve'})),undefined)
+  const after=summary(w.savedShifts(owner))
+  assert.deepEqual(after.slice(0,3),before.slice(0,3))
+  assert.ok(after.slice(3).every(([,id])=>id==='ben'))
+})
+
+test('time passing locks a shift without any other action',t=>{
+  const {w,owner,desk,clock,move}=fixture(t)
+  w.createTask('owner',owner,data(desk))
+  const before=summary(w.savedShifts(owner))
+  assert.deepEqual(w.savedShifts(owner).map(shift=>shift.locked),[true,true,true,false,false])
+  clock.now+=3*86400000
+  assert.ok(w.savedShifts(owner).every(shift=>shift.locked))
+  assert.equal(move('anna',1,2),undefined)
+  assert.deepEqual(summary(w.savedShifts(owner)),before)
+})
+
+test('editing or cancelling a task keeps its past and never covers the same hours twice',t=>{
+  const {w,owner,desk}=fixture(t)
+  w.createTask('owner',owner,data(desk))
+  assert.equal(w.editTask('owner',owner,data({...desk,taskId:1,title:'Front desk',toTime:'20:00',shiftHours:6})),undefined)
+  const shifts=w.savedShifts(owner)
+  assert.deepEqual(shifts.slice(0,3).map(shift=>shift.task.title),['Desk','Desk','Desk'])
+  const today=shifts.filter(shift=>shift.date==='2090-04-07')
+  assert.deepEqual(today.map(shift=>[new Date(shift.start).getUTCHours(),new Date(shift.stop).getUTCHours()]),[[8,16],[16,20]])
+  for(const [i,shift] of shifts.entries())assert.ok(!i||shifts[i-1].stop<=shift.start)
+  assert.equal(w.cancelTask(owner,data({taskId:1})),undefined)
+  const left=w.savedShifts(owner)
+  assert.ok(left.length&&left.every(shift=>shift.locked))
+  assert.deepEqual(w.shiftChanges(shifts.at(-1))[0].after,[])
+})
+
+test('a started shift accepts a recorded correction from its own team only',t=>{
+  const {w,owner,desk}=fixture(t)
+  w.createTask('owner',owner,data(desk))
+  const [shift]=w.savedShifts(owner)
+  const form=(...people)=>{
+    const values=data({staff:1,shiftDate:shift.date,starts:shift.start,stops:shift.stop})
+    for(const id of people)values.append('person',id)
+    return values
+  }
+  const manager=w.context('manager')
+  assert.ok(w.setShiftStaffing('other',w.context('other'),form('ben')))
+  assert.ok(w.setShiftStaffing('anna',w.context('anna'),form('ben')))
+  assert.ok(w.setShiftStaffing('manager',manager,form('carl')))
+  assert.ok(w.setShiftStaffing('manager',manager,form('anna','ben')))
+  const reset=form();reset.set('reset','1')
+  assert.match(w.setShiftStaffing('manager',manager,reset),/נעול/)
+  assert.equal(w.setShiftStaffing('manager',manager,form('ben')),undefined)
+  const corrected=w.savedShifts(owner)[0]
+  assert.deepEqual(corrected.people.map(person=>person.id),['ben'])
+  assert.equal(w.shiftChanges(corrected)[0].action,'correction')
+  const view=id=>renderWorkspaceCalendar(w,{id},w.context(id),data({mode:'day',date:shift.date,scope:'team',staff:1,starts:shift.start,stops:shift.stop}))
+  assert.match(view('manager'),/היסטוריית שינויים/)
+  assert.match(view('manager'),/השיבוץ נעול/)
+  assert.doesNotMatch(view('ben'),/היסטוריית שינויים/)
+})
+
+test('a failed save leaves both the change and the schedule untouched',t=>{
+  const {db,w,owner,desk,move}=fixture(t)
+  w.createTask('owner',owner,data(desk))
+  const before=summary(w.savedShifts(owner))
+  db.exec("CREATE TRIGGER fail_log BEFORE INSERT ON shift_changes BEGIN SELECT RAISE(ABORT,'test'); END")
+  assert.throws(()=>move('anna',1,2))
+  assert.equal(w.context('anna').team.team_id,1)
+  assert.deepEqual(summary(w.savedShifts(owner)),before)
+})
+
+test('an existing database stores its first plan once',t=>{
+  const {db,w,owner}=fixture(t)
+  db.exec(`INSERT INTO account_tasks VALUES (1,1,'Desk','2090-04-05','2090-04-09','08:00','16:00','owner',NULL);
+    INSERT INTO account_task_staffing VALUES (1,1);`)
+  assert.equal(w.savedShifts(owner).length,0)
+  w.importShifts()
+  const first=summary(w.savedShifts(owner))
+  assert.equal(first.length,10)
+  db.exec("INSERT INTO account_memberships VALUES('carl',1,'employee')")
+  w.importShifts()
+  assert.deepEqual(summary(w.savedShifts(owner)),first)
+})

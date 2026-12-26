@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
-import { workloadTotals, calendarPeriod, planCivilianShifts, scopedShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
+import { workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
 function fixture(t) {
@@ -30,7 +30,7 @@ test('confirmed event reserves rest and shift hours for both automatic and manua
   assert.equal(w.replyToInvite('employee',data({eventId:1,answer:'accepted'})),undefined)
   for(const [fromTime,toTime] of [['10:00','12:00'],['18:00','19:00'],['20:00','21:00']])
     assert.equal(w.createTask('owner',owner,data({...fields,title:'Desk',fromTime,toTime})),undefined)
-  const shifts=()=>scopedShifts(w,'owner',owner,w.tasks(owner),day)
+  const shifts=()=>w.savedShifts(owner,{from:day,end:day})
   assert.deepEqual(shifts().map(shift=>shift.missing),[1,1,0])
   const [shift]=shifts()
   const manual=data({staff:shift.task.id,date:day,starts:shift.start,stops:shift.stop,person:'employee'})
