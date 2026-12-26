@@ -155,3 +155,16 @@ test('an invitation cannot be accepted after it is over or during a shift that s
   assert.match(w.replyToInvite(busy,data({eventId:1,answer:'accepted'})),/הסתיימה/)
   assert.equal(w.replyToInvite(busy,data({eventId:1,answer:'declined'})),undefined)
 })
+
+test('the main manager applies the same rules in a team they manage directly',t=>{
+  const {db,w,clock,ask,last,activity}=fixture(t)
+  db.exec("DELETE FROM account_memberships WHERE account_id='manager';INSERT INTO account_memberships VALUES('owner',1,'manager')")
+  const owner=w.context('owner'),approve=()=>w.decide('owner',owner,data({requestId:last(),decision:'approve'}))
+  assert.equal(w.createEvent('owner',owner,activity({participant:'anna'})),undefined)
+  assert.equal(ask('anna','2090-04-12'),undefined)
+  assert.match(approve(),/anna Sample.*Tour/)
+  assert.equal(ask('ben','2090-04-11','2090-04-12'),undefined)
+  clock.now=Date.parse('2090-04-12T06:00Z')
+  assert.equal(approve(),undefined)
+  assert.equal(db.prepare('SELECT start_date FROM account_requests WHERE id=?').get(last()).start_date,'2090-04-12')
+})

@@ -643,11 +643,10 @@ test('deputy can approve only pending teammate requests with a live chain of aut
   assert.equal(w.canDeputyApprove('employee'),false)
 })
 
-test('an empty team can appoint an unassigned account but never the workspace owner',t=>{
+test('an empty team can appoint an unassigned account but not the manager of another team',t=>{
   const {db,workspace:w}=fixture(t)
   db.exec("INSERT INTO account_teams VALUES(3,'New team'); INSERT INTO accounts VALUES ('free','free@example.test','Free','Sample','','')")
   const appoint=accountId=>w.appointManager('owner',data({team:3,accountId,previousManager:''}))
-  assert.ok(appoint('owner'))
   assert.ok(appoint('other'))
   assert.equal(appoint('free'),undefined)
   assert.equal(w.context('free').role,'manager')
@@ -704,4 +703,75 @@ test('empty and partial manager choices persist after reopening the database',as
     db=openAccountDatabase(file)
     assert.deepEqual(accountWorkspace(db).context('manager').rights,list)
   }
+})
+
+test('the main manager can manage one team directly and still manage every other team',t=>{
+  const {db,workspace:w}=fixture(t)
+  const person=(id,team)=>db.exec(`INSERT INTO accounts VALUES ('${id}','${id}@example.test','${id}','Sample','',''); INSERT INTO account_memberships VALUES ('${id}',${team},'employee')`)
+  assert.match(w.createTeam(data({name:'Office',lead:'1'}),'manager'),/רק המנהל הראשי/)
+  assert.equal(w.createTeam(data({name:'Office',lead:'1'}),'owner'),undefined)
+  assert.match(w.createTeam(data({name:'Second office',lead:'1'}),'owner'),/כבר יש צוות/)
+  assert.equal(w.teams().length,3)
+  const own=w.context('owner').team.team_id
+  assert.equal(w.context('owner').role,'owner')
+  for(const id of ['aide','clerk'])person(id,own)
+
+  // The main manager is not put on shifts, even when nobody else is in the team.
+  const day='2090-04-10'
+  for(const team of [own,1])assert.equal(w.createTask('owner',w.context('owner'),data({team,title:'Desk '+team,mode:'daily',start:day,end:day,fromTime:'08:00',toTime:'12:00',headcount:1,durationMode:'preferred',shiftHours:4})),undefined)
+  const shifts=w.savedShifts(w.context('owner'))
+  assert.deepEqual(new Set(shifts.map(shift=>shift.task.team_id)),new Set([own,1]))
+  assert.ok(shifts.every(shift=>shift.people.length===1&&shift.people[0].id!=='owner'))
+  const totals=workloadTotals(w,{id:'owner'},w.context('owner'),day,day,{id:own})
+  assert.deepEqual(totals.entries.map(entry=>entry.person.id).sort(),['aide','clerk'])
+
+  // Requests in this team need one decision. Other teams keep both steps.
+  const request=(id,date)=>w.submitRequest(id,w.context(id),data({start:date,end:date,reason:'Synthetic'}))
+  const decide=(id,requestId,decision)=>w.decide(id,w.context(id),data({requestId,decision}))
+  assert.equal(request('clerk','2090-05-01'),undefined)
+  assert.match(w.notifications('owner')[0].message,/בצוות שבניהולך/)
+  assert.equal(decide('owner',1,'approve'),undefined)
+  assert.equal(w.requests('clerk',w.context('clerk'))[0].status,'approved')
+  assert.equal(request('employee','2090-05-01'),undefined)
+  assert.notEqual(decide('owner',2,'approve'),undefined)
+  assert.ok(!w.requests('owner',w.context('owner')).some(r=>r.id===2))
+  assert.equal(decide('manager',2,'forward'),undefined)
+  assert.equal(decide('owner',2,'approve'),undefined)
+
+  // The deputy works as in any team and is limited to it.
+  assert.equal(w.appointDeputy('owner',data({team:own,accountId:'aide'})),undefined)
+  assert.notEqual(w.setPermissions('owner',data({team:own,target:'manager',accountId:'owner'})),undefined)
+  const rights=data({team:own,target:'deputy',accountId:'aide'})
+  for(const right of ['approve','reject','createEvent'])rights.append('right',right)
+  assert.equal(w.setPermissions('owner',rights),undefined)
+  assert.equal(request('clerk','2090-05-03'),undefined)
+  assert.equal(request('employee','2090-05-03'),undefined)
+  const before=w.notifications('owner').length
+  assert.equal(decide('aide',3,'approve'),undefined)
+  assert.equal(w.notifications('owner').length,before+1)
+  assert.notEqual(decide('aide',4,'approve'),undefined)
+  assert.equal(request('aide','2090-05-05'),undefined)
+  assert.notEqual(decide('aide',5,'approve'),undefined)
+  assert.equal(decide('owner',5,'reject'),undefined)
+
+  // An invitation from the deputy reaches the main manager once.
+  const event={team:own,start:'2090-06-01',end:'2090-06-01',title:'Briefing',fromTime:'10:00',toTime:'11:00',audience:'selected',participant:'clerk',inviteOwner:'1',needed:2}
+  assert.equal(w.createEvent('aide',w.context('aide'),data(event)),undefined)
+  assert.equal(w.notifications('owner').filter(item=>item.message.includes('Briefing')).length,1)
+  assert.equal(w.replyToInvite('owner',data({eventId:1,answer:'accepted'})),undefined)
+  assert.equal(w.notifications('owner').filter(item=>item.message.startsWith('זימון')).length,1)
+  assert.match(w.createEvent('owner',w.context('owner'),data({...event,start:'2090-06-02',end:'2090-06-02',send:'1',needed:1})),/בניהולך/)
+
+  // Handing the team over does not turn the main manager into an employee of it.
+  assert.equal(w.appointManager('owner',data({team:own,accountId:'clerk',previousManager:'owner'})),undefined)
+  assert.equal(w.context('owner').team,undefined)
+  assert.equal(w.context('owner').role,'owner')
+  assert.deepEqual(w.context('aide').rights,[])
+  assert.equal(w.appointManager('owner',data({team:own,accountId:'owner',previousManager:'clerk'})),undefined)
+  assert.equal(w.context('clerk').role,'employee')
+  assert.match(w.appointManager('owner',data({team:2,accountId:'owner',previousManager:'other'})),/צוות אחד/)
+  assert.match(w.archiveTeam('owner',data({teamId:own})),/עדיין יש בו אנשים/)
+  for(const id of ['aide','clerk'])assert.equal(w.changeMembership('owner',data({accountId:id,team:1,role:'employee',previousTeam:own,previousRole:'employee'}),true),undefined)
+  assert.equal(w.archiveTeam('owner',data({teamId:own})),undefined)
+  assert.equal(w.context('owner').team,undefined)
 })

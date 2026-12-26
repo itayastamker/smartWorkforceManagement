@@ -55,6 +55,6 @@ export function pilotInvitations(teams, pending, issued) {
       <p>הקוד מוצג רק עכשיו. שלחו אותו באופן פרטי ובקשו לבחור ״קוד הזמנה״ במסך ההתחברות.</p></div>`:''}
     ${teams.filter(t=>pending.has(t.id)).map(t=>`<form method="post" action="/people/revoke#invite">
       <input type="hidden" name="team" value="${t.id}"><span>קוד פעיל · ${esc(t.name)}</span><button>ביטול קוד</button></form>`).join('')}
-    <p>לאחר ההצטרפות אפשר למנות מנהל מתוך הצוות כדי שיטפל בבקשות היעדרות.</p>
+    <p>בצוות שעדיין אין לו מנהל, אפשר למנות אחרי ההצטרפות אחד מחברי הצוות, כדי שיטפל בבקשות היעדרות.</p>
   </section>`
 }

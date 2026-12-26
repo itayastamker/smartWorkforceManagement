@@ -37,6 +37,11 @@ export function accountWorkspace(db,clock=Date.now) {
   const managerFor = db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
   const log = db.prepare('INSERT INTO account_request_history(request_id,actor_id,action) VALUES (?,?,?)')
   const publish = db.prepare('INSERT INTO account_notifications(account_id,request_id,message) VALUES (?,?,?)')
+  // The main manager may also manage one team. In that team no second approval is needed.
+  const ownerLeads=team=>{
+    const lead=managerFor.get(team)?.account_id
+    return Boolean(lead)&&lead===owner.get()?.account_id
+  }
   const activeTeam=db.prepare('SELECT id FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)')
   const membershipLog=db.prepare('INSERT INTO account_membership_history(account_id,actor_id,from_team,to_team,from_role,to_role) VALUES (?,?,?,?,?,?)')
   function notify(recipients,actor,request,message) {
@@ -48,7 +53,7 @@ export function accountWorkspace(db,clock=Date.now) {
     db.prepare(`INSERT INTO event_notices(account_id,event_id,message)
       SELECT r.account_id,r.event_id,? FROM event_replies r JOIN workspace_owner o ON o.account_id=r.account_id
       WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
-    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE p.event_id=? AND (COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND m.team_id=?)").run(event.id,message,event.id,event.team_id)
+    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE m.account_id NOT IN (SELECT account_id FROM workspace_owner) AND p.event_id=? AND (COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND m.team_id=?)").run(event.id,message,event.id,event.team_id)
   }
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
@@ -109,6 +114,11 @@ export function accountWorkspace(db,clock=Date.now) {
   const addCeilings=()=>db.prepare(`INSERT INTO account_task_ceilings SELECT s.task_id,? FROM account_task_staffing s
     WHERE s.task_id NOT IN (SELECT task_id FROM account_task_ceilings) AND s.task_id NOT IN (SELECT task_id FROM account_task_coverage)
       AND s.task_id NOT IN (SELECT task_id FROM account_task_full_attendance)`).run(defaultCeilingMinutes).changes
+  // The main manager stops managing the team directly, and does not become one of its employees.
+  function stepDown(id,team) {
+    db.prepare('DELETE FROM team_permissions WHERE team_id=?').run(team)
+    db.prepare('DELETE FROM account_memberships WHERE account_id=?').run(id)
+  }
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
@@ -131,11 +141,13 @@ export function accountWorkspace(db,clock=Date.now) {
         const prior=managerFor.get(team)?.account_id||''
         if(prior!==data.get('previousManager'))return 'מנהל המסגרת השתנה. יש לרענן את הדף.'
         if(prior===id)return
-        const member=id&&membership.get(id)
-        if(id&&(member?member.team_id!==team||member.role!=='employee':
+        const member=id&&membership.get(id),self=id===actor
+        if(self&&member)return 'אפשר לנהל ישירות צוות אחד. בטלו קודם את הניהול הישיר של הצוות הנוכחי.'
+        if(id&&!self&&(member?member.team_id!==team||member.role!=='employee':
           !db.prepare('SELECT 1 FROM accounts WHERE id=? AND id NOT IN (SELECT account_id FROM workspace_owner)').get(id)))
           return 'יש לבחור אדם מתוך המסגרת או חשבון ללא שיוך.'
-        if(prior){
+        if(prior===actor)stepDown(actor,team)
+        else if(prior){
           db.prepare("UPDATE account_memberships SET role='employee' WHERE account_id=?").run(prior)
           membershipLog.run(prior,actor,team,team,'manager','employee')
         }
@@ -175,6 +187,10 @@ export function accountWorkspace(db,clock=Date.now) {
       fields.set('target','manager')
       return atomic(()=>rights.update(actor,fields,'approve'))
     },
+    // Teams that the main manager manages directly. The roster lists only people who can be assigned.
+    ownerLed:()=>db.prepare(`SELECT m.team_id AS led_team,a.id,a.first_name,a.last_name,'owner' AS role,d.photo IS NOT NULL AS has_photo
+      FROM account_memberships m JOIN workspace_owner o ON o.account_id=m.account_id JOIN accounts a ON a.id=m.account_id
+      LEFT JOIN account_profile_details d ON d.account_id=a.id`).all(),
     context(id) {
       const team = membership.get(id)
       const deputy=team?.role==='employee' && Boolean(deputySeat.get(team.team_id,id))
@@ -257,10 +273,18 @@ export function accountWorkspace(db,clock=Date.now) {
         if(photo||data.has('removePhoto'))db.prepare('UPDATE account_profile_details SET photo_type=?,photo=? WHERE account_id=?').run(type,photo,id)
       })
     },
-    createTeam(data) {
-      const name=data.get('name')?.trim()
+    createTeam(data,actor=null) {
+      const name=data.get('name')?.trim(),lead=data.get('lead')==='1'
       if(!name||name.length>80)return 'יש להזין שם צוות עד 80 תווים.'
-      if(!db.prepare('INSERT INTO account_teams (name) VALUES (?) ON CONFLICT(name) DO NOTHING').run(name).changes)return 'כבר קיים צוות בשם זה.'
+      return atomic(()=>{
+        if(lead&&(!actor||owner.get()?.account_id!==actor))return 'רק המנהל הראשי יכול לפתוח צוות בניהולו.'
+        if(lead&&membership.get(actor))return 'כבר יש צוות בניהולך הישיר.'
+        const team=db.prepare('INSERT INTO account_teams (name) VALUES (?) ON CONFLICT(name) DO NOTHING RETURNING id').get(name)
+        if(!team)return 'כבר קיים צוות בשם זה.'
+        if(!lead)return
+        db.prepare("INSERT INTO account_memberships VALUES (?,?,'manager')").run(actor,team.id)
+        membershipLog.run(actor,actor,null,team.id,null,'manager')
+      })
     },
     renameTeam(data) {
       const id=Number(data.get('teamId')),name=data.get('name')?.trim()
@@ -273,6 +297,8 @@ export function accountWorkspace(db,clock=Date.now) {
       const team=Number(data.get('teamId'))
       if(owner.get()?.account_id!==actor||!Number.isSafeInteger(team))return 'אין הרשאה למחוק את הצוות.'
       return reschedule(actor,'team',()=>{
+        const alone=!db.prepare('SELECT 1 FROM account_memberships WHERE team_id=? AND account_id<>?').get(team,actor)
+        if(alone&&ownerLeads(team))stepDown(actor,team)
         const result=db.prepare(`INSERT INTO account_team_archives(team_id,actor_id) SELECT id,? FROM account_teams t
           WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_memberships WHERE team_id=t.id)
           ON CONFLICT(team_id) DO NOTHING`).run(actor,team)
@@ -315,7 +341,7 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     requests(id,context) {
       const team=context.team?.team_id??null
-      return requests.all(id,context.role,team,rights.read(id).some(k=>k==='approve'||k==='reject')?'deputy':'',team,context.role)
+      return requests.all(id,context.role==='owner'&&team?'manager':context.role,team,rights.read(id).some(k=>k==='approve'||k==='reject')?'deputy':'',team,context.role)
     },
     unreadRequests(id,context) {
       const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
@@ -648,6 +674,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(data.get('send')){
           if(draft||current.role!=='owner'||!managerFor.get(team))return 'יש לבחור צוות עם מנהל כדי להעביר אליו את השיבוץ.'
           const manager=managerFor.get(team).account_id
+          if(manager===id)return 'הצוות הזה בניהולך. אפשר לבחור את המשתתפים ולשמור את הפעילות ישירות.'
           if(!rights.read(manager).includes('fillEvent'))return 'יש להעניק למנהל הרשאה לשיבוץ פעילות שהתקבלה.'
           alert.run(manager,team,'משימה חדשה לשיבוץ · '+title+' · '+startAt.replace('T',' ')+' · נדרשים '+needed)
           db.prepare('INSERT INTO staffing_requests(team_id,title,start_at,end_at,needed,created_by) VALUES (?,?,?,?,?,?)').run(team,title,startAt,endAt,needed,id)
@@ -768,7 +795,8 @@ export function accountWorkspace(db,clock=Date.now) {
       `).get(start,end,reason,id,end,start)
         if(!added)return 'חסר מנהל צוות או שכבר קיימת בקשה חופפת.'
         log.run(added.id,id,'submitted')
-        notify([managerFor.get(added.team_id)?.account_id],id,added.id,'בקשת היעדרות חדשה ממתינה לטיפול ראשוני.')
+        notify([managerFor.get(added.team_id)?.account_id],id,added.id,
+          ownerLeads(added.team_id)?'בקשת היעדרות חדשה בצוות שבניהולך ממתינה להחלטה שלך.':'בקשת היעדרות חדשה ממתינה לטיפול ראשוני.')
       })
     },
     decide(id,context,data) {
@@ -782,7 +810,7 @@ export function accountWorkspace(db,clock=Date.now) {
         const delegated=context.role==='manager'&&next==='approved'
         if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור ישיר.'
         const pending=this.requests(id,current).find(r=>r.id===request&&!r.cancelled&&r.account_id!==id&&
-          r.status===(current.role==='owner'?'final':'review'))
+          (r.status===(current.role==='owner'?'final':'review')||r.status==='review'&&current.role==='owner'&&ownerLeads(r.team_id)))
         const date=today()
         if(pending&&next==='final'&&pending.end_date<date)return 'התאריכים של הבקשה כבר עברו. אפשר רק לדחות אותה.'
         if(pending&&next==='approved'){
@@ -800,11 +828,11 @@ export function accountWorkspace(db,clock=Date.now) {
             WHERE m.account_id=account_requests.account_id AND m.team_id=account_requests.team_id AND m.role='employee')) OR
           (status='final' AND EXISTS (SELECT 1 FROM workspace_owner WHERE account_id=?))
         ) RETURNING account_id,team_id,start_date,end_date
-      `).get(next,next,date,request,id,context.role==='manager'?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
+      `).get(next,next,date,request,id,['manager','owner'].includes(current.role)?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         log.run(request,id,next)
         const later=next==='approved'&&pending&&updated.start_date>pending.start_date?` היא חלה מ־${readableDate(updated.start_date)}, כי הימים הקודמים כבר עברו.`:''
-        notify([updated.account_id,managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.${later}`)
+        notify([updated.account_id,deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.${later}`)
         if(next==='approved')declineInvites(updated)
         if(delegated||deputy&&next==='approved'){
           const name=key=>db.prepare("SELECT first_name || ' ' || last_name AS name FROM accounts WHERE id=?").get(key).name
