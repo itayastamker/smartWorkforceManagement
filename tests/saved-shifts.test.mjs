@@ -184,3 +184,33 @@ test('an existing database gets the corrected notice view',t=>{
   assert.deepEqual(db.prepare('SELECT * FROM all_workspace_notices').all(),[])
   db.close()
 })
+
+const hoursOf=shifts=>shifts.reduce((sum,shift)=>{
+  for(const {id} of shift.people)sum[id]=(sum[id]||0)+(shift.stop-shift.start)/3600000
+  return sum
+},{})
+
+test('one-time activities count toward the load that automatic planning balances',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-01T09:00Z')
+  for(const day of ['2090-04-05','2090-04-06'])assert.equal(w.createEvent('owner',owner,data({title:'Tour',team:1,start:day,end:day,
+    fromTime:'08:00',toTime:'16:00',audience:'selected',participant:'anna'})),undefined)
+  assert.equal(w.createTask('owner',owner,data({...desk,end:'2090-04-10'})),undefined)
+  // Six shifts and two activity days split evenly: 32 hours each.
+  assert.deepEqual(hoursOf(w.savedShifts(owner)),{ben:32,anna:16})
+})
+
+test('a newcomer starts from the team average and keeps that start in later plans',t=>{
+  const {db,w,owner,clock,desk}=fixture(t,'2090-04-01T09:00Z')
+  assert.equal(w.createTask('owner',owner,data({...desk,end:'2090-04-22'})),undefined)
+  clock.now=Date.parse('2090-04-10T18:00Z')
+  // The database stamps history with the real clock, so this trigger uses the test clock instead.
+  db.exec(`CREATE TRIGGER test_clock AFTER INSERT ON account_membership_history
+    BEGIN UPDATE account_membership_history SET created_at='2090-04-10 18:00:00' WHERE id=NEW.id; END`)
+  assert.equal(w.changeMembership('owner',data({accountId:'carl',team:1,role:'employee'})),undefined)
+  const later=()=>w.savedShifts(owner).filter(shift=>!shift.locked)
+  assert.deepEqual(hoursOf(later()),{anna:32,ben:32,carl:32})
+  clock.now=Date.parse('2090-04-16T18:00Z')
+  w.syncShifts('owner','task')
+  const all=hoursOf(w.savedShifts(owner,{from:'2090-04-11'}))
+  assert.deepEqual(all,{anna:32,ben:32,carl:32})
+})

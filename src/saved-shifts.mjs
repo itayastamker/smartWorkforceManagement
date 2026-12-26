@@ -5,7 +5,6 @@ const wallClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateS
 export const localNow=(now=Date.now())=>Date.parse(wallClock.format(now).replace(' ','T')+'Z')
 
 const everything={role:'owner'}
-const dayBefore=date=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10)
 const keyOf=row=>`${row.task_id}:${row.starts}:${row.stops}`
 const sameList=(a,b)=>a.length===b.length&&a.every(id=>b.includes(id))
 const parse=row=>({...row,people:JSON.parse(row.people)})
@@ -24,9 +23,11 @@ export function savedShifts(db,workspace,clock) {
     if(!tasks.length)return []
     const first=tasks[0].start_date
     const last=tasks.reduce((end,task)=>task.end_date>end?task.end_date:end,first)
-    return planCivilianShifts(tasks,workspace.roster(everything),
+    const joined=new Map(db.prepare('SELECT account_id,max(created_at) AS at FROM account_membership_history GROUP BY account_id')
+      .all().map(row=>[row.account_id,localNow(Date.parse(row.at.replace(' ','T')+'Z'))]))
+    return planCivilianShifts(tasks,workspace.roster(everything).map(person=>({...person,joined:joined.get(person.id)})),
       workspace.approvedAbsences(null,everything,first,last),last,overrides,
-      workspace.eventAssignments(everything,dayBefore(first),last),locked)
+      workspace.eventAssignments(everything,'0001-01-01',last),locked)
   }
 
   // Call inside the transaction that changed the schedule.
