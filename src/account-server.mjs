@@ -311,8 +311,7 @@ function renderWorkload(account,context,params){
   if(!last){
     last=first
     for(const task of workspace.tasks(context,first).filter(inScope))if(task.end_date>last)last=task.end_date
-    for(const event of workspace.eventAssignments(context,first,'9999-12-31').filter(inScope)){
-      if(personal&&event.id!==account.id)continue
+    for(const event of workspace.eventAssignments(context,first,'9999-12-31',personal?account.id:null).filter(inScope)){
       const finish=new Date(Date.parse(event.end_at+'Z')-1).toISOString().slice(0,10)
       if(finish>last)last=finish
     }

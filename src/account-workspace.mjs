@@ -40,7 +40,7 @@ export function accountWorkspace(db,clock=Date.now) {
     db.prepare(`INSERT INTO event_notices(account_id,event_id,message)
       SELECT r.account_id,r.event_id,? FROM event_replies r JOIN workspace_owner o ON o.account_id=r.account_id
       WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
-    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id WHERE m.team_id=? AND m.role='employee' AND p.event_id=? AND NOT EXISTS(SELECT 1 FROM event_replies r WHERE r.event_id=p.event_id AND r.account_id=p.account_id AND r.status='declined')").run(event.id,message,event.team_id,event.id)
+    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE p.event_id=? AND (COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND m.team_id=?)").run(event.id,message,event.id,event.team_id)
   }
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
@@ -436,16 +436,31 @@ export function accountWorkspace(db,clock=Date.now) {
       return db.prepare(`SELECT a.first_name,a.last_name,r.status FROM event_replies r
         JOIN accounts a ON a.id=r.account_id WHERE r.event_id=? ORDER BY a.first_name,a.last_name`).all(eventId)
     },
-    eventAssignments(context,start,end){
+    // With a person, only that person's activities are returned, in every team.
+    eventAssignments(context,start,end,person=null){
       return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.team_id,t.name AS team_name,e.start_at,e.end_at
         FROM event_participants p JOIN account_events e ON e.id=p.event_id
         JOIN accounts a ON a.id=p.account_id JOIN account_teams t ON t.id=e.team_id
         LEFT JOIN account_memberships m ON m.account_id=a.id AND m.team_id=e.team_id
         LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
         WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
+          AND substr(e.start_at,1,10)<=? AND e.end_at>?
+          AND CASE WHEN ? IS NULL THEN ?='owner' OR e.team_id=? ELSE p.account_id=? END
           AND COALESCE(r.status,'accepted')='accepted'
-        ORDER BY e.start_at,a.first_name,a.last_name`).all(end,start+'T00:00',context.role,context.team?.team_id??null)
+        ORDER BY e.start_at,a.first_name,a.last_name`).all(end,start+'T00:00',person,context.role,context.team?.team_id??null,person)
+    },
+    // A confirmed activity stays on the person's own calendar after a promotion or a transfer.
+    personalEvents(context,start,end) {
+      const team=context.team?.team_id??null,id=context.accountId
+      return db.prepare(`SELECT e.*,t.name AS team_name,r.status AS my_reply FROM account_events e
+        JOIN account_teams t ON t.id=e.team_id
+        LEFT JOIN event_participants p ON p.event_id=e.id AND p.account_id=?
+        LEFT JOIN event_replies r ON r.event_id=e.id AND r.account_id=p.account_id
+        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
+          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND CASE WHEN p.account_id IS NULL
+            THEN ?='employee' AND e.team_id=? AND NOT EXISTS(SELECT 1 FROM event_participants o WHERE o.event_id=e.id)
+            ELSE COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND (?='owner' OR e.team_id=?) END
+        ORDER BY e.start_at,e.id`).all(id,end,start+'T00:00',context.role,team,context.role,team)
     },
     events(context,start='0001-01-01',end='9999-12-31') {
       return db.prepare(`SELECT e.*,t.name AS team_name,

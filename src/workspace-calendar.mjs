@@ -183,9 +183,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const anchorKey=dateKey(asDate(params?.get('date')||params?.get('week'))||current)
   const tasks=workspace.tasks(context).filter(belongs)
   const shiftsByDay=new Map()
-  const shifts=workspace.savedShifts(context,{team:team?.id,from:startKey,end:endKey})
+  const shifts=workspace.savedShifts(context,{team:team?.id,from:startKey,end:endKey,person:personal?account.id:null})
   for(const shift of shifts){
-    if(personal&&!shift.people.some(p=>p.id===account.id))continue
     if(!shiftsByDay.has(shift.date))shiftsByDay.set(shift.date,[])
     shiftsByDay.get(shift.date).push(shift)
   }
@@ -193,8 +192,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   if(mode==='range'){viewParams.set('from',startKey);viewParams.set('to',endKey)}
   const calendarLink=escape('/calendar?'+viewParams)
   const workloadLink=escape('/workload?'+viewParams)
-  const selected=shifts.find(shift=>(!personal||shift.people.some(p=>p.id===account.id))&&
-    String(shift.task.id)===params?.get('staff')&&String(shift.start)===params?.get('starts')&&String(shift.stop)===params?.get('stops'))
+  const selected=shifts.find(shift=>String(shift.task.id)===params?.get('staff')&&String(shift.start)===params?.get('starts')&&String(shift.stop)===params?.get('stops'))
   const attendance=selected?.task.all_present&&canEditTask&&!personal
     ?`<p>השתתפות חובה · בהיעדרות מאושרת: <bdi>${selected.excused}</bdi></p>`:''
   const canCorrect=selected&&canEditTask&&!personal&&!selected.task.all_present
@@ -222,7 +220,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
       `<label><input type="checkbox" name="person" value="${escape(p.id)}"${selected.people.some(member=>member.id===p.id)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
     <button class="primary">שמירת כוח אדם</button>${selected.manual&&!selected.locked?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
     </form></details>`:''}${changeLog}</dialog>`:''
-  const events=workspace.events(context,startKey,endKey).filter(event=>belongs(event)&&(!personal||context.role==='employee'||['pending','accepted'].includes(event.my_reply)))
+  const events=personal?workspace.personalEvents(context,startKey,endKey):workspace.events(context,startKey,endKey).filter(belongs)
   const absences=workspace.approvedAbsences(account.id,personal?{role:'employee'}:context,startKey,endKey).filter(belongs)
   const href=day=>`/calendar?mode=${mode}&amp;scope=${scope}&amp;date=${dateKey(day)}`
   const periods={day:'יומי',week:'שבועי',month:'חודשי',range:'טווח נבחר'}
@@ -267,7 +265,8 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
   let covered=0,needed=0
-  for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last})){
+  const person=context.role==='employee'?account.id:null
+  for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last,person})){
     covered+=shift.people.length
     needed+=shift.required
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
@@ -278,8 +277,8 @@ export function workloadTotals(workspace,account,context,first,last,team){
       total.night+=shift.night/3600000
     }
   }
-  for(const assignment of workspace.eventAssignments(context,first,last)){
-    if(context.role==='employee'&&assignment.id!==account.id||team&&team.id!==assignment.team_id)continue
+  for(const assignment of workspace.eventAssignments(context,first,last,person)){
+    if(team&&team.id!==assignment.team_id)continue
     const from=Math.max(Date.parse(assignment.start_at+'Z'),Date.parse(first+'T00:00Z'))
     const until=Math.min(Date.parse(assignment.end_at+'Z'),Date.parse(last+'T24:00Z'))
     if(until<=from)continue

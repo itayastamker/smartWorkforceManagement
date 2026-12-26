@@ -49,15 +49,17 @@ export function savedShifts(db,workspace,clock) {
     }
   }
 
-  function list(context,{team=null,from='0001-01-01',end='9999-12-31'}={}) {
+  // With a person, the list holds that person's own shifts in every team, including teams they have left.
+  function list(context,{team=null,from='0001-01-01',end='9999-12-31',person=null}={}) {
     const moment=now()
     const people=new Map(db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role FROM accounts a
       LEFT JOIN account_memberships m ON m.account_id=a.id`).all().map(person=>[person.id,person]))
     return db.prepare(`SELECT s.*,t.name AS team_name FROM saved_shifts s JOIN account_teams t ON t.id=s.team_id
-      WHERE s.date>=? AND s.date<=? AND (?='owner' OR s.team_id=?) AND (? IS NULL OR s.team_id=?)
-        AND s.team_id NOT IN (SELECT team_id FROM account_team_archives)
+      WHERE s.date>=? AND s.date<=? AND (? IS NULL OR s.team_id=?) AND CASE WHEN ? IS NULL
+        THEN (?='owner' OR s.team_id=?) AND s.team_id NOT IN (SELECT team_id FROM account_team_archives)
+        ELSE EXISTS(SELECT 1 FROM json_each(s.people) j WHERE j.value=?) END
       ORDER BY s.starts,s.all_present DESC,s.task_id`)
-      .all(from,end,context.role,context.team?.team_id??null,team,team).map(row=>({
+      .all(from,end,team,team,person,context.role,context.team?.team_id??null,person).map(row=>({
         task:{id:row.task_id,title:row.title,team_id:row.team_id,team_name:row.team_name,all_present:Boolean(row.all_present)},
         date:row.date,start:row.starts,stop:row.stops,night:row.night,required:row.required,missing:row.missing,
         excused:row.excused,manual:Boolean(row.manual),locked:row.starts<=moment,

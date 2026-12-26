@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
@@ -134,4 +137,50 @@ test('an existing database stores its first plan once',t=>{
   db.exec("INSERT INTO account_memberships VALUES('carl',1,'employee')")
   w.importShifts()
   assert.deepEqual(summary(w.savedShifts(owner)),first)
+})
+
+test('people keep their own shifts, activities and notices after a promotion or a transfer',t=>{
+  const {w,owner,desk,move}=fixture(t)
+  w.createTask('owner',owner,data({...desk,end:'2090-04-07'}))
+  const activity={title:'Tour',team:1,start:'2090-04-12',end:'2090-04-12',fromTime:'10:00',toTime:'12:00',audience:'all'}
+  assert.equal(w.createEvent('owner',owner,data(activity)),undefined)
+  const personal=id=>renderWorkspaceCalendar(w,{id},w.context(id),data({mode:'range',from:'2090-04-05',to:'2090-04-12',scope:'personal'}))
+  const hours=id=>workloadTotals(w,{id},{...w.context(id),role:'employee'},'2090-04-05','2090-04-12').totalHours
+  assert.equal(hours('anna'),18)
+  assert.equal(move('anna',1,2),undefined)
+  assert.equal(w.appointManager('owner',data({team:1,accountId:'ben',previousManager:'manager'})),undefined)
+  for(const [id,total] of [['anna',18],['ben',10]]){
+    assert.match(personal(id),/Desk/)
+    assert.match(personal(id),/Tour/)
+    assert.equal(hours(id),total)
+  }
+  // The former team's calendar stays closed to someone who left it.
+  assert.doesNotMatch(renderWorkspaceCalendar(w,{id:'anna'},w.context('anna'),data({mode:'range',from:'2090-04-05',to:'2090-04-12'})),/Desk|Tour/)
+  assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
+  for(const id of ['anna','ben']){
+    assert.match(w.notifications(id)[0].message,/ביטול זימון/)
+    assert.doesNotMatch(personal(id),/Tour/)
+  }
+})
+
+test('a new team cannot double-book an activity confirmed in the previous team',t=>{
+  const {w,owner,move}=fixture(t)
+  const activity={title:'Tour',team:1,start:'2090-04-12',end:'2090-04-12',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:'anna'}
+  assert.equal(w.createEvent('owner',owner,data(activity)),undefined)
+  assert.equal(move('anna',1,2),undefined)
+  assert.match(w.createEvent('owner',owner,data({...activity,team:2})),/חפיפה/)
+  assert.equal(w.createEvent('owner',owner,data({...activity,team:2,start:'2090-04-14',end:'2090-04-14'})),undefined)
+})
+
+test('an existing database gets the corrected notice view',t=>{
+  const path=join(mkdtempSync(join(tmpdir(),'workforce-view-')),'accounts.sqlite')
+  t.after(()=>rmSync(dirname(path),{recursive:true,force:true}))
+  const old=openAccountDatabase(path)
+  old.exec(`DROP VIEW all_workspace_notices; DROP VIEW workspace_notices;
+    CREATE VIEW workspace_notices AS SELECT n.*,NULL AS event_date FROM event_notices n JOIN account_memberships m ON m.role='employee'`)
+  old.close()
+  const db=openAccountDatabase(path)
+  assert.doesNotMatch(db.prepare("SELECT sql FROM sqlite_master WHERE name='workspace_notices'").get().sql,/m\.role='employee'/)
+  assert.deepEqual(db.prepare('SELECT * FROM all_workspace_notices').all(),[])
+  db.close()
 })

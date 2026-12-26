@@ -22,10 +22,12 @@ export function rankStaff(db,workspace,actor,data){
     if(a<end&&b>start)p.reason='חפיפה עם שיבוץ קיים'
     else if(!p.reason&&a<end+8*hour&&b>start-8*hour)p.reason='פחות מ־8 שעות מנוחה'
   }
-  for(const shift of workspace.savedShifts(context,{team,from:dateOf(since-day),end:until}))
+  // People may still hold shifts and confirmed activities from a previous team.
+  for(const shift of workspace.savedShifts({role:'owner'},{from:dateOf(since-day),end:until}))
     for(const person of shift.people)record(person.id,shift.start,shift.stop)
   const events=db.prepare(`SELECT e.start_at,e.end_at,p.account_id FROM account_events e
-    LEFT JOIN event_participants p ON p.event_id=e.id WHERE e.team_id=? AND e.cancelled_at IS NULL
+    LEFT JOIN event_participants p ON p.event_id=e.id WHERE (e.team_id=? OR p.account_id IS NOT NULL) AND e.cancelled_at IS NULL
+    AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
     AND NOT EXISTS (SELECT 1 FROM event_replies r WHERE r.event_id=e.id AND r.account_id=p.account_id AND r.status='declined')
     AND e.end_at>=? AND e.start_at<=?`).all(team,dateOf(since),until+'T23:59')
   for(const e of events){

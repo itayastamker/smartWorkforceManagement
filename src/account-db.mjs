@@ -2,9 +2,11 @@ import { DatabaseSync } from 'node:sqlite'
 
 export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
   const db = new DatabaseSync(path)
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;')
+  // The first version of this view hid activity notices after a promotion or a transfer.
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='workspace_notices' AND sql LIKE '%m.role=''employee''%'").get())
+    db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
   db.exec(`
-    PRAGMA foreign_keys=ON;
-    PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
       last_name TEXT NOT NULL, salt TEXT NOT NULL, verifier TEXT NOT NULL
@@ -167,7 +169,10 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,
         CASE WHEN e.cancelled_at IS NULL THEN substr(e.start_at,1,10) END
         FROM event_notices n JOIN account_events e ON e.id=n.event_id
-        JOIN account_memberships m ON m.account_id=n.account_id AND m.team_id=e.team_id AND m.role='employee';
+        JOIN account_memberships m ON m.account_id=n.account_id
+        LEFT JOIN event_participants p ON p.event_id=n.event_id AND p.account_id=n.account_id
+        LEFT JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id
+        WHERE m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted';
     CREATE VIEW IF NOT EXISTS all_workspace_notices AS
       SELECT * FROM workspace_notices
       UNION ALL SELECT n.account_id,n.message,n.created_at,n.read_at,n.id,NULL FROM activity_alerts n
