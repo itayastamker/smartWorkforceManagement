@@ -2,9 +2,9 @@ import { permissions } from './permissions.mjs'
 import { Diary, defaultCeilingMinutes, restRules } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
-import { savedShifts } from './saved-shifts.mjs'
+import { localNow, savedShifts } from './saved-shifts.mjs'
 import { createHash } from 'node:crypto'
-export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',reassigned:'הועברה לבדיקה בצוות החדש'}
+export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',shortened:'החזרה הוקדמה',reassigned:'הועברה לבדיקה בצוות החדש'}
 const photoMatches=(type,bytes)=>{
   if(type==='image/png')return bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
   if(type==='image/jpeg')return bytes.subarray(0,3).toString('hex')==='ffd8ff'
@@ -12,7 +12,13 @@ const photoMatches=(type,bytes)=>{
   return false
 }
 
+const dayBefore=date=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10)
+const readableDate=date=>date.split('-').reverse().join('/')
+
 export function accountWorkspace(db,clock=Date.now) {
+  // The local moment, in the same form as stored activity times. What is already over is a record and never changes.
+  const moment=()=>new Date(localNow(clock())).toISOString().slice(0,16)
+  const today=()=>moment().slice(0,10)
   const owner = db.prepare('SELECT account_id FROM workspace_owner WHERE singleton=1')
   const rights=permissions(db)
   const deputySeat=db.prepare('SELECT 1 FROM team_deputies WHERE team_id=? AND account_id=?')
@@ -49,6 +55,7 @@ export function accountWorkspace(db,clock=Date.now) {
     try {const result=callback();db.exec('COMMIT');return result}
     catch(error){db.exec('ROLLBACK');throw error}
   }
+  const nameOf=id=>db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?").get(id).name
   // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
   function replacementPreview(event,movable){
     db.exec('SAVEPOINT replacement')
@@ -60,12 +67,35 @@ export function accountWorkspace(db,clock=Date.now) {
     }finally{db.exec('ROLLBACK TO replacement; RELEASE replacement')}
     const rest=8*3600000,from=Date.parse(event.start_at+'Z')-rest,until=Date.parse(event.end_at+'Z')+rest
     const direct=changed.filter(row=>row.starts<until&&row.stops>from&&row.before.some(id=>movable.includes(id)&&!row.after.includes(id)))
-    const name=db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?")
-    const names=ids=>ids.map(id=>name.get(id).name)
+    const names=ids=>ids.map(nameOf)
     return {
       token:createHash('sha256').update(JSON.stringify(changed)).digest('hex'),others:changed.length-direct.length,
       rows:direct.map(row=>({title:row.title,starts:row.starts,stops:row.stops,missing:row.missing,
         out:names(row.before.filter(id=>!row.after.includes(id))),in:names(row.after.filter(id=>!row.before.includes(id)))}))
+    }
+  }
+  // Nothing is saved until the manager approves the proposed replacements.
+  function withPreview(save){
+    let preview=null
+    const propose=(event,movable,afterReply,data)=>{
+      if(!movable.length)return
+      const proposal=replacementPreview(event,movable)
+      if(data.get('replace')===proposal.token)return
+      preview={...proposal,afterReply,changed:data.has('replace')}
+      throw preview
+    }
+    try{return save(propose)}
+    catch(error){
+      if(!preview||error!==preview)throw error
+      return {preview}
+    }
+  }
+  // Someone on approved leave cannot take part, so whoever sent the invitation learns about it now.
+  function declineInvites({account_id,start_date,end_date}){
+    for(const event of workspace.pendingInvites(account_id).filter(event=>event.start_at<end_date+'T24:00'&&event.end_at>start_date+'T00:00')){
+      db.prepare("UPDATE event_replies SET status='declined',answered_at=CURRENT_TIMESTAMP WHERE event_id=? AND account_id=?").run(event.id,account_id)
+      db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=? AND read_at IS NULL').run(account_id,event.id)
+      alert.run(event.created_by,event.team_id,'דחיית זימון עקב היעדרות מאושרת · '+nameOf(account_id)+' · '+event.title)
     }
   }
   // Save the resulting schedule in the same transaction as the change that caused it.
@@ -93,6 +123,7 @@ export function accountWorkspace(db,clock=Date.now) {
         else if(capped)shifts.sync(null,'ceiling',undefined,true)
       })
     },
+    moment,
     appointManager(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
       return reschedule(actor,'roster',()=>{
@@ -512,6 +543,10 @@ export function accountWorkspace(db,clock=Date.now) {
         const event=this.pendingInvites(id).find(e=>e.id===eventId)
         if(!event)return 'הזימון כבר נענה או בוטל.'
         if(answer==='accepted'){
+          if(event.end_at<=moment())return 'הפעילות כבר הסתיימה.'
+          const starts=Date.parse(event.start_at+'Z'),stops=Date.parse(event.end_at+'Z')
+          if(this.savedShifts({role:'owner'},{person:id}).some(shift=>shift.locked&&shift.start<stops&&shift.stop>starts))
+            return 'כבר התחילה משמרת שלך שחופפת לפעילות. יש לפנות למנהל.'
           const first=event.start_at.slice(0,10)
           const last=new Date(Date.parse(event.end_at+'Z')-1).toISOString().slice(0,10)
           if(this.approvedAbsences(id,{role:'employee'},first,last).length)
@@ -528,6 +563,12 @@ export function accountWorkspace(db,clock=Date.now) {
         const result=answer==='accepted'?'אישור השתתפות':'דחיית זימון'
         alert.run(event.created_by,event.team_id,result+' · '+person.first_name+' '+person.last_name+' · '+event.title)
       })
+    },
+    // Everyone invited, including people who declined and still need a replacement.
+    eventPeople(eventId){
+      return db.prepare(`SELECT a.id,a.first_name,a.last_name,r.status FROM event_participants p JOIN accounts a ON a.id=p.account_id
+        LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
+        WHERE p.event_id=? ORDER BY COALESCE(r.status,'')='declined' DESC,a.first_name,a.last_name`).all(eventId)
     },
     eventResponses(eventId){
       return db.prepare(`SELECT a.first_name,a.last_name,r.status FROM event_replies r
@@ -591,9 +632,9 @@ export function accountWorkspace(db,clock=Date.now) {
       if(!title||title.length>100||!start||!end||!from||!to||!Number.isSafeInteger(team))return 'יש להזין שם, צוות ותאריכים ושעות תקינים.'
       const startAt=start+'T'+from,endAt=end+'T'+to
       if(startAt>=endAt)return 'שעת הסיום צריכה להיות אחרי שעת ההתחלה.'
+      if(start<today()||endAt<=moment())return 'אי אפשר להוסיף פעילות שכבר עברה.'
       if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
-      let preview=null
-      const save=()=>reschedule(id,'event',()=>{
+      return withPreview(propose=>reschedule(id,'event',()=>{
         const current=this.context(id)
         if(current.role!=='owner'&&current.team?.team_id!==team)return 'אין הרשאה לצוות הזה.'
         const draft=data.get('draft')
@@ -627,7 +668,7 @@ export function accountWorkspace(db,clock=Date.now) {
         const ranked=rankStaff(db,this,id,data)
         if(!ranked)return 'טווח הפעילות אינו תקין.'
         const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason&&!p.movable)
-        if(blocked)return 'לא ניתן לשבץ משתתף עקב '+blocked.reason+'. יש לרענן את ההמלצות.'
+        if(blocked)return 'לא ניתן לשבץ את '+nameOf(blocked.id)+' עקב '+blocked.reason+'. יש לרענן את ההמלצות.'
         const inserted=db.prepare(`INSERT INTO account_events(team_id,title,start_at,end_at,created_by)
         SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives) RETURNING *`).get(title,startAt,endAt,id,team)
         if(!inserted)return 'הצוות שנבחר לא קיים.'
@@ -639,27 +680,55 @@ export function accountWorkspace(db,clock=Date.now) {
         }
         db.prepare('INSERT INTO event_requirements VALUES (?,?,?)').run(inserted.id,chosen.length,JSON.stringify(mandatory))
         const movable=ranked.filter(p=>chosen.includes(p.id)&&p.movable).map(p=>p.id)
-        if(movable.length){
-          const proposal=replacementPreview(inserted,movable)
-          if(data.get('replace')!==proposal.token){
-            preview={...proposal,afterReply:requestReplies,changed:data.has('replace')}
-            throw preview
-          }
-        }
+        propose(inserted,movable,requestReplies,data)
         if(draft)db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=?').run(Number(draft))
         announce(inserted)
-      })
-      // Nothing is saved until the manager approves the proposed replacements.
-      try{return save()}
-      catch(error){
-        if(!preview||error!==preview)throw error
-        return {preview}
-      }
+      }))
+    },
+    // Puts someone else in an activity that has not started. The other participants keep their places and replies.
+    replaceParticipant(id,data) {
+      const eventId=Number(data.get('eventId')),out=data.get('out'),into=data.get('in')
+      return withPreview(propose=>reschedule(id,'event',()=>{
+        const current=this.context(id)
+        const event=db.prepare(`SELECT * FROM account_events WHERE id=? AND cancelled_at IS NULL
+          AND team_id NOT IN (SELECT team_id FROM account_team_archives)`).get(eventId)
+        if(!event||!current.rights.some(key=>key==='createEvent'||key==='fillEvent')||current.role!=='owner'&&current.team?.team_id!==event.team_id)
+          return 'אין הרשאה להחליף משתתפים בפעילות הזאת.'
+        if(event.start_at<=moment())return 'הפעילות כבר התחילה, ולכן המשתתפים שלה נעולים.'
+        const people=db.prepare('SELECT p.account_id,r.status FROM event_participants p LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE p.event_id=?').all(eventId)
+        const leaving=people.find(person=>person.account_id===out)
+        if(!leaving||people.some(person=>person.account_id===into))return 'רשימת המשתתפים השתנתה. יש לרענן את הדף.'
+        const chosen=rankStaff(db,this,id,new URLSearchParams({team:event.team_id,start:event.start_at.slice(0,10),end:event.end_at.slice(0,10),
+          fromTime:event.start_at.slice(11),toTime:event.end_at.slice(11)}))?.find(person=>person.id===into)
+        if(!chosen)return 'יש לבחור מחליף מתוך הצוות.'
+        if(chosen.reason&&!chosen.movable)return 'לא ניתן לשבץ את '+nameOf(into)+' עקב '+chosen.reason+'.'
+        for(const table of ['event_replies','event_participants'])db.prepare(`DELETE FROM ${table} WHERE event_id=? AND account_id=?`).run(eventId,out)
+        db.prepare('INSERT INTO event_participants VALUES (?,?)').run(eventId,into)
+        const ask=leaving.status!==null&&current.role!=='owner'
+        if(ask)db.prepare('INSERT INTO event_replies(event_id,account_id) VALUES (?,?)').run(eventId,into)
+        const {mandatory}=db.prepare('SELECT mandatory FROM event_requirements WHERE event_id=?').get(eventId)||{}
+        if(mandatory)db.prepare('UPDATE event_requirements SET mandatory=? WHERE event_id=?').run(JSON.stringify(JSON.parse(mandatory).filter(key=>key!==out)),eventId)
+        propose(event,chosen.movable?[into]:[],ask,data)
+        const when=event.title+' · '+event.start_at.replace('T',' ')+' – '+event.end_at.replace('T',' ')
+        db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=? AND read_at IS NULL').run(out,eventId)
+        if(leaving.status!=='declined')alert.run(out,event.team_id,'הוסרת מהפעילות · '+when)
+        db.prepare('INSERT INTO event_notices(account_id,event_id,message) VALUES (?,?,?)').run(into,eventId,'זימון · '+when)
+      }))
     },
     cancelEvent(context,data) {
       const id=Number(data.get('eventId'))
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('cancelEvent'))return 'אין הרשאה להסיר את הפעילות.'
       return reschedule(context.accountId,'event',()=>{
+        const event=this.events({...context,role:context.role==='owner'?'owner':'manager'}).find(row=>row.id===id),at=moment()
+        if(event?.end_at<=at)return 'הפעילות כבר הסתיימה והשעות שלה נשמרות בעומסים.'
+        // The hours already worked stay in the workload, so an activity under way ends now instead of disappearing.
+        if(event?.start_at<at){
+          db.prepare('UPDATE account_events SET end_at=? WHERE id=?').run(at,id)
+          const message='הפעילות הסתיימה מוקדם · '+event.title+' · '+at.replace('T',' ')
+          for(const {account_id} of db.prepare(`SELECT p.account_id FROM event_participants p LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
+            WHERE p.event_id=? AND COALESCE(r.status,'accepted')='accepted'`).all(id))db.prepare('INSERT INTO event_notices(account_id,event_id,message) VALUES (?,?,?)').run(account_id,id,message)
+          return
+        }
         const result=db.prepare(`UPDATE account_events SET cancelled_at=CURRENT_TIMESTAMP
         WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?) RETURNING *`).get(id,context.role,context.team?.team_id??null)
         if(!result)return 'הפעילות כבר אינה מוצגת או שאינה שייכת לצוות שלך.'
@@ -686,6 +755,7 @@ export function accountWorkspace(db,clock=Date.now) {
       if(context.role!=='employee'||!context.team)return 'אפשר להגיש בקשה מחשבון עובד שמשויך לצוות.'
       const start=parseDateInput(data.get('start')),end=parseDateInput(data.get('end')),reason=data.get('reason')?.trim()
       if(!start||!end||start>end||!reason||reason.length>300)return 'יש להזין טווח תאריכים וסיבה עד 300 תווים.'
+      if(start<today())return 'אפשר לבקש יציאה מהיום והלאה. ימים שכבר עברו לא משתנים.'
       return atomic(()=>{
         const added=db.prepare(`
         INSERT INTO account_requests(account_id,team_id,start_date,end_date,reason,status)
@@ -711,25 +781,31 @@ export function accountWorkspace(db,clock=Date.now) {
       return atomic(()=>{
         const delegated=context.role==='manager'&&next==='approved'
         if(delegated&&!this.canApprove(id))return 'אין הרשאה לאישור ישיר.'
-          if(next==='approved'){
-            const pending=this.requests(id,current).find(r=>r.id===request&&!r.cancelled&&r.account_id!==id&&
-              r.status===(current.role==='owner'?'final':'review'))
-            if(pending&&this.eventAssignments({role:'owner'},pending.start_date,pending.end_date)
-              .some(item=>item.id===pending.account_id))
-              return 'קיימת פעילות מאושרת שחופפת להיעדרות. יש להסדיר את השיבוץ לפני האישור.'
-          }
+        const pending=this.requests(id,current).find(r=>r.id===request&&!r.cancelled&&r.account_id!==id&&
+          r.status===(current.role==='owner'?'final':'review'))
+        const date=today()
+        if(pending&&next==='final'&&pending.end_date<date)return 'התאריכים של הבקשה כבר עברו. אפשר רק לדחות אותה.'
+        if(pending&&next==='approved'){
+          if(pending.end_date<date)return 'התאריכים של הבקשה כבר עברו. אפשר רק לדחות אותה.'
+          const from=pending.start_date<date?date:pending.start_date
+          const activity=this.eventAssignments({role:'owner'},from,pending.end_date).find(item=>item.id===pending.account_id)
+          if(activity)return `${nameOf(pending.account_id)} כבר משובץ לפעילות ״${activity.title}״ (${readableDate(activity.start_at.slice(0,10))}). יש להחליף אותו במסך הפעילויות לפני האישור.`
+        }
+        // The person was on duty on the days that passed while the request waited, so those days stay as they are.
         const updated=db.prepare(`
-        UPDATE account_requests SET status=? WHERE id=? AND account_id<>?
+        UPDATE account_requests SET status=?,start_date=CASE WHEN ?='approved' THEN max(start_date,?) ELSE start_date END WHERE id=? AND account_id<>?
         AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) AND (
           (status='review' AND EXISTS (SELECT 1 FROM account_memberships m WHERE m.account_id=? AND m.team_id=account_requests.team_id AND m.role='manager')) OR
           (status='review' AND team_id=? AND EXISTS (SELECT 1 FROM account_memberships m
             WHERE m.account_id=account_requests.account_id AND m.team_id=account_requests.team_id AND m.role='employee')) OR
           (status='final' AND EXISTS (SELECT 1 FROM workspace_owner WHERE account_id=?))
         ) RETURNING account_id,team_id,start_date,end_date
-      `).get(next,request,id,context.role==='manager'?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
+      `).get(next,next,date,request,id,context.role==='manager'?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         log.run(request,id,next)
-        notify([updated.account_id,managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.`)
+        const later=next==='approved'&&pending&&updated.start_date>pending.start_date?` היא חלה מ־${readableDate(updated.start_date)}, כי הימים הקודמים כבר עברו.`:''
+        notify([updated.account_id,managerFor.get(updated.team_id)?.account_id],id,request,`סטטוס בקשת היעדרות: ${requestLabels[next]}.${later}`)
+        if(next==='approved')declineInvites(updated)
         if(delegated||deputy&&next==='approved'){
           const name=key=>db.prepare("SELECT first_name || ' ' || last_name AS name FROM accounts WHERE id=?").get(key).name
           notify([owner.get()?.account_id],id,request,`אישור ישיר של בקשת יציאה · ${deputy?'סגן':'מנהל'}: ${name(id)} · עובד: ${name(updated.account_id)} · ${updated.start_date} – ${updated.end_date}`)
@@ -742,7 +818,16 @@ export function accountWorkspace(db,clock=Date.now) {
       const request=Number(data.get('requestId'))
       if(!Number.isSafeInteger(request))return 'בקשה לא תקינה.'
       return reschedule(id,'leave',()=>{
-        const row=db.prepare(`SELECT team_id,status FROM account_requests WHERE id=? AND account_id=? AND status IN ('review','final','approved')`).get(request,id)
+        const row=db.prepare(`SELECT team_id,status,start_date,end_date FROM account_requests WHERE id=? AND account_id=? AND status IN ('review','final','approved')`).get(request,id)
+        const date=today()
+        if(row?.status==='approved'&&row.start_date<date&&!db.prepare('SELECT 1 FROM account_request_cancellations WHERE request_id=?').get(request)){
+          if(row.end_date<date)return 'ההיעדרות כבר הסתיימה ונשמרת כפי שהייתה.'
+          // The days already spent away stay on record. The person is available again from today.
+          db.prepare('UPDATE account_requests SET end_date=? WHERE id=?').run(dayBefore(date),request)
+          log.run(request,id,'shortened')
+          notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,owner.get()?.account_id],id,request,`${nameOf(id)}: חזרה מוקדמת מהיעדרות, החל מ־${readableDate(date)}.`)
+          return
+        }
         if(!row||!db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?) ON CONFLICT DO NOTHING').run(request).changes)
           return 'הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
         log.run(request,id,'cancelled')

@@ -1,0 +1,157 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { openAccountDatabase } from '../src/account-db.mjs'
+import { accountWorkspace } from '../src/account-workspace.mjs'
+import { workloadTotals } from '../src/workspace-calendar.mjs'
+
+const data=values=>new URLSearchParams(values)
+const people=['anna','ben','carl','dana','eli','fay']
+
+// 9 to 15 April 2090 is a Sunday to Saturday. Israel is on UTC+3, so 09:00Z is noon.
+function fixture(t,now='2090-04-11T09:00Z') {
+  const db=openAccountDatabase(':memory:')
+  t.after(()=>db.close())
+  const add=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)')
+  for(const id of ['owner','manager',...people])add.run(id,`${id}@example.test`,id,'Sample','','')
+  db.exec("INSERT INTO workspace_owner VALUES (1,'owner');INSERT INTO account_teams VALUES(1,'Workshops');INSERT INTO account_memberships VALUES('manager',1,'manager')")
+  for(const id of people)db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
+  const clock={now:Date.parse('2090-04-08T09:00Z')}
+  const w=accountWorkspace(db,()=>clock.now),owner=w.context('owner')
+  assert.equal(w.createTask('owner',owner,data({title:'Desk',team:1,mode:'daily',start:'2090-04-09',end:'2090-04-15',fromTime:'07:00',toTime:'19:00',
+    headcount:1,durationMode:'preferred',shiftHours:4})),undefined)
+  clock.now=Date.parse(now)
+  const rows=()=>w.savedShifts(owner)
+  const started=()=>rows().filter(shift=>shift.locked).map(shift=>[shift.start,shift.people.map(({id})=>id)])
+  const hours=until=>new Map(workloadTotals(w,{id:'owner'},owner,'2090-04-09',until).entries.map(row=>[row.person.id,row.hours]))
+  const ask=(id,start,end=start)=>w.submitRequest(id,w.context(id),data({start,end,reason:'Family'}))
+  const last=()=>db.prepare('SELECT max(id) AS id FROM account_requests').get().id
+  const decide=(decision='approve',actor='manager')=>w.decide(actor,w.context(actor),data({requestId:last(),decision}))
+  const activity=values=>data({title:'Tour',team:1,start:'2090-04-12',end:'2090-04-12',fromTime:'20:00',toTime:'22:00',audience:'selected',...values})
+  const worksOn=(id,date)=>rows().some(shift=>shift.date===date&&shift.people.some(person=>person.id===id))
+  const messages=id=>w.notifications(id).map(row=>row.message).join('\n')
+  return {db,w,owner,manager:w.context('manager'),clock,rows,started,hours,ask,last,decide,activity,worksOn,messages}
+}
+
+test('leave approved on Tuesday for Wednesday leaves every earlier shift and hour as it was',t=>{
+  const {rows,started,hours,ask,decide,worksOn}=fixture(t)
+  const away=rows().find(shift=>shift.date==='2090-04-12').people[0].id
+  const before=started(),worked=hours('2090-04-10')
+  assert.equal(before.length,8)
+  assert.equal(ask(away,'2090-04-12'),undefined)
+  assert.equal(decide(),undefined)
+  assert.deepEqual(started(),before)
+  assert.deepEqual(hours('2090-04-10'),worked)
+  assert.equal(worksOn(away,'2090-04-12'),false)
+  assert.ok(rows().every(shift=>!shift.missing))
+  // What everyone already did still counts, so the whole week stays within one shift.
+  const week=[...hours('2090-04-15').values()].filter(Boolean)
+  assert.ok(Math.max(...week)-Math.min(...week)<=4)
+})
+
+test('days that passed can no longer be requested, approved or taken back',t=>{
+  const {db,w,clock,ask,last,decide,messages,started}=fixture(t)
+  assert.match(ask('anna','2090-04-10'),/מהיום/)
+  assert.equal(ask('anna','2090-04-12','2090-04-14'),undefined)
+  clock.now=Date.parse('2090-04-13T09:00Z')
+  const before=started()
+  // The request waited until Thursday, so it covers only Thursday onwards.
+  assert.equal(decide(),undefined)
+  const row=()=>({...db.prepare('SELECT start_date,end_date FROM account_requests WHERE id=?').get(last())})
+  assert.deepEqual(row(),{start_date:'2090-04-13',end_date:'2090-04-14'})
+  assert.match(messages('anna'),/13\/04\/2090/)
+  assert.deepEqual(started(),before)
+  // Coming back early keeps the day already spent away.
+  clock.now=Date.parse('2090-04-14T06:00Z')
+  assert.equal(w.cancelRequest('anna',data({requestId:last()})),undefined)
+  assert.deepEqual(row(),{start_date:'2090-04-13',end_date:'2090-04-13'})
+  assert.equal(w.history(last()).at(-1).action,'shortened')
+  assert.match(w.cancelRequest('anna',data({requestId:last()})),/הסתיימה/)
+  // A request nobody answered in time can only be rejected.
+  assert.equal(ask('ben','2090-04-15'),undefined)
+  clock.now=Date.parse('2090-04-16T09:00Z')
+  assert.match(decide(),/עברו/)
+  assert.match(decide('forward'),/עברו/)
+  assert.equal(decide('reject'),undefined)
+})
+
+test('a refused approval does not change the requested dates',t=>{
+  const {db,w,owner,clock,ask,last,decide,activity}=fixture(t)
+  assert.equal(ask('anna','2090-04-11','2090-04-13'),undefined)
+  assert.equal(w.createEvent('owner',owner,activity({participant:'anna',start:'2090-04-13',end:'2090-04-13'})),undefined)
+  clock.now=Date.parse('2090-04-12T09:00Z')
+  assert.match(decide(),/anna Sample.*Tour/)
+  assert.equal(db.prepare('SELECT start_date FROM account_requests WHERE id=?').get(last()).start_date,'2090-04-11')
+})
+
+test('approving leave declines open invitations and tells the person who sent them',t=>{
+  const {w,manager,ask,decide,activity,messages}=fixture(t)
+  assert.equal(w.createEvent('manager',manager,activity({participant:'anna'})),undefined)
+  assert.equal(ask('anna','2090-04-12'),undefined)
+  assert.equal(decide(),undefined)
+  assert.deepEqual(w.pendingInvites('anna'),[])
+  assert.equal(w.eventResponses(1)[0].status,'declined')
+  assert.match(messages('manager'),/היעדרות מאושרת · anna Sample · Tour/)
+})
+
+test('a participant is replaced so that leave can be approved, and the others stay',t=>{
+  const {w,owner,clock,ask,decide,activity,messages}=fixture(t)
+  const invited=activity({participant:'anna'})
+  invited.append('participant','ben')
+  assert.equal(w.createEvent('owner',owner,invited),undefined)
+  assert.equal(ask('anna','2090-04-12'),undefined)
+  assert.match(decide(),/להחליף/)
+  const swap=values=>{
+    const answer=w.replaceParticipant('manager',data({eventId:1,out:'anna',...values}))
+    return answer?.preview?w.replaceParticipant('manager',data({eventId:1,out:'anna',...values,replace:answer.preview.token})):answer
+  }
+  assert.ok(swap({in:'ben'}))
+  assert.ok(w.replaceParticipant('carl',data({eventId:1,out:'anna',in:'dana'})))
+  assert.equal(swap({in:'dana'}),undefined)
+  assert.deepEqual(w.eventPeople(1).map(({id})=>id),['ben','dana'])
+  assert.match(messages('anna'),/הוסרת מהפעילות · Tour/)
+  assert.match(messages('dana'),/זימון · Tour/)
+  assert.equal(decide(),undefined)
+  clock.now=Date.parse('2090-04-12T17:30Z')
+  assert.match(w.replaceParticipant('manager',data({eventId:1,out:'ben',in:'carl'})),/התחילה/)
+})
+
+test('a replacement for someone who declined is asked first, and a shift changes only after approval',t=>{
+  const {w,manager,rows,activity,worksOn}=fixture(t)
+  const free=people.find(id=>!worksOn(id,'2090-04-12'))
+  assert.equal(w.createEvent('manager',manager,activity({participant:free,fromTime:'08:00',toTime:'10:00'})),undefined)
+  assert.equal(w.replyToInvite(free,data({eventId:1,answer:'declined'})),undefined)
+  const busy=rows().find(shift=>shift.date==='2090-04-12').people[0].id
+  const answer=w.replaceParticipant('manager',data({eventId:1,out:free,in:busy}))
+  assert.ok(answer.preview.afterReply)
+  assert.equal(w.eventPeople(1)[0].id,free)
+  assert.equal(w.replaceParticipant('manager',data({eventId:1,out:free,in:busy,replace:answer.preview.token})),undefined)
+  assert.equal(w.eventResponses(1)[0].status,'pending')
+  assert.equal(worksOn(busy,'2090-04-12'),true)
+  assert.equal(w.replyToInvite(busy,data({eventId:1,answer:'accepted'})),undefined)
+  assert.notEqual(rows().find(shift=>shift.date==='2090-04-12').people[0].id,busy)
+})
+
+test('activities that are over stay in the workload, and one under way ends now',t=>{
+  const {w,owner,clock,hours,activity}=fixture(t)
+  assert.match(w.createEvent('owner',owner,activity({participant:'anna',start:'2090-04-10',end:'2090-04-10'})),/עברה/)
+  assert.equal(w.createEvent('owner',owner,activity({participant:'anna'})),undefined)
+  const before=hours('2090-04-12').get('anna')
+  clock.now=Date.parse('2090-04-12T18:00Z')
+  assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
+  assert.equal(hours('2090-04-12').get('anna'),before-1)
+  assert.match(w.cancelEvent(owner,data({eventId:1})),/הסתיימה/)
+  assert.equal(hours('2090-04-12').get('anna'),before-1)
+})
+
+test('an invitation cannot be accepted after it is over or during a shift that started',t=>{
+  const {w,manager,clock,rows,activity}=fixture(t)
+  const busy=rows().find(shift=>shift.date==='2090-04-12').people[0].id
+  const invited=activity({participant:busy,fromTime:'08:00',toTime:'10:00'})
+  invited.set('replace',w.createEvent('manager',manager,invited).preview.token)
+  assert.equal(w.createEvent('manager',manager,invited),undefined)
+  clock.now=Date.parse('2090-04-12T04:30Z')
+  assert.match(w.replyToInvite(busy,data({eventId:1,answer:'accepted'})),/התחילה/)
+  clock.now=Date.parse('2090-04-12T09:00Z')
+  assert.match(w.replyToInvite(busy,data({eventId:1,answer:'accepted'})),/הסתיימה/)
+  assert.equal(w.replyToInvite(busy,data({eventId:1,answer:'declined'})),undefined)
+})

@@ -452,7 +452,7 @@ function renderReplacements(proposal,params){
       יוצא מהמשמרת: ${row.out.map(esc).join(', ')} · ${row.in.length?'מחליף: '+row.in.map(esc).join(', '):'אין מחליף'}
       ${row.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${row.missing}</strong>`:''}</li>`).join('')}</ul>
     ${others?`<p>כדי לשמור על איזון ומנוחה, ישתנו גם ${others===1?'משמרת עתידית אחת':others+' משמרות עתידיות'}.</p>`:''}
-    <form method="post" action="/events">${[...params].filter(([name])=>name!=='replace').map(([name,value])=>
+    <form method="post" action="${params.has('out')?'/events/replace':'/events'}">${[...params].filter(([name])=>name!=='replace').map(([name,value])=>
       `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('')}
       <button class="primary" name="replace" value="${token}">אישור ההחלפה ושליחת זימונים</button> <a href="/events${params.get('draft')?'?draft='+encodeURIComponent(params.get('draft')):''}">ביטול</a></form></section>`
 }
@@ -497,8 +497,22 @@ function renderEvents(context,params,proposal){
       ${rejected?`<p class="workspace-staffing-gap">חסרים ${rejected} משתתפים בעקבות דחייה</p>`:''}
       <details><summary>מעקב אחר הזימונים</summary><ul>${replies.map(p=>`<li>${displayName(p)} · ${labels[p.status]}</li>`).join('')}</ul></details>`
   }
-  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel task-card"><div class="record-main"><h2>${esc(event.title)}</h2><p><span class="team-chip ${teamTone(event.team_id)}">${esc(event.team_name)}</span> ${timeSpan(event.start_at,event.end_at)}</p>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}</div>
-    <div class="record-actions">${context.rights.includes('cancelEvent')?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button class="danger solid">אישור הסרת הפעילות</button></form></details>`:''}</div></article>`).join('')
+  const at=workspace.moment()
+  const mayReplace=context.rights.includes('createEvent')||context.rights.includes('fillEvent')
+  const replaceForm=event=>{
+    const taking=mayReplace&&event.start_at>at?workspace.eventPeople(event.id):[]
+    if(!taking.length)return ''
+    const ranked=rankStaff(db,workspace,context.accountId,new URLSearchParams({team:event.team_id,start:event.start_at.slice(0,10),end:event.end_at.slice(0,10),fromTime:event.start_at.slice(11),toTime:event.end_at.slice(11)}))||[]
+    const names=new Map(employees.map(p=>[p.id,p])),inside=new Set(taking.map(p=>p.id))
+    const choices=ranked.filter(p=>!inside.has(p.id)&&(!p.reason||p.movable))
+    if(!choices.length)return '<p class="muted">אין כרגע מחליף פנוי בצוות לפעילות הזאת.</p>'
+    return `<details class="event-replace"><summary>החלפת משתתף</summary><form method="post" action="/events/replace"><input type="hidden" name="eventId" value="${event.id}">
+      <label>מי יוצא<select name="out">${taking.map(p=>`<option value="${esc(p.id)}">${displayName(p)}${p.status==='declined'?' · דחה את הזימון':''}</option>`).join('')}</select></label>
+      <label>מי נכנס (שעות בשבוע שלפני הפעילות)<select name="in">${choices.map(p=>`<option value="${esc(p.id)}">${displayName(names.get(p.id))} · ${p.movable?'משובץ למשמרת, אפשר עם החלפה':'פנוי'} · ${p.hours} שעות</option>`).join('')}</select></label>
+      <button class="primary">החלפה</button></form></details>`
+  }
+  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel task-card"><div class="record-main"><h2>${esc(event.title)}</h2><p><span class="team-chip ${teamTone(event.team_id)}">${esc(event.team_name)}</span> ${timeSpan(event.start_at,event.end_at)}</p>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}${replaceForm(event)}</div>
+    <div class="record-actions">${context.rights.includes('cancelEvent')&&event.end_at>at?`<details><summary>${event.start_at<at?'סיום עכשיו':'הסרה'}</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button class="danger solid">${event.start_at<at?'אישור סיום הפעילות עכשיו':'אישור הסרת הפעילות'}</button></form></details>`:''}</div></article>`).join('')
   return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
 
@@ -623,17 +637,19 @@ function renderWorkspace(view,account,context,params) {
       if(selected==='rejected')return ['rejected','rejected_initial'].includes(r.status)
       return selected===r.status
     })
+    const currentDate=workspace.moment().slice(0,10)
     const rows=visible.map(r=>{
+      const over=r.end_date<currentDate
       const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final'
       const deputy=deputyCanReview(context,r)
       const buttons=[
-        (first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':'',
-        first?'<button name="decision" value="forward">העברה לאישור סופי</button>':'',
-        final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
+        !over&&(first||deputy)&&context.rights.includes('approve')?'<button class="primary" name="decision" value="approve">אישור ישיר ועדכון המנהל הראשי</button>':'',
+        !over&&first?'<button name="decision" value="forward">העברה לאישור סופי</button>':'',
+        !over&&final?'<button class="primary" name="decision" value="approve">אישור סופי</button>':'',
         (first||deputy||final)&&context.rights.includes('reject')?'<button name="decision" value="reject">דחייה</button>':''
       ].join('')
       const controls=buttons?`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}"><div class="controls">${buttons}</div></form>`:''
-      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>ביטול בקשה</button></form>`:''
+      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.start_date<currentDate?'חזרתי מוקדם, אני זמין מהיום':'ביטול בקשה'}</button></form>`:''
       const history=workspace.history(r.id).map(h=>`<li>${h.action==='submitted'?'הוגשה':requestLabels[h.action]} · ${esc(h.first_name)} ${esc(h.last_name)} · <bdi>${utcStamp(h.at)}</bdi></li>`).join('')
       const status=r.cancelled?'cancelled':r.status
       return `<article class="panel request"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${dateSpan(r.start_date,r.end_date)}</b></p><p class="request-reason">${esc(r.reason)}</p>${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
@@ -723,6 +739,7 @@ const workspacePosts={
   '/tasks/cancel':{view:'tasks',update:(account,context,data)=>workspace.cancelTask(context,data)},
   '/events':{view:'events',update:(account,context,data)=>workspace.createEvent(account.id,context,data)},
   '/events/dismiss':{view:'events',ownerOnly:true,update:(account,context,data)=>workspace.dismissStaffing(account.id,data)},
+  '/events/replace':{view:'events',update:(account,context,data)=>workspace.replaceParticipant(account.id,data)},
   '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
   '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)},
   '/notifications/read':{view:'notifications',update:account=>workspace.readNotifications(account.id)}

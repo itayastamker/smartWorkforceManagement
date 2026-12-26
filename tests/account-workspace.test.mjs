@@ -41,7 +41,7 @@ test('confirmed event reserves rest and shift hours for both automatic and manua
   assert.equal(shifts()[0].missing,0)
 })
 
-test('an approved absence after an invitation prevents accepting it but permits declining it',t=>{
+test('an approved absence declines an earlier invitation',t=>{
   const {workspace:w}=fixture(t)
   const manager=w.context('manager')
   const event=data({team:1,start:'2090-04-05',end:'2090-04-05',title:'Training',fromTime:'10:00',toTime:'12:00'})
@@ -50,7 +50,7 @@ test('an approved absence after an invitation prevents accepting it but permits 
   assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
   assert.equal(w.decide('owner',w.context('owner'),data({requestId:1,decision:'approve'})),undefined)
   assert.ok(w.replyToInvite('employee',data({eventId:1,answer:'accepted'})))
-  assert.equal(w.replyToInvite('employee',data({eventId:1,answer:'declined'})),undefined)
+  assert.equal(w.eventResponses(1)[0].status,'declined')
 })
 
 test('leave approval preserves a conflicting event until an authorized cancellation',t=>{
@@ -61,7 +61,7 @@ test('leave approval preserves a conflicting event until an authorized cancellat
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
   const approve=()=>w.decide('owner',owner,data({requestId:1,decision:'approve'}))
-  assert.match(approve(),/פעילות מאושרת/)
+  assert.match(approve(),/employee Sample.*Training/)
   assert.equal(w.requests('owner',owner)[0].status,'final')
   assert.equal(w.events(owner).length,1)
   assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
