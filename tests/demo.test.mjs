@@ -61,7 +61,9 @@ test('one command starts the demo and every account in the README can sign in',{
     for(const path of ['/overview','/calendar','/requests','/people','/workload','/notifications','/account'])
       assert.equal((await open(path)).status,200,`${path} for ${account.email}`)
     assert.ok((await open('/overview')).body.includes(`${account.first} ${account.last}`))
-    pages[account.key]=(await open('/requests')).body
+    const requests=(await open('/requests')).body,check=/data-effect href="(\/requests\?effect=\d+)/.exec(requests)
+    // The page asks for this address by itself and shows the answer in the request.
+    pages[account.key]=check?(await open(check[1])).body:requests
   }
   for(const name of ['אלון','ברוש','דקל'])assert.ok((await (await signIn(port,headers,demoAccounts[0]))('/people')).body.includes('צוות '+name))
   assert.match(pages.owner,/אזהרה: האישור יגרום לחוסר/)
