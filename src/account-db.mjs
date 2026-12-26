@@ -9,7 +9,9 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'
     OR name='workspace_notices' AND sql NOT LIKE '%workspace_owner%'`).get())
     db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
+  // One commit for the whole structure. On a slow disk, a commit for each table keeps the first start waiting for seconds.
   db.exec(`
+    BEGIN;
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
       last_name TEXT NOT NULL, salt TEXT NOT NULL, verifier TEXT NOT NULL
@@ -226,6 +228,7 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN workspace_owner o ON o.account_id=n.account_id
         JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id;
     CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
+    COMMIT;
   `)
   if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='leave_approvers'").get()){
     db.exec(`
