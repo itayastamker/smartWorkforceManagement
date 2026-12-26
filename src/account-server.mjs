@@ -97,7 +97,7 @@ function renderTaskRows(tasks,rights,confirmId) {
       <form method="post" action="/tasks/staffing"><input type="hidden" name="taskId" value="${task.id}"><label>עובדים נדרשים למשמרת
       <input name="headcount" type="number" min="1" max="20" value="${task.headcount||1}" required></label><button>שמירת שיבוץ</button></form></details>`:''
     return `<article id="task-${task.id}" class="panel task-card task-record"><div class="record-main"><h2>${esc(task.title)}</h2><p><span class="team-chip ${teamTone(task.team_id)}">${esc(task.team_name)}</span> ${timing}</p>
-      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית · ${task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:'משך משמרת אוטומטי'+(task.ceiling_minutes?`, עד ${task.ceiling_minutes/60} שעות לאדם`:'')}`:'שיבוץ טרם הופעל'}</p></div>
+      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית${task.standby?' · כוננות':''} · ${task.follows_task_id?`עוברים אליה ישר מ״${esc(task.follows_title)}״`:task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:'משך משמרת אוטומטי'+(task.ceiling_minutes?`, עד ${task.ceiling_minutes/60} שעות לאדם`:'')}`:'שיבוץ טרם הופעל'}</p></div>
       <div class="record-actions">${rights.includes('editTask')&&!confirmation?`<a class="btn" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}</div>${confirmation}</article>`
   }).join('')||'<p class="panel empty">אין משימות בתצוגה.</p>'
 }
@@ -349,7 +349,7 @@ function renderWorkload(account,context,params){
   }
   const controls=workloadControls(params,period,teams,scope,first,last,invalid)
   if(invalid)return controls+'<p class="formError" role="alert">יש לבחור תאריך התחלה תקין. תאריך הסיום, אם הוזן, חייב להיות באותו יום או אחריו.</p>'
-  const {entries,maximum,totalHours,teamsWithoutStaff,covered,needed}=workloadTotals(workspace,account,context,first,last,team)
+  const {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed}=workloadTotals(workspace,account,context,first,last,team)
   const track=(day,night,extra,max)=>`<span class="workload-track" aria-hidden="true"><i style="width:${day/max*100}%"></i><i class="night" style="width:${night/max*100}%"></i><i class="extra" style="width:${extra/max*100}%"></i></span>`
   const byTeam=new Map()
   for(const total of entries){
@@ -390,7 +390,7 @@ function renderWorkload(account,context,params){
     `<tr><th scope="row">${esc(task.title)}</th><td>${esc(task.team_name)}</td><td class="wl-bars">${track(duration,0,0,plannedMaximum)}</td><td>${hours.format(duration)}</td></tr>`).join('')
   const assignedCount=new Set(entries.filter(total=>total.hours>0).map(total=>total.person.id)).size
   const summary=personal||!totalHours&&!needed?[]:[
-    ['שעות משובצות',hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
+    ['שעות משובצות'+(standbyHours?` · מתוכן ${hours.format(standbyHours)} כוננות`:''),hours.format(totalHours)],['ממוצע לאדם ששובץ',hours.format(assignedCount?totalHours/assignedCount:0)],
     needed?['איוש משמרות',`${covered} / ${needed}`]:['משתתפים',assignedCount]]
   return `<div class="wl-report">
     ${controls}
@@ -494,9 +494,12 @@ function renderWorkspace(view,account,context,params) {
     const fields=task&&!params.has('title')?new URLSearchParams({title:task.title,team:task.team_id,mode:task.start_at?'continuous':'daily',
       start:task.start_date,end:task.end_date,fromTime:task.start_at?.slice(11)||task.start_time,toTime:task.end_at?.slice(11)||task.end_time,
       headcount:task.headcount||1,allPresent:task.all_present?'1':'',durationMode:task.max_shift_minutes?'preferred':'automatic',shiftHours:task.max_shift_minutes?task.max_shift_minutes/60:'',
-      ceilingHours:task.ceiling_minutes?task.ceiling_minutes/60:''}):params
+      ceilingHours:task.ceiling_minutes?task.ceiling_minutes/60:'',
+      standby:task.standby?'1':'',follows:task.follows_task_id||''}):params
     const field=name=>esc(fields?.get(name)||'')
     const options=teams.map(team=>`<option value="${team.id}"${String(team.id)===fields?.get('team')?' selected':''}>${esc(team.name)}</option>`).join('')
+    // Each task has one task after it, so a task that already has one is not offered.
+    const previousTasks=tasks.filter(item=>!item.all_present&&item.id!==task?.id&&!tasks.some(other=>other.id!==task?.id&&other.follows_task_id===item.id))
     const closeUrl=task?`/tasks#task-${task.id}`:'/tasks'
     const form=editable&&teams.length&&(task||!editId&&(params?.has('new')||params?.has('title')))?`<dialog open class="panel task-editor-dialog" id="task-editor" aria-labelledby="task-editor-title">
       <div class="task-editor-heading"><h2 id="task-editor-title">${task?'עריכת משימה':'משימה חדשה'}</h2>
@@ -521,6 +524,10 @@ function renderWorkspace(view,account,context,params) {
         </select></label>
         <label class="task-duration-hours">שעות למשמרת<input name="shiftHours" type="number" min="1" max="8" step="0.5" value="${field('shiftHours')}" placeholder="למשל 4"><small>המקטע האחרון עשוי להיות קצר יותר כדי להסתיים בזמן.</small></label>
         <label class="task-duration-ceiling">תקרת שעות לאדם במשמרת<input name="ceilingHours" type="number" min="1" max="8" step="0.5" value="${field('ceilingHours')}" placeholder="למשל 4"><small>השיבוץ האוטומטי לא ייתן לאדם משמרת ארוכה יותר, ובין משמרות יש לפחות 8 שעות מנוחה. בלי תקרה, משמרת יכולה להימשך עד 8 שעות.</small></label></div>
+        <div class="task-standby"><label class="task-attendance-option"><input type="checkbox" name="standby" value="1"${fields?.get('standby')==='1'?' checked':''}> משימת כוננות</label>
+        <label class="task-standby-order">עוברים אליה ישר מהמשימה<select name="follows"><option value="">בלי מעבר ישיר</option>${previousTasks.map(item=>
+          `<option value="${item.id}" data-team="${item.team_id}"${String(item.id)===fields?.get('follows')?' selected':''}>${esc(item.title)}${teams.length>1?' · '+esc(item.team_name):''}</option>`).join('')}</select>
+        <small>מי שמסיים משמרת במשימה שנבחרה ממשיך לכאן בלי מנוחה ביניהן. אם נדרשים כאן יותר אנשים, מצטרפים עובדים שנחו. שעות ההחלפה נקבעות לפי המשימה הראשונה בסבב, ואחרי המשימה האחרונה יש לפחות 8 שעות מנוחה.</small></label></div>
       </div></fieldset>
       <output class="task-demand-summary" aria-live="polite">הזינו תאריכים ושעות כדי לראות את משך הכיסוי ואת סך שעות העבודה הנדרשות.</output>
       <div class="dialog-actions"><button class="primary">${task?'שמירת שינויים':'יצירה ושיבוץ אוטומטי'}</button><a class="btn" href="${closeUrl}">ביטול</a></div></form></dialog>`:''

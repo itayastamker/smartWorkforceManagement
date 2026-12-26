@@ -84,6 +84,10 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       minutes INTEGER NOT NULL CHECK(minutes BETWEEN 60 AND 480)
     );
+    CREATE TABLE IF NOT EXISTS account_task_standby (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      follows_task_id INTEGER REFERENCES account_tasks(id) ON DELETE SET NULL CHECK(follows_task_id<>task_id)
+    );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
     );

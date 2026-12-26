@@ -97,6 +97,26 @@ function startingLoads(candidates,normalPool,worked){
   }
 }
 
+// Standby tasks that take their people straight from another task: task id to the id of the task before it.
+export function rotationLinks(tasks){
+  const byId=new Map(tasks.filter(task=>task.headcount&&!task.all_present).map(task=>[task.id,task]))
+  return new Map([...byId.values()].filter(task=>byId.get(task.follows_task_id)?.team_id===task.team_id)
+    .map(task=>[task.id,task.follows_task_id]))
+}
+
+// No rest is needed when a shift ends exactly as the standby shift that follows it begins.
+export const movesStraight=(links,a,b)=>
+  a.stop===b.start&&links.has(b.task)&&links.get(b.task)===a.task||b.stop===a.start&&links.has(a.task)&&links.get(a.task)===b.task
+
+// All tasks of a rotation change shifts at the same moments, set by the first task.
+function rotationGrid(first,date){
+  const minutes=time=>Number(time.slice(0,2))*60+Number(time.slice(3))
+  const [from,to]=first.start_at?['00:00','24:00']:[first.start_time,first.end_time]
+  const length=minutes(to)-minutes(from)
+  return {anchor:Date.parse(date+'T'+from+'Z'),
+    duration:(first.max_shift_minutes||Math.ceil(length/Math.ceil(length/(first.ceiling_minutes||480))))*60000}
+}
+
 export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[]) {
   const shifts=[]
   const hour=3600000
@@ -105,6 +125,14 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
   for(const person of people.filter(person=>['employee','manager'].includes(person.role))){
     if(!candidates.has(person.team_id))candidates.set(person.team_id,[])
     candidates.get(person.team_id).push({person,joined:person.joined??-Infinity,minutes:0,night:0,lastEnd:-Infinity})
+  }
+  const links=rotationLinks(tasks),taskById=new Map(tasks.map(task=>[task.id,task]))
+  const rotating=new Set([...links.keys(),...links.values()])
+  // The path from a task back to the first task of its rotation.
+  const pathToFirst=id=>{
+    const path=[id]
+    while(links.has(path.at(-1))&&!path.includes(links.get(path.at(-1))))path.push(links.get(path.at(-1)))
+    return path
   }
   const lockedUntil=new Map()
   for(const row of locked)lockedUntil.set(row.task_id,Math.max(row.stops,lockedUntil.get(row.task_id)??-Infinity))
@@ -135,11 +163,13 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       const minimumSegments=Math.ceil((finish-begin)/longest)
       const rotations=available>=2*concurrent&&finish-begin>=4*hour?2:1
       const automaticMinutes=Math.ceil((finish-begin)/60000/Math.max(minimumSegments,rotations))
-      const shiftDuration=task.all_present?finish-begin:(task.max_shift_minutes||automaticMinutes)*60000
-      for(let segment=begin;segment<finish;segment+=shiftDuration){
+      const grid=rotating.has(task.id)?rotationGrid(taskById.get(pathToFirst(task.id).at(-1)),date):null
+      const shiftDuration=task.all_present?finish-begin:grid?grid.duration:(task.max_shift_minutes||automaticMinutes)*60000
+      const beforeBegin=grid?((begin-grid.anchor)%shiftDuration+shiftDuration)%shiftDuration:0
+      for(let segment=begin-beforeBegin;segment<finish;segment+=shiftDuration){
         const stop=Math.min(segment+shiftDuration,finish)
         // Time already covered by a locked shift of this task is not planned again.
-        const start=Math.max(segment,lockedUntil.get(task.id)??segment)
+        const start=Math.max(segment,begin,lockedUntil.get(task.id)??segment)
         if(start>=stop)continue
         const night=Math.max(0,Math.min(stop,midnight+6*hour)-start)+Math.max(0,stop-Math.max(start,midnight+22*hour))
         shifts.push({task,date,start,stop,night,
@@ -148,11 +178,15 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       }
     }
   }
-  shifts.sort((a,b)=>a.start-b.start||Boolean(b.task.all_present)-Boolean(a.task.all_present)||a.task.id-b.task.id)
+  // The first task of a rotation picks before the tasks after it, because its people stay on for the whole rotation.
+  const position=new Map(tasks.map(task=>[task.id,pathToFirst(task.id).length]))
+  shifts.sort((a,b)=>a.start-b.start||Boolean(b.task.all_present)-Boolean(a.task.all_present)||
+    position.get(a.task.id)-position.get(b.task.id)||a.task.id-b.task.id)
   const overridesByKey=new Map(overrides.map(row=>[shiftKey(row.task_id,row.starts,row.stops),row.people]))
   const reservations=new Map()
   const rest=8*hour
-  const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest
+  const turn=item=>({start:item.start,stop:item.stop,task:item.task?.id})
+  const conflicts=(a,b)=>a.start<b.stop+rest&&b.start<a.stop+rest&&!movesStraight(links,turn(a),turn(b))
   for(const event of events){
     const booked=reservations.get(event.id)||[]
     booked.push({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
@@ -166,7 +200,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
   }
   for(const row of locked)for(const id of row.people){
     const booked=reservations.get(id)||[]
-    booked.push({start:row.starts,stop:row.stops})
+    booked.push({start:row.starts,stop:row.stops,task:{id:row.task_id}})
     reservations.set(id,booked)
     remember(id,row.starts,row.stops,row.night)
   }
@@ -205,12 +239,15 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       shift.pinned.push(candidate)
     }
   }
+  // Who finished each shift, by task and end time, for the standby task that follows it.
+  const finished=new Map(locked.map(row=>[row.task_id+':'+row.stops,row.people]))
   for(const shift of shifts){
     countActivities(shift.start)
+    const arriving=new Set(links.has(shift.task.id)?finished.get(links.get(shift.task.id)+':'+shift.start):[])
     const available=(candidates.get(shift.task.team_id)||[]).filter(candidate=>
-      (shift.task.all_present||normalPool.has(candidate.person.id))&&candidate.lastEnd+rest<=shift.start&&!isAbsent(candidate.person,shift.date)&&
+      (shift.task.all_present||normalPool.has(candidate.person.id))&&candidate.lastEnd+(arriving.has(candidate.person.id)?0:rest)<=shift.start&&!isAbsent(candidate.person,shift.date)&&
       !(reservations.get(candidate.person.id)||[]).some(other=>conflicts(shift,other)))
-    available.sort((a,b)=>(shift.night?a.night-b.night:0)||a.minutes-b.minutes||a.person.id.localeCompare(b.person.id))
+    available.sort((a,b)=>arriving.has(b.person.id)-arriving.has(a.person.id)||(shift.night?a.night-b.night:0)||a.minutes-b.minutes||a.person.id.localeCompare(b.person.id))
     const assigned=shift.pinned?
       [...shift.pinned,...available.slice(0,shift.pinnedCount-shift.pinned.length)]:
       available.slice(0,shift.required)
@@ -220,6 +257,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       candidate.night+=shift.night/60000
     }
     shift.people=assigned.map(candidate=>candidate.person)
+    finished.set(shift.task.id+':'+shift.stop,shift.people.map(person=>person.id))
     shift.missing=shift.required-assigned.length
   }
   return shifts
@@ -338,7 +376,7 @@ export function workloadTotals(workspace,account,context,first,last,team){
   }
   const staffedTeams=new Set(roster.map(person=>person.team_id))
   const teamsWithoutStaff=new Set()
-  let covered=0,needed=0
+  let covered=0,needed=0,standbyHours=0
   const person=context.role==='employee'?account.id:null
   for(const shift of workspace.savedShifts(context,{team:team?.id,from:first,end:last,person})){
     covered+=shift.people.length
@@ -346,6 +384,7 @@ export function workloadTotals(workspace,account,context,first,last,team){
     if(!staffedTeams.has(shift.task.team_id))teamsWithoutStaff.add(shift.task.team_name)
     for(const person of shift.people){
       if(context.role==='employee'&&person.id!==account.id)continue
+      if(shift.task.standby)standbyHours+=(shift.stop-shift.start)/3600000
       const total=forPerson(person)
       total.hours+=(shift.stop-shift.start)/3600000
       total.night+=shift.night/3600000
@@ -367,5 +406,5 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)
   const totalHours=entries.reduce((sum,total)=>sum+total.hours,0)
-  return {entries,maximum,totalHours,teamsWithoutStaff,covered,needed}
+  return {entries,maximum,totalHours,standbyHours,teamsWithoutStaff,covered,needed}
 }

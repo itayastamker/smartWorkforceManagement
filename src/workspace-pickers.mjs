@@ -156,14 +156,22 @@ if(taskForm){
   const ceilingHours=taskForm.elements.namedItem('ceilingHours')
   const allPresent=taskForm.elements.namedItem('allPresent')
   const headcount=taskForm.elements.namedItem('headcount')
+  const standby=taskForm.elements.namedItem('standby')
+  const follows=taskForm.elements.namedItem('follows')
+  const team=taskForm.elements.namedItem('team')
   function updateDuration(){
-    durationMode.disabled=allPresent.checked
+    for(const option of follows.options)option.hidden=option.disabled=Boolean(option.value)&&option.dataset.team!==team.value
+    if(follows.selectedOptions[0]?.disabled)follows.value=''
+    standby.disabled=allPresent.checked
+    follows.disabled=allPresent.checked||!standby.checked
+    const joined=!follows.disabled&&Boolean(follows.value)
+    durationMode.disabled=allPresent.checked||joined
     headcount.disabled=allPresent.checked
-    shiftHours.required=!allPresent.checked&&durationMode.value==='preferred'
+    shiftHours.required=!durationMode.disabled&&durationMode.value==='preferred'
     shiftHours.disabled=!shiftHours.required
-    ceilingHours.disabled=allPresent.checked||durationMode.value!=='automatic'
+    ceilingHours.disabled=durationMode.disabled||durationMode.value!=='automatic'
   }
-  durationMode.addEventListener('change',updateDuration)
+  for(const field of [durationMode,standby,follows,team])field.addEventListener('change',updateDuration)
   allPresent.addEventListener('change',()=>{updateDuration();updateDemand()})
   updateDuration()
   function updateDemand(){

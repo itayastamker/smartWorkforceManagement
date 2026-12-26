@@ -299,6 +299,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .task-attendance-standard>label{align-content:start}
 .task-duration-choice:not(:has(option[value=preferred]:checked)) .task-duration-hours{display:none}
 .task-duration-choice:not(:has(option[value=automatic]:checked)) .task-duration-ceiling{display:none}
+.task-standby{grid-column:1/-1;display:grid;gap:14px}
+.task-standby:not(:has(input[name=standby]:checked)) .task-standby-order,.task-attendance-standard:has(select[name=durationMode]:disabled) .task-duration-choice{display:none}
 .task-attendance:not(:has(input[name=allPresent]:checked)) .task-attendance-note,.task-attendance:has(input[name=allPresent]:checked) .task-attendance-standard{display:none}
 .task-demand-summary{display:block;padding:13px 16px;border-radius:var(--radius-s);background:var(--accent-soft);color:var(--accent-ink);font-weight:500}
 

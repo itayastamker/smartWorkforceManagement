@@ -1,4 +1,5 @@
 import { permissions } from './permissions.mjs'
+import { movesStraight, rotationLinks } from './workspace-calendar.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
@@ -299,11 +300,14 @@ export function accountWorkspace(db,clock=Date.now) {
       `).all(end,start,id,context.role,context.team?.team_id??null,context.role)
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
+      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
         LEFT JOIN account_task_intervals i ON i.task_id=q.id
         LEFT JOIN account_task_staffing s ON s.task_id=q.id
         LEFT JOIN account_task_coverage c ON c.task_id=q.id
         LEFT JOIN account_task_ceilings l ON l.task_id=q.id
+        LEFT JOIN account_task_standby w ON w.task_id=q.id
+        LEFT JOIN account_tasks b ON b.id=w.follows_task_id AND b.cancelled_at IS NULL AND b.team_id=q.team_id
+          AND b.id NOT IN (SELECT task_id FROM account_task_full_attendance)
         LEFT JOIN account_task_full_attendance f ON f.task_id=q.id
         WHERE q.cancelled_at IS NULL AND q.team_id NOT IN (SELECT team_id FROM account_team_archives)
           AND q.start_date<=? AND q.end_date>=? AND (i.end_at IS NULL OR i.end_at>?) AND (?='owner' OR q.team_id=?)
@@ -324,17 +328,21 @@ export function accountWorkspace(db,clock=Date.now) {
         data.set('durationMode',existing.max_shift_minutes?'preferred':'automatic')
         data.set('shiftHours',(existing.max_shift_minutes||0)/60)
         data.set('ceilingHours',existing.ceiling_minutes?existing.ceiling_minutes/60:'')
+        data.delete('standby')
       }
       const allPresent=data.get('allPresent')==='1'
       const staffing=data.get('headcount')?.trim()||'1'
       const headcount=Number(staffing)
       if(!/^\d+$/.test(staffing)||headcount<1||headcount>20)return 'יש לבחור בין 1 ל־20 עובדים למשמרת.'
-      const durationMode=data.get('durationMode')||'automatic'
+      const standby=!allPresent&&data.get('standby')==='1'
+      const follows=standby&&data.get('follows')?Number(data.get('follows')):null
+      // A task that takes over from another one changes shifts together with it, so it has no length of its own.
+      const durationMode=follows===null&&data.get('durationMode')||'automatic'
       const shiftHours=Number(data.get('shiftHours'))
       if(!['automatic','preferred'].includes(durationMode))return 'יש לבחור איך לקבוע את משך השיבוץ.'
       if(durationMode==='preferred'&&(!Number.isInteger(shiftHours*2)||shiftHours<1||shiftHours>8))
         return 'יש להזין משך מועדף בין שעה ל־8 שעות, בקפיצות של חצי שעה.'
-      const ceiling=durationMode==='automatic'&&!allPresent?data.get('ceilingHours')?.trim()||'':''
+      const ceiling=durationMode==='automatic'&&!allPresent&&follows===null?data.get('ceilingHours')?.trim()||'':''
       const ceilingHours=Number(ceiling)
       if(ceiling&&(!Number.isInteger(ceilingHours*2)||ceilingHours<1||ceilingHours>8))
         return 'יש להזין תקרה בין שעה ל־8 שעות, בקפיצות של חצי שעה, או להשאיר ריק.'
@@ -347,6 +355,15 @@ export function accountWorkspace(db,clock=Date.now) {
       const windowHours=(Date.parse((mode==='daily'?start+'T'+toTime:endAt)+'Z')-Date.parse(startAt+'Z'))/3600000
       if(allPresent&&(windowHours>8||mode==='continuous'&&start!==end))return 'השתתפות כל הצוות אפשרית בחלון של עד 8 שעות בתוך אותו יום, או בחלון כזה שחוזר מדי יום.'
       if(Date.parse(end)-Date.parse(start)>365*86400000)return 'אפשר לשבץ משימה בטווח של עד 366 ימים.'
+      if(follows!==null){
+        const others=this.tasks({role:'owner'}).filter(task=>task.id!==editId&&task.team_id===team)
+        const before=others.find(task=>task.id===follows)
+        if(!before||before.all_present)return 'יש לבחור משימה קודמת מאותו צוות.'
+        const taken=others.find(task=>task.follows_task_id===follows)
+        if(taken)return `אחרי ״${before.title}״ כבר עוברים אל ״${taken.title}״. אפשר לבחור את המשימה האחרונה בסבב.`
+        for(let task=before;task;task=others.find(other=>other.id===task.follows_task_id))
+          if(editId!==null&&task.follows_task_id===editId)return 'הסדר שנבחר חוזר לאותה משימה. יש לבחור משימה קודמת אחרת.'
+      }
       return reschedule(id,'task',()=>{
         // Existing task rows keep the daily envelope; continuous tasks have exact endpoints in their own table.
         const times=mode==='daily'?[fromTime,toTime]:['00:00','24:00']
@@ -371,9 +388,13 @@ export function accountWorkspace(db,clock=Date.now) {
         if(ceiling)db.prepare(`INSERT INTO account_task_ceilings VALUES (?,?)
           ON CONFLICT(task_id) DO UPDATE SET minutes=excluded.minutes`).run(task.id,ceilingHours*60)
         else if(editId!==null)db.prepare('DELETE FROM account_task_ceilings WHERE task_id=?').run(task.id)
+        if(standby)db.prepare(`INSERT INTO account_task_standby VALUES (?,?)
+          ON CONFLICT(task_id) DO UPDATE SET follows_task_id=excluded.follows_task_id`).run(task.id,follows)
+        else if(editId!==null)db.prepare('DELETE FROM account_task_standby WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('INSERT OR IGNORE INTO account_task_full_attendance VALUES (?)').run(task.id)
         else if(editId!==null)db.prepare('DELETE FROM account_task_full_attendance WHERE task_id=?').run(task.id)
         if(allPresent)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=?').run(task.id)
+        if(allPresent)db.prepare('UPDATE account_task_standby SET follows_task_id=NULL WHERE follows_task_id=?').run(task.id)
       })
     },
     createTask(id,context,data) {
@@ -422,9 +443,10 @@ export function accountWorkspace(db,clock=Date.now) {
         const schedule=shifts.plan(clear?others:[...others,proposed])
         const planned=schedule.find(matches)
         if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
-        const rest=8*3600000
+        const rest=8*3600000,links=rotationLinks(this.tasks({role:'owner'}))
+        const straight=row=>movesStraight(links,{task:taskId,start:starts,stop:stops},{task:row.task_id,start:row.starts,stop:row.stops})
         if(!clear&&(planned.pinned.length!==people.length||others.some(row=>
-          starts<row.stops+rest&&row.starts<stops+rest&&row.people.some(person=>people.includes(person)))))
+          starts<row.stops+rest&&row.starts<stops+rest&&!straight(row)&&row.people.some(person=>people.includes(person)))))
           return 'אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.'
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)
         else db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
