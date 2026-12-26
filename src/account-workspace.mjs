@@ -470,7 +470,7 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     // With a person, only that person's activities are returned, in every team.
     eventAssignments(context,start,end,person=null){
-      return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.team_id,t.name AS team_name,e.start_at,e.end_at
+      return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.id AS event_id,e.title,e.team_id,t.name AS team_name,e.start_at,e.end_at
         FROM event_participants p JOIN account_events e ON e.id=p.event_id
         JOIN accounts a ON a.id=p.account_id JOIN account_teams t ON t.id=e.team_id
         LEFT JOIN account_memberships m ON m.account_id=a.id AND m.team_id=e.team_id

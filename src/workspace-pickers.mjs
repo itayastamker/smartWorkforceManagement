@@ -135,6 +135,25 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
+// On a narrow screen the weekly board shows a few days at a time, so it opens on the chosen one.
+const boardDay=day=>{
+  const board=day.closest('.week-board'),label=board.querySelector('.board-corner')
+  board.scrollBy({left:day.getBoundingClientRect().right-label.getBoundingClientRect().left})
+}
+document.querySelectorAll('[data-board-focus]').forEach(day=>{
+  if(day.getBoundingClientRect().left<day.closest('.week-board').getBoundingClientRect().left)boardDay(day)
+})
+document.querySelectorAll('.day-strip a').forEach(link=>link.addEventListener('click',event=>{
+  const day=document.querySelector(`.week-board ${link.hash}`)
+  if(!day)return
+  event.preventDefault()
+  boardDay(day)
+}))
+document.querySelectorAll('.wl-expand').forEach(button=>button.addEventListener('click',()=>{
+  const open=button.getAttribute('aria-expanded')==='true'
+  button.setAttribute('aria-expanded',String(!open))
+  document.getElementById(button.getAttribute('aria-controls')).hidden=open
+}))
 const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')

@@ -20,6 +20,9 @@ const monthShort=new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'})
 const monthTitle=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
 const dayTitle=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'})
 const monthCellLimit=5
+// Hours of the day that count as night in planning and in the workload report.
+const nightStart=22,nightEnd=6
+export const nightHours=[nightStart,nightEnd].map(hour=>String(hour).padStart(2,'0')+':00').join('–')
 
 export function calendarPeriod(params) {
   const mode=['day','month','range'].includes(params?.get('mode'))?params.get('mode'):'week'
@@ -77,7 +80,7 @@ function nightMs(from,until){
   let total=0
   for(let cursor=from;cursor<until;){
     const dayStart=Math.floor(cursor/millisPerDay)*millisPerDay,dayEnd=dayStart+millisPerDay
-    total+=Math.max(0,Math.min(until,dayStart+6*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+22*3600000))
+    total+=Math.max(0,Math.min(until,dayStart+nightEnd*3600000)-cursor)+Math.max(0,Math.min(until,dayEnd)-Math.max(cursor,dayStart+nightStart*3600000))
     cursor=Math.min(until,dayEnd)
   }
   return total
@@ -139,7 +142,7 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
         // Time already covered by a locked shift of this task is not planned again.
         const start=Math.max(segment,lockedUntil.get(task.id)??segment)
         if(start>=stop)continue
-        const night=Math.max(0,Math.min(stop,midnight+6*hour)-start)+Math.max(0,stop-Math.max(start,midnight+22*hour))
+        const night=Math.max(0,Math.min(stop,midnight+nightEnd*hour)-start)+Math.max(0,stop-Math.max(start,midnight+nightStart*hour))
         shifts.push({task,date,start,stop,night,
           excused:task.all_present?teamMembers.length-present.length:0,
           required:task.all_present?present.length:task.headcount})
@@ -223,6 +226,77 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
   return shifts
 }
 
+const minuteOfDay=time=>Number(time.slice(0,2))*60+Number(time.slice(3))
+// Share of the day's width that a shift needs to be readable, and how many shifts fit side by side.
+const readableWidth=28,mostShiftsInDay=6
+const boardListLimit=2
+
+// Places one task's shifts along a day by their hours. Short shifts are widened into the free time around them.
+// Returns null when there are too many to stand side by side.
+function placeOnDay(items){
+  if(items.length>mostShiftsInDay)return null
+  const share=time=>minuteOfDay(time)/14.4
+  const least=Math.min(readableWidth,100/items.length)
+  const placed=items.map(item=>({...item,from:share(item.window[0]),span:Math.max(least,share(item.window[1])-share(item.window[0]))}))
+  if(placed.reduce((sum,item)=>sum+item.span,0)>100)for(const item of placed)item.span=100/placed.length
+  let edge=0
+  for(const item of placed){item.from=Math.max(item.from,edge);edge=item.from+item.span}
+  edge=100
+  for(const item of placed.toReversed()){item.from=Math.min(item.from,edge-item.span);edge=item.from}
+  return placed.map(item=>({...item,position:`--from:${+item.from.toFixed(2)}%;--span:${+item.span.toFixed(2)}%`}))
+}
+
+// One row per task and one column per day. Overlapping tasks share the same hours in separate rows,
+// so the height depends on the number of tasks and not on how many shifts they have.
+function renderWeekBoard({days,itemsFor,events,absences,shiftHref,dayUrl,todayKey,focusKey,selected,showTeam}){
+  const rows=new Map(),gaps=new Map()
+  for(const date of days)for(const item of itemsFor(date)){
+    if(!rows.has(item.task.id))rows.set(item.task.id,{task:item.task,missing:0,days:new Map()})
+    const row=rows.get(item.task.id),missing=item.shift?.missing||0
+    if(!row.days.has(date))row.days.set(date,[])
+    row.days.get(date).push(item)
+    row.missing+=missing
+    gaps.set(date,(gaps.get(date)||0)+missing)
+  }
+  const gapBadge=count=>count?`<span class="workspace-staffing-gap">חסרים ${count}</span>`:''
+  const block=(task,{window,shift,position})=>{
+    if(!shift)return `<li class="board-unstaffed" style="${position}" title="${escape(task.title)} · ${window.join('–')} · שיבוץ טרם הופעל"><small>ללא שיבוץ</small></li>`
+    const names=shift.people.map(p=>p.first_name+' '+p.last_name).join(', ')
+    const label=escape([task.title,window.join('–'),names||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · '))
+    const [hour,minutes]=window[0].split(':')
+    return `<li class="workspace-shift-card${shift.missing?' has-gap':''}" style="${position}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${label}" aria-label="${label}"${shift===selected?' aria-current="true"':''}>`+
+      `<bdi dir="ltr">${hour}<span class="at-minutes">:${minutes}</span><span class="at-end">–${window[1]}</span></bdi><b dir="ltr">${shift.people.length}/${shift.required}</b></a></li>`
+  }
+  const lane=(task,date,items)=>{
+    if(!items)return ''
+    const placed=placeOnDay(items)
+    if(placed)return `<ul class="day-lane">${placed.map(item=>block(task,item)).join('')}</ul>`
+    const missing=items.reduce((sum,item)=>sum+(item.shift?.missing||0),0)
+    return `<ul class="day-lane"><li class="workspace-shift-card${missing?' has-gap':''}" style="--from:0%;--span:100%"><a class="workspace-shift-link" href="${dayUrl(date)}"><span>${items.length} משמרות</span>${missing?`<b>חסרים ${missing}</b>`:''}</a></li></ul>`
+  }
+  const cells=render=>days.map(date=>`<td${date===todayKey?' class="is-today"':''}>${render(date)}</td>`).join('')
+  const listRow=(title,itemsOn)=>days.some(date=>itemsOn(date).length)?`<tr class="board-extra"><th scope="row"><strong>${title}</strong></th>${cells(date=>{
+    const items=itemsOn(date),shown=items.length>boardListLimit?items.slice(0,boardListLimit-1):items
+    return items.length?`<ul>${shown.join('')}${items.length>shown.length?`<li class="day-more"><a href="${dayUrl(date)}">ועוד ${items.length-shown.length}</a></li>`:''}</ul>`:''
+  })}</tr>`:''
+  const eventsOn=date=>events.filter(event=>event.start_at<dateKey(plus(asDate(date),1))+'T00:00'&&event.end_at>date+'T00:00').map(event=>{
+    const time=event.start_at.slice(0,10)===date?event.start_at.slice(11):'00:00',waiting=event.my_reply==='pending'
+    return `<li class="workspace-one-off ${teamTone(event.team_id)}"><a href="${waiting?'/notifications':dayUrl(date)}" title="${escape(event.title)}${waiting?' · ממתין לתשובתך':''}"><bdi>${time}</bdi> ${escape(event.title)}</a></li>`
+  })
+  const absencesOn=date=>absences.filter(item=>item.start_date<=date&&date<=item.end_date).map(item=>{
+    const name=escape(item.first_name+' '+item.last_name)
+    return `<li class="workspace-absence" title="${name}">${name}</li>`
+  })
+  return `<div class="week-board" tabindex="0" role="region" aria-label="לוח זמנים" style="--days:${days.length}"><table>
+    <thead><tr><td class="board-corner"></td>${days.map(date=>{
+      const day=asDate(date)
+      return `<th scope="col" id="day-${date}"${date===todayKey?' aria-current="date"':''}${date===focusKey?' data-board-focus':''}><a href="${dayUrl(date)}" aria-label="${dayTitle.format(day)}"><span>${weekday.format(day)}</span> <b>${day.getUTCDate()}</b> <small>${monthShort.format(day)}</small></a>${gapBadge(gaps.get(date))}</th>`
+    }).join('')}</tr></thead>
+    <tbody>${[...rows.values()].sort((a,b)=>a.task.team_id-b.task.team_id||a.task.id-b.task.id).map(row=>
+      `<tr class="${teamTone(row.task.team_id)}"><th scope="row" title="${escape(row.task.title)}"><strong>${escape(row.task.title)}</strong>${showTeam?`<small class="event-team">${escape(row.task.team_name)}</small>`:''}${gapBadge(row.missing)}</th>${cells(date=>lane(row.task,date,row.days.get(date)))}</tr>`).join('')}
+    ${listRow('פעילויות',eventsOn)}${listRow('היעדרויות',absencesOn)}</tbody></table></div>`
+}
+
 export function renderWorkspaceCalendar(workspace,account,context,params) {
   const {mode,start,end,previous,next,current,invalid}=calendarPeriod(params)
   const owner=context.role==='owner',requestedScope=params?.get('scope')
@@ -294,12 +368,16 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     ${mode==='range'?workspacePicker({name:'from',label:'מתאריך',kind:'date',value:params?.get('from')||startKey,next:'to'})+workspacePicker({name:'to',label:'עד תאריך',kind:'date',value:params?.get('to')||endKey}):''}<button>הצגה</button><a class="view-link" href="${workloadLink}">עומסים בטווח הזה</a></form>`
   const legend=owner&&!team&&teams.length>1?`<nav class="team-legend" aria-label="סינון הלוח לפי צוות">${teams.map(item=>
     `<a class="team-chip ${teamTone(item.id)}" href="/calendar?mode=${mode}&amp;scope=team-${item.id}&amp;date=${anchorKey}${mode==='range'?`&amp;from=${startKey}&amp;to=${endKey}`:''}">${escape(item.name)}</a>`).join('')}</nav>`:''
+  const itemsFor=date=>[
+    ...personal?[]:tasks.flatMap(task=>{const window=task.headcount?null:taskWindowOnDay(task,date);return window?[{task,window}]:[]}),
+    ...(shiftsByDay.get(date)||[]).map(shift=>({task:shift.task,window:[shiftClock(shift.start,date),shiftClock(shift.stop,date)],shift}))
+  ].sort((a,b)=>a.window[0].localeCompare(b.window[0]))
+  // A personal week holds few items, so it keeps the detailed cards.
+  const compact=!personal&&(mode==='week'||mode==='range')
   const days=[],strip=[]
   for(let day=start;day<=end;day=plus(day,1)){
     const date=dateKey(day),after=dateKey(plus(day,1))+'T00:00'
-    const taskItems=personal?[]:tasks.flatMap(task=>{const window=task.headcount?null:taskWindowOnDay(task,date);return window?[{task,window}]:[]})
-    const shiftItems=(shiftsByDay.get(date)||[]).map(shift=>({task:shift.task,window:[shiftClock(shift.start,date),shiftClock(shift.stop,date)],shift}))
-    const items=[...taskItems,...shiftItems].sort((a,b)=>a.window[0].localeCompare(b.window[0])).map(({task,window,shift})=>{
+    const items=itemsFor(date).map(({task,window,shift})=>{
       const names=shift&&!personal&&shift.people.length?`<small class="event-people">${shift.people.map(p=>escape(p.first_name)+' '+escape(p.last_name)).join(', ')}</small>`:''
       const gap=shift&&!personal&&shift.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${shift.missing}</strong>`:
         !shift?'<small>שיבוץ טרם הופעל</small>':''
@@ -317,10 +395,20 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     const heading=`<span>${weekday.format(day)}</span> <b>${day.getUTCDate()}</b> <small>${monthShort.format(day)}</small>`
     days.push(`<section id="day-${date}" class="workspace-day${items.length?'':' is-empty'}"${date===dateKey(current)?' aria-current="date"':''}>${mode==='day'?'':`<h3><a href="${dayUrl}" aria-label="${dayTitle.format(day)}">${heading}</a></h3>`}${items.length?`<ul>${items.join('')}</ul>`:''}</section>`)
   }
+  const board=()=>{
+    const dates=[]
+    for(let day=start;day<=end;day=plus(day,1))dates.push(dateKey(day))
+    const weeks=Array.from({length:Math.ceil(dates.length/7)},(_,week)=>dates.slice(week*7,week*7+7))
+    return '<p class="board-key">בכל משבצת: שעת ההתחלה וכמה שובצו מתוך הנדרש. <span class="workspace-staffing-gap">באדום</span> חסרים עובדים. לחיצה פותחת את השמות.</p>'+
+      weeks.map(days=>renderWeekBoard({days,itemsFor,events,absences,selected,todayKey:dateKey(current),focusKey:anchorKey,showTeam:owner&&!team,
+        shiftHref:shift=>shiftLink(shift,{...Object.fromEntries(viewParams),date:shift.date}),
+        dayUrl:date=>`/calendar?mode=day&amp;scope=${scope}&amp;date=${date}`})).join('')
+  }
   const blank=mode==='month'?'<div class="workspace-day workspace-day-pad" aria-hidden="true"></div>'.repeat(start.getUTCDay()):''
+  const isEmpty=!(shiftsByDay.size||!personal&&tasks.some(task=>!task.headcount&&task.end_date>=startKey)||events.length||absences.length)
   return `<section class="panel view-filters">${toolbar}${controls}</section>${legend}${editor}
     ${invalid?'<p class="formError" role="alert">בחרו טווח תאריכים תקין של עד 366 ימים.</p>':''}
-    ${shiftsByDay.size||!personal&&tasks.some(task=>!task.headcount&&task.end_date>=startKey)||events.length||absences.length?'':'<p class="panel empty">אין פריטים בלוח בטווח הזה.</p>'}${mode==='week'?`<nav class="day-strip" aria-label="מעבר ליום בשבוע">${strip.join('')}</nav>`:''}<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`
+    ${isEmpty?'<p class="panel empty">אין פריטים בלוח בטווח הזה.</p>':''}${mode==='week'?`<nav class="day-strip" aria-label="מעבר ליום בשבוע">${strip.join('')}</nav>`:''}${compact?isEmpty?'':board():`<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`}`
 }
 
 export function workloadTotals(workspace,account,context,first,last,team){
@@ -328,8 +416,15 @@ export function workloadTotals(workspace,account,context,first,last,team){
   const totals=new Map()
   function forPerson(person){
     const key=person.team_id+':'+person.id
-    if(!totals.has(key))totals.set(key,{person,hours:0,night:0,eventHours:0,eventNight:0})
+    if(!totals.has(key))totals.set(key,{person,hours:0,night:0,eventHours:0,eventNight:0,items:new Map()})
     return totals.get(key)
+  }
+  // Every hour added to a person's total is also added to one item, so the items always sum to the total.
+  function addItem(total,key,title,hours,night,event=false){
+    const item=total.items.get(key)||{title,event,hours:0,night:0}
+    item.hours+=hours
+    item.night+=night
+    total.items.set(key,item)
   }
   for(const person of roster){
     if((!team||person.team_id===team.id)&&(context.role!=='employee'||person.id===account.id))forPerson(person)
@@ -347,6 +442,7 @@ export function workloadTotals(workspace,account,context,first,last,team){
       const total=forPerson(person)
       total.hours+=(shift.stop-shift.start)/3600000
       total.night+=shift.night/3600000
+      addItem(total,'task-'+shift.task.id,shift.task.title,(shift.stop-shift.start)/3600000,shift.night/3600000)
     }
   }
   for(const assignment of workspace.eventAssignments(context,first,last,person)){
@@ -361,6 +457,7 @@ export function workloadTotals(workspace,account,context,first,last,team){
     const night=nightMs(from,until)/3600000
     total.night+=night
     total.eventNight+=night
+    addItem(total,'event-'+assignment.event_id,assignment.title,(until-from)/3600000,night,true)
   }
   const entries=[...totals.values()]
   const maximum=entries.reduce((max,total)=>Math.max(max,total.hours),1)

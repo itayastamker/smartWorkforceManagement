@@ -267,6 +267,49 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .workspace-calendar-day :is(.workspace-event:not(.workspace-shift-card),.workspace-shift-link){padding:12px 14px;font-size:.96rem;height:100%}
 .workspace-calendar-day .is-empty{display:none}
 
+/* Weekly board: a row per task, a column per day, and every day drawn as a 24 hour lane */
+.board-key{margin:0 0 10px;color:var(--muted);font-size:.88rem}
+.board-key .workspace-staffing-gap,.week-board .workspace-staffing-gap{display:inline-block;padding:0 8px;border-radius:10px;background:var(--bad);color:#fff;font-size:.78rem;font-weight:600;line-height:1.55;white-space:nowrap}
+[data-theme=dark] :is(.board-key,.week-board) .workspace-staffing-gap{color:#3a0b13}
+.week-board{--label:140px;--day:max(122px,(100% - var(--label))/var(--days));max-height:max(380px,calc(100dvh - 48px));overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);scroll-padding-inline-start:var(--label)}
+.week-board+.week-board{margin-top:14px}
+.week-board table{table-layout:fixed;border-collapse:separate;border-spacing:0;width:calc(var(--label) + var(--days)*var(--day))}
+.week-board :is(th,td){padding:5px 4px;border-bottom:1px solid var(--line);border-inline-end:1px solid var(--line);font-weight:400;vertical-align:middle}
+.week-board :is(th,td):last-child{border-inline-end:0}
+.week-board tbody tr:last-child>*{border-bottom:0}
+.week-board thead>tr>*{position:sticky;top:0;z-index:2;padding-block:8px;background:var(--surface);text-align:center;vertical-align:top}
+.week-board .board-corner{inset-inline-start:0;z-index:3;width:var(--label)}
+.week-board thead a{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:0 5px;color:var(--ink);font-size:.88rem;text-decoration:none}
+.week-board thead a:hover b{text-decoration:underline}
+.week-board thead :is(a span,small){color:var(--muted)}
+.week-board thead a span{flex-basis:100%}
+.week-board thead b{font-size:1.2rem;font-weight:600}
+.week-board thead [aria-current] b{display:inline-grid;place-items:center;min-width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
+.week-board tbody th{position:sticky;inset-inline-start:0;z-index:1;padding:6px 14px 6px 8px;background:linear-gradient(var(--tone,var(--line-strong)) 0 0) right/4px 100% no-repeat var(--surface);text-align:start;line-height:1.3}
+.week-board tbody th strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:600;overflow-wrap:anywhere}
+.week-board tbody th small{display:block;overflow:hidden;color:var(--muted);font-size:.8rem;text-overflow:ellipsis;white-space:nowrap}
+.week-board .is-today{background:var(--accent-soft)}
+.week-board ul{list-style:none;margin:0;padding:0}
+.day-lane{position:relative;height:42px;background:linear-gradient(var(--line) 0 0) center/1px 100% no-repeat}
+.day-lane>li{position:absolute;inset-block:0;inset-inline-start:var(--from);width:var(--span);padding-inline:.5px;container-type:inline-size}
+.day-lane .workspace-shift-link,.day-lane small{display:grid;align-content:center;justify-items:center;height:100%;padding:0;border-radius:5px;overflow:hidden;background:var(--tone-bg);color:var(--tone-ink);font-size:.75rem;line-height:1.3;text-align:center;white-space:nowrap}
+.day-lane .workspace-shift-link>*{text-align:center;font-variant-numeric:tabular-nums}
+.day-lane .workspace-shift-link b{font-weight:600}
+.day-lane .workspace-shift-link bdi{font-size:.69rem}
+@container (min-width:76px){.day-lane .workspace-shift-link bdi{font-size:.78rem}}
+.day-lane .has-gap .workspace-shift-link{background:var(--bad);color:#fff}
+[data-theme=dark] .day-lane .has-gap .workspace-shift-link{color:#3a0b13}
+.day-lane .workspace-shift-link:is(:hover,[aria-current]){box-shadow:inset 0 0 0 2px var(--tone)}
+.day-lane .has-gap .workspace-shift-link:is(:hover,[aria-current]){box-shadow:inset 0 0 0 2px var(--ink)}
+.day-lane small{border:1px dashed var(--tone)}
+.day-lane :is(.at-minutes,.at-end){display:none}
+@container (min-width:30px){.day-lane .at-minutes{display:inline}}
+@container (min-width:76px){.day-lane .at-end{display:inline}}
+.board-extra ul{display:grid;gap:3px}
+.board-extra li{overflow:hidden;border-radius:5px;padding:1px 6px;font-size:.8rem;text-overflow:ellipsis;white-space:nowrap}
+.board-extra .day-more{padding:0}
+.board-extra .workspace-one-off a{display:block;overflow:hidden;font-weight:500;text-decoration:none;text-overflow:ellipsis}
+
 /* Dialogs */
 .shift-dialog,.task-editor-dialog,#access-dialog{padding:0 22px 20px;overflow:auto;max-height:calc(100dvh - 32px)}
 .shift-dialog{width:min(34rem,calc(100% - 24px));margin:auto}
@@ -471,6 +514,20 @@ dd{margin:0;overflow-wrap:anywhere}
 .workspace-hours th:first-child{text-align:start;font-weight:500;overflow-wrap:anywhere}
 .workspace-hours tbody tr:hover{background:var(--sunken)}
 .wl-bars{width:40%}
+.wl-hint{margin:0 auto 0 0;color:var(--muted);font-size:.88rem}
+.workspace-hours thead small{font-weight:400;white-space:nowrap}
+.wl-person{position:relative;cursor:pointer}
+.wl-expand{position:static;width:20px;min-height:0;height:20px;margin-inline-end:6px;padding:0;border:0;background:none;color:var(--muted);vertical-align:middle}
+.wl-expand:hover{background:none}
+.wl-expand::before{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+.wl-expand[aria-expanded=true]::before{transform:translateY(2px) rotate(225deg)}
+/* The whole row opens the breakdown, not only the arrow. */
+.wl-expand::after{content:"";position:absolute;inset:0}
+.wl-expand:focus-visible{outline:0}
+.wl-expand:focus-visible::after{outline:3px solid var(--accent);outline-offset:-3px}
+.wl-breakdown{background:var(--sunken)}
+.wl-breakdown th{padding-inline-start:36px!important;font-weight:400!important}
+.wl-breakdown th small{color:var(--muted)}
 
 /* Sign-in */
 .auth-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);min-height:100dvh}
@@ -567,6 +624,13 @@ dd{margin:0;overflow-wrap:anywhere}
   .day-strip .has-gap b::after{content:"";display:block;width:6px;height:6px;margin:2px auto 0;border-radius:50%;background:var(--bad)}
   .day-strip [aria-current]{background:var(--accent-soft);color:var(--accent-ink)}
   .workspace-week.workspace-calendar-day .workspace-day{padding:12px}
+  /* One day fills the screen beside the task names. Swiping or the day strip moves between days. */
+  .week-board{--label:96px;--day:calc(100% - var(--label));max-height:max(380px,calc(100dvh - 200px));scroll-snap-type:x mandatory}
+  .week-board thead th{scroll-snap-align:start}
+  .week-board thead a{align-items:center;font-size:.95rem}
+  .week-board thead a span{flex-basis:auto}
+  .week-board tbody th{padding-inline-end:4px}
+  .day-lane{height:46px}
   .record-actions{width:100%}
   .task-list-toolbar .btn,.compose:not([open]),.compose:not([open])>summary{width:100%}
   .people-toolbar>*,.account-form .people-search{flex:1 1 100%}
@@ -583,6 +647,7 @@ dd{margin:0;overflow-wrap:anywhere}
   .wl-disclosure .workload-track{grid-row:2;grid-column:1/-1}
   .wl-toggle{grid-row:1;grid-column:-2}
   .wl-table{padding:0 14px 6px}
+  .wl-hint{flex-basis:100%;margin:0}
   .workspace-hours :is(th,td){padding:10px 4px;font-size:.88rem}
   .workspace-hours .wl-bars{display:none}
   .auth-main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;min-height:100dvh}
