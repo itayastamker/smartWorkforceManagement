@@ -385,7 +385,23 @@ function dateTimeFields(params){
     <fieldset class="task-date-pair"><legend>סיום</legend>${field('end','תאריך סיום','date','toTime')}${field('toTime','שעת סיום','time','')}</fieldset>`
 }
 
-function renderEvents(context,params){
+function renderReplacements(proposal,params){
+  const clock=value=>new Date(value).toISOString().slice(0,16).replace('T',' ')
+  const {rows,others,afterReply,changed,token}=proposal
+  return `<section class="panel" id="replacements" aria-labelledby="replacements-title"><h2 id="replacements-title">אישור החלפה במשמרות</h2>
+    ${changed?'<p class="formError" role="alert">הלוח השתנה מאז ההצעה הקודמת. בדקו את ההצעה המעודכנת.</p>':''}
+    <p>${afterReply?'כדי להשתתף בפעילות, העובד יוחלף במשמרות האלה לאחר שיאשר את הזימון. המחליף ייקבע סופית באותו רגע.':'כדי לשבץ לפעילות, המשמרות האלה ישתנו:'}</p>
+    <ul>${rows.map(row=>`<li><strong>${esc(row.title)}</strong> · <bdi>${clock(row.starts)} – ${clock(row.stops)}</bdi><br>
+      יוצא מהמשמרת: ${row.out.map(esc).join(', ')} · ${row.in.length?'מחליף: '+row.in.map(esc).join(', '):'אין מחליף'}
+      ${row.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${row.missing}</strong>`:''}</li>`).join('')}</ul>
+    ${others?`<p>כדי לשמור על איזון ומנוחה, ישתנו גם ${others===1?'משמרת עתידית אחת':others+' משמרות עתידיות'}.</p>`:''}
+    <form method="post" action="/events">${[...params].filter(([name])=>name!=='replace').map(([name,value])=>
+      `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('')}
+      <button class="primary" name="replace" value="${token}">אישור ההחלפה ושליחת זימונים</button> <a href="/events${params.get('draft')?'?draft='+encodeURIComponent(params.get('draft')):''}">ביטול</a></form></section>`
+}
+
+function renderEvents(context,params,proposal){
+  const replacements=proposal?renderReplacements(proposal,params):''
   const queue=workspace.staffingQueue(context)
   const draft=queue.find(s=>String(s.id)===params?.get('draft'))
   if(draft)params=new URLSearchParams(params)
@@ -405,7 +421,7 @@ function renderEvents(context,params){
     ${!draft&&context.role!=='owner'?`<label class="invite-chief"><input type="checkbox" name="inviteOwner" value="1"${params?.has('inviteOwner')?' checked':''}> זימון המנהל הראשי כחלק מהכמות הנדרשת</label>
       <p>המוזמנים יוכלו לאשר או לדחות. רק מי שאישר ייספר במצבת המשתתפים.</p>`:''}
     <div class="controls"><button type="button" data-fill>השלמה לפי המלצות</button><button type="button" data-all>כל הצוות</button><button type="button" data-clear>ניקוי בחירה</button></div>
-    <p class="muted">ציון גבוה מציין עומס נמוך יחסית לצוות בשבעת הימים שלפני הפעילות. השלמה אוטומטית שומרת על בחירות קיימות.</p>
+    <p class="muted">ציון גבוה מציין עומס נמוך יחסית לצוות בשבעת הימים שלפני הפעילות. השלמה אוטומטית שומרת על בחירות קיימות.${context.rights.includes('staff')?' אפשר לבחור גם עובד שמשובץ למשמרת. לפני השמירה יוצג מי יחליף אותו.':''}</p>
     <p role="status" data-count></p>
     <fieldset data-invitees hidden><legend>בחירת משתתפים</legend>
     ${employees.map(p=>`<div class="candidate" data-team="${p.team_id}">
@@ -426,14 +442,14 @@ function renderEvents(context,params){
   }
   const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel"><strong>${esc(event.title)}</strong>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}<p>${esc(event.team_name)} · <bdi>${esc(event.start_at.replace('T',' '))} – ${esc(event.end_at.replace('T',' '))}</bdi></p>
     ${context.rights.includes('cancelEvent')?`<details><summary>הסרה</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button>אישור הסרת הפעילות</button></form></details>`:''}</article>`).join('')
-  return form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
+  return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
 
 function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
   if(view==='calendar')return renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
-  if(view==='events')return renderEvents(context,params)
+  if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)
   if(view==='profile'){
     const profile=workspace.visibleProfile(account.id,params?.get('id')||'',context)
@@ -680,6 +696,10 @@ return async function handle(req,res,url,sessionHash,session) {
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
       const error=await operation.update(account,fresh,data)
+      if(error?.preview){
+        account.replacements=error.preview
+        return respond(res,200,view,'',account,data)
+      }
       if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
       if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))

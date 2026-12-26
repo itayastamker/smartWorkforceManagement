@@ -2,6 +2,7 @@ import { permissions } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { savedShifts } from './saved-shifts.mjs'
+import { createHash } from 'node:crypto'
 export const requestLabels={review:'ממתינה למנהל הצוות',final:'ממתינה לאישור סופי',approved:'מאושרת',rejected:'נדחתה',rejected_initial:'נדחתה',cancelled:'בוטלה',reassigned:'הועברה לבדיקה בצוות החדש'}
 const photoMatches=(type,bytes)=>{
   if(type==='image/png')return bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
@@ -46,6 +47,25 @@ export function accountWorkspace(db,clock=Date.now) {
     db.exec('BEGIN IMMEDIATE')
     try {const result=callback();db.exec('COMMIT');return result}
     catch(error){db.exec('ROLLBACK');throw error}
+  }
+  // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
+  function replacementPreview(event,movable){
+    db.exec('SAVEPOINT replacement')
+    let changed
+    try{
+      const answer=db.prepare("UPDATE event_replies SET status='accepted' WHERE event_id=? AND account_id=?")
+      for(const id of movable)answer.run(event.id,id)
+      changed=shifts.compare()
+    }finally{db.exec('ROLLBACK TO replacement; RELEASE replacement')}
+    const rest=8*3600000,from=Date.parse(event.start_at+'Z')-rest,until=Date.parse(event.end_at+'Z')+rest
+    const direct=changed.filter(row=>row.starts<until&&row.stops>from&&row.before.some(id=>movable.includes(id)&&!row.after.includes(id)))
+    const name=db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?")
+    const names=ids=>ids.map(id=>name.get(id).name)
+    return {
+      token:createHash('sha256').update(JSON.stringify(changed)).digest('hex'),others:changed.length-direct.length,
+      rows:direct.map(row=>({title:row.title,starts:row.starts,stops:row.stops,missing:row.missing,
+        out:names(row.before.filter(id=>!row.after.includes(id))),in:names(row.after.filter(id=>!row.before.includes(id)))}))
+    }
   }
   // Save the resulting schedule in the same transaction as the change that caused it.
   function reschedule(actor,action,callback) {
@@ -495,7 +515,8 @@ export function accountWorkspace(db,clock=Date.now) {
       const startAt=start+'T'+from,endAt=end+'T'+to
       if(startAt>=endAt)return 'שעת הסיום צריכה להיות אחרי שעת ההתחלה.'
       if(context.role==='manager'&&team!==context.team?.team_id)return 'אפשר להוסיף פעילות רק לצוות שלך.'
-      return reschedule(id,'event',()=>{
+      let preview=null
+      const save=()=>reschedule(id,'event',()=>{
         const current=this.context(id)
         if(current.role!=='owner'&&current.team?.team_id!==team)return 'אין הרשאה לצוות הזה.'
         const draft=data.get('draft')
@@ -528,7 +549,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(needed&&chosen.length!==needed)return 'מספר המשתתפים שנבחרו צריך להתאים לכמות הנדרשת.'
         const ranked=rankStaff(db,this,id,data)
         if(!ranked)return 'טווח הפעילות אינו תקין.'
-        const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason)
+        const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason&&!p.movable)
         if(blocked)return 'לא ניתן לשבץ משתתף עקב '+blocked.reason+'. יש לרענן את ההמלצות.'
         const inserted=db.prepare(`INSERT INTO account_events(team_id,title,start_at,end_at,created_by)
         SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives) RETURNING *`).get(title,startAt,endAt,id,team)
@@ -540,9 +561,23 @@ export function accountWorkspace(db,clock=Date.now) {
           if(requestReplies)ask.run(inserted.id,key)
         }
         db.prepare('INSERT INTO event_requirements VALUES (?,?,?)').run(inserted.id,chosen.length,JSON.stringify(mandatory))
+        const movable=ranked.filter(p=>chosen.includes(p.id)&&p.movable).map(p=>p.id)
+        if(movable.length){
+          const proposal=replacementPreview(inserted,movable)
+          if(data.get('replace')!==proposal.token){
+            preview={...proposal,afterReply:requestReplies,changed:data.has('replace')}
+            throw preview
+          }
+        }
         if(draft)db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=?').run(Number(draft))
         announce(inserted)
       })
+      // Nothing is saved until the manager approves the proposed replacements.
+      try{return save()}
+      catch(error){
+        if(!preview||error!==preview)throw error
+        return {preview}
+      }
     },
     cancelEvent(context,data) {
       const id=Number(data.get('eventId'))

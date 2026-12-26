@@ -51,6 +51,16 @@ export function savedShifts(db,workspace,clock) {
   }
 
   // With a person, the list holds that person's own shifts in every team, including teams they have left.
+  // Upcoming shifts whose people would differ if the schedule were planned now.
+  function compare(planned=plan()) {
+    const next=new Map(planned.map(shift=>[`${shift.task.id}:${shift.start}:${shift.stop}`,shift]))
+    return db.prepare('SELECT * FROM saved_shifts WHERE starts>? ORDER BY starts,task_id').all(now()).map(parse).flatMap(row=>{
+      const shift=next.get(keyOf(row)),after=shift?shift.people.map(person=>person.id):[]
+      return shift&&sameList(row.people,after)?[]:
+        [{task_id:row.task_id,title:row.title,starts:row.starts,stops:row.stops,before:row.people,after,missing:shift?.missing??0}]
+    })
+  }
+
   function list(context,{team=null,from='0001-01-01',end='9999-12-31',person=null}={}) {
     const moment=now()
     const people=new Map(db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role FROM accounts a
@@ -97,5 +107,5 @@ export function savedShifts(db,workspace,clock) {
 
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
-  return {plan,sync,list,correct,changes,needsImport}
+  return {plan,sync,compare,list,correct,changes,needsImport}
 }

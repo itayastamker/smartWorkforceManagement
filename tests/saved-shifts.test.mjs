@@ -214,3 +214,50 @@ test('a newcomer starts from the team average and keeps that start in later plan
   const all=hoursOf(w.savedShifts(owner,{from:'2090-04-11'}))
   assert.deepEqual(all,{anna:32,ben:32,carl:32})
 })
+
+test('an urgent activity can take someone off an upcoming shift only after the replacement is approved',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-05T07:00Z')
+  assert.equal(w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'})),undefined)
+  const [shift]=w.savedShifts(owner),busy=shift.people[0].id,free=busy==='anna'?'ben':'anna'
+  const urgent={title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy,mandatory:busy}
+  const {preview}=w.createEvent('owner',owner,data(urgent))
+  assert.deepEqual(preview.rows.map(row=>[row.title,row.out,row.in,row.missing]),[['Desk',[`${busy} Sample`],[`${free} Sample`],0]])
+  // The proposal alone changes nothing, and an approval of other changes is refused.
+  assert.equal(w.events(owner).length,0)
+  assert.equal(w.unread(busy),0)
+  assert.equal(w.savedShifts(owner)[0].people[0].id,busy)
+  assert.ok(w.createEvent('owner',owner,data({...urgent,replace:'stale'})).preview.changed)
+  assert.equal(w.createEvent('owner',owner,data({...urgent,replace:preview.token})),undefined)
+  assert.equal(w.savedShifts(owner)[0].people[0].id,free)
+  assert.equal(w.events(owner).length,1)
+  // Someone booked on an activity stays blocked.
+  assert.match(w.createEvent('owner',owner,data(urgent)),/חפיפה/)
+  // Without anyone left, the proposal says the shift stays short.
+  const second=w.createEvent('owner',owner,data({...urgent,participant:free,mandatory:free})).preview
+  assert.deepEqual([second.rows[0].in,second.rows[0].missing],[[],1])
+})
+
+test('started shifts and managers without the staffing right cannot use a replacement',t=>{
+  const {w,owner,clock,desk}=fixture(t,'2090-04-05T07:00Z')
+  w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'}))
+  const busy=w.savedShifts(owner)[0].people[0].id
+  const urgent=data({title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy})
+  assert.equal(w.setPermissions('owner',data({team:1,accountId:'manager',target:'manager',right:'createEvent'})),undefined)
+  assert.match(w.createEvent('manager',w.context('manager'),urgent),/חפיפה/)
+  clock.now=Date.parse('2090-04-06T06:00Z')
+  assert.match(w.createEvent('owner',owner,urgent),/חפיפה/)
+})
+
+test('a manager approves the replacement up front and it happens when the invitee accepts',t=>{
+  const {w,owner,desk}=fixture(t,'2090-04-05T07:00Z')
+  w.createTask('owner',owner,data({...desk,start:'2090-04-06',end:'2090-04-06'}))
+  const busy=w.savedShifts(owner)[0].people[0].id,manager=w.context('manager')
+  const urgent={title:'Urgent',team:1,start:'2090-04-06',end:'2090-04-06',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:busy}
+  const {preview}=w.createEvent('manager',manager,data(urgent))
+  assert.equal(preview.afterReply,true)
+  assert.equal(preview.rows.length,1)
+  assert.equal(w.createEvent('manager',manager,data({...urgent,replace:preview.token})),undefined)
+  assert.equal(w.savedShifts(owner)[0].people[0].id,busy)
+  assert.equal(w.replyToInvite(busy,data({eventId:w.pendingInvites(busy)[0].id,answer:'accepted'})),undefined)
+  assert.notEqual(w.savedShifts(owner)[0].people[0].id,busy)
+})
