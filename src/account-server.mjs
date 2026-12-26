@@ -262,7 +262,7 @@ function renderOverview(account,context){
 function renderUpcoming(account,context,today,awaiting){
   const mine=context.role==='employee'
   const until=new Date(Date.parse(today)+6*86400000).toISOString().slice(0,10)
-  const shifts=workspace.savedShifts(context,{from:today,end:until}).filter(shift=>!mine||shift.people.some(p=>p.id===account.id))
+  const shifts=workspace.savedShifts(context,{from:today,end:until,person:mine?account.id:null}).filter(shift=>!mine||shift.people.some(p=>p.id===account.id))
   const scope=mine?'personal':context.role==='owner'?'all':'team'
   const row=(shift,dated)=>`<li><a class="shift-row ${teamTone(shift.task.team_id)}" href="${shiftLink(shift,{mode:'day',scope,date:shift.date})}">
     <span class="shift-when">${dated?`<small>${shortDay.format(new Date(shift.date+'T12:00Z'))}</small>`:''}<bdi dir="ltr">${shiftClock(shift.start,shift.date)}–${shiftClock(shift.stop,shift.date)}</bdi></span>
