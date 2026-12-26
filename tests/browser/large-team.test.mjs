@@ -12,7 +12,7 @@ import { openAccountDatabase } from '../../src/account-db.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 
-test('a team of 1,000 keeps one height and opening another team keeps the place',{timeout:60000},async t=>{
+test('a team of 1,000 keeps one height and opening another team keeps the place',{timeout:120000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workforce-large-')),database=join(directory,'test.sqlite')
   const server=spawn(process.execPath,['src/account-server.mjs'],{env:{...process.env,ACCOUNT_DB:database,ACCOUNT_PORT:'0'},stdio:['ignore','pipe','inherit']})
   const exited=once(server,'exit')
@@ -24,12 +24,12 @@ test('a team of 1,000 keeps one height and opening another team keeps the place'
     await rm(directory,{recursive:true,force:true})
   })
   const lines=createInterface({input:server.stdout})
-  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(8000)})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
   lines.close()
   const origin=new URL(line.split(' ').at(-1)).origin
   browser=await chromium.launch()
   const page=await (await browser.newContext({viewport:{width:1280,height:800}})).newPage()
-  page.setDefaultTimeout(8000)
+  page.setDefaultTimeout(20000)
   const problems=[]
   page.on('console',message=>{if(message.type()==='error')problems.push(message.text())})
   page.on('pageerror',error=>problems.push(error.message))

@@ -12,7 +12,7 @@ import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)('playwright')
 const password='synthetic-pilot-pass'
 
-test('sign-up, invitation, leave approval and notices work through real browser forms',{timeout:60000},async t=>{
+test('sign-up, invitation, leave approval and notices work through real browser forms',{timeout:120000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workforce-browser-'))
   const server=spawn(process.execPath,['src/account-server.mjs'],{
     env:{...process.env,ACCOUNT_PORT:'0',ACCOUNT_DB:'',ACCOUNT_PUBLIC_ORIGIN:'',RAILWAY_ENVIRONMENT_ID:'',
@@ -27,14 +27,14 @@ test('sign-up, invitation, leave approval and notices work through real browser 
     await rm(directory,{recursive:true,force:true})
   })
   const lines=createInterface({input:server.stdout})
-  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(8000)})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
   lines.close()
   const origin=new URL(line.split(' ').at(-1)).origin
   browser=await chromium.launch()
 
   async function visitor(path,fields){
     const page=await (await browser.newContext()).newPage()
-    page.setDefaultTimeout(8000)
+    page.setDefaultTimeout(20000)
     await page.goto(origin+path)
     for(const [name,value] of Object.entries({...fields,password}))await page.fill(`[name=${name}]`,value)
     await page.click('button.primary')

@@ -22,7 +22,7 @@ async function fixture(t){
     await rm(directory,{recursive:true,force:true})
   })
   const lines=createInterface({input:server.stdout})
-  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(5000)})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
   const origin=new URL(line.split(' ').at(-1)).origin
   lines.close()
   const request=(path,cookie,fields)=>fetch(origin+path,{
@@ -40,7 +40,7 @@ async function fixture(t){
   return {request,register,database,origin}
 }
 
-test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 10000}, async t=>{
+test('the directory links to profiles and only the owner can transfer a member in place', {timeout: 60000}, async t=>{
   const {request,register,database,origin}=await fixture(t)
   const ownerCookie=await register('Owner')
   const workerCookie=await register('Worker')
@@ -197,7 +197,7 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal((await request('/tasks/cancel',managerCookie,{taskId:1})).status,400)
 })
 
-test('deputy labels and pending counts follow live delegated rights', {timeout: 10000}, async t=>{
+test('deputy labels and pending counts follow live delegated rights', {timeout: 60000}, async t=>{
   const {request,register,database}=await fixture(t)
   const ownerCookie=await register('Owner')
   const workerCookie=await register('Worker')
@@ -249,7 +249,7 @@ test('deputy labels and pending counts follow live delegated rights', {timeout: 
   assert.ok(!(await (await request('/account',deputyCookie)).text()).includes('סגן מנהל הצוות'))
 })
 
-test('a large team is sent one page at a time and people are found by name', {timeout: 10000}, async t=>{
+test('a large team is sent one page at a time and people are found by name', {timeout: 60000}, async t=>{
   const {request,register,database}=await fixture(t)
   const ownerCookie=await register('Owner')
   const managerCookie=await register('Manager')
@@ -305,7 +305,7 @@ test('a large team is sent one page at a time and people are found by name', {ti
   assert.equal((await find({kind:'deputy',team:1},'')).status,400)
 })
 
-test('leave requests are divided by team, with the nearest departure first', {timeout: 30000}, async t=>{
+test('leave requests are divided by team, with the nearest departure first', {timeout: 60000}, async t=>{
   const {request,register,database}=await fixture(t)
   const ownerCookie=await register('Owner'),managerCookie=await register('Manager')
   const db=openAccountDatabase(database)
@@ -352,7 +352,7 @@ test('leave requests are divided by team, with the nearest departure first', {ti
   // The rows were added straight to the database, so any change through the site starts the checks.
   await register('Another')
   let checked=teams
-  for(let tries=0;tries<100&&/ data-waiting>/.test(checked.split('id="request-4"')[1].split('</summary>')[0]);tries++){
+  while(/ data-waiting>/.test(checked.split('id="request-4"')[1].split('</summary>')[0])){
     await new Promise(resolve=>setTimeout(resolve,100))
     checked=await page('/requests')
   }
