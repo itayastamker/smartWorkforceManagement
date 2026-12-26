@@ -129,6 +129,12 @@ if(weekMonth){
     if(current.startsWith(weekMonth.value))week.value=options.filter(item=>item.date<=current).at(-1).date
   })
 }
+document.querySelectorAll('[data-auto-submit]').forEach(form=>{
+  // Typed dates still need the button. Choosing from a list applies at once.
+  const button=form.querySelector('button:not([type])')
+  if(!form.querySelector('[data-picker]'))button.hidden=true
+  form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
+})
 const workspaceDialog=document.querySelector('#shift-editor, #task-editor')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')

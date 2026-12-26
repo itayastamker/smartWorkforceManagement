@@ -4,3 +4,4 @@
 src/*
 !src/*.mjs
 !src/*.css
+!src/fonts/

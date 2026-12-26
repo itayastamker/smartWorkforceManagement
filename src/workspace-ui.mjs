@@ -1,0 +1,42 @@
+// Presentation helpers shared by the server-rendered pages.
+const paths={
+  overview:'<path d="M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z"/>',
+  calendar:'<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/>',
+  tasks:'<path d="M10 6h10M10 12h10M10 18h10M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/>',
+  requests:'<path d="M6 3h9l4 4v14H6zM15 3v4h4M9 14l2.2 2.2L15.5 12"/>',
+  people:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 15q3.5 1 3.5 5"/>',
+  workload:'<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  events:'<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6.1L12 16.6l-5.4 3 1.2-6.1L3.3 9.3l6.1-.7z"/>',
+  notifications:'<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4"/>',
+  account:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 6.5 0 0 1 16 0"/>',
+  more:'<path d="M4 7h16M4 12h16M4 17h16"/>',
+  theme:'<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/>',
+  clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>'
+}
+export const icon=name=>`<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`
+
+// Every team keeps one colour across the calendar, people, tasks and reports.
+export const teamTone=id=>`tone-${(Math.max(1,Number(id)||1)-1)%8+1}`
+
+const dayMonth=new Intl.DateTimeFormat('he-IL',{day:'numeric',month:'short',timeZone:'UTC'})
+const dayMonthYear=new Intl.DateTimeFormat('he-IL',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
+const weekdayDate=new Intl.DateTimeFormat('he-IL',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'})
+const localStamp=new Intl.DateTimeFormat('he-IL',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jerusalem'})
+const noon=iso=>new Date(iso+'T12:00Z')
+
+export function dateSpan(start,end=start) {
+  if(start===end)return dayMonthYear.format(noon(start))
+  return dayMonthYear.formatRange(noon(start),noon(end))
+}
+
+export function timeSpan(startAt,endAt) {
+  const [day,from]=startAt.split('T'),[lastDay,to]=endAt.split('T')
+  return day===lastDay?`${weekdayDate.format(noon(day))} · <bdi dir="ltr">${from}–${to}</bdi>`:
+    `${dayMonth.format(noon(day))} <bdi>${from}</bdi> – ${dayMonth.format(noon(lastDay))} <bdi>${to}</bdi>`
+}
+
+// SQLite timestamps are stored in UTC without a zone suffix.
+export function utcStamp(value) {
+  const date=new Date(String(value).replace(' ','T')+'Z')
+  return Number.isNaN(+date)?String(value):localStamp.format(date)
+}
