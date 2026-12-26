@@ -1,8 +1,9 @@
 // Checks a finished plan before it is saved. It is written apart from the planner on purpose and shares no code with it,
 // so that a mistake in the planner's own rules cannot also hide here. It reads only the finished assignments.
+import { lastResortHours, usualOffHours, usualStretchHours } from './duty-settings.mjs'
+
 const hour=3600000,day=24*hour
-const longestDuty=24*hour,longestActive=8*hour,restBetween=8*hour
-const usualStretch=18*60,usualOff=4*60
+const longestActive=8*hour,restBetween=8*hour
 
 // The unbroken stretches on duty of one person. A break shorter than "off" does not end a stretch.
 function stretchesOf(items,off) {
@@ -23,8 +24,8 @@ function dutyLimits(tasks) {
     let first=task
     for(let steps=0;steps<tasks.length&&byId.has(first.follows_task_id);steps++)first=byId.get(first.follows_task_id)
     const known=limits.get(task.team_id)
-    limits.set(task.team_id,{longest:Math.min(known?.longest??Infinity,(first.stretch_minutes||usualStretch)*60000),
-      off:Math.max(known?.off??0,(first.off_minutes||usualOff)*60000)})
+    limits.set(task.team_id,{longest:Math.min(known?.longest??Infinity,(first.stretch_minutes||usualStretchHours*60)*60000),
+      off:Math.max(known?.off??0,(first.off_minutes||usualOffHours*60)*60000)})
   }
   return limits
 }
@@ -82,7 +83,7 @@ export function checkPlan({planned,started,tasks,people,absences,activities}) {
     const limit=limits.get(teamOf.get(id))
     if(limit)for(const {start,stop,items} of stretchesOf(own,limit.off)){
       const shift=items.findLast(item=>item.shift)?.shift
-      if(shift&&stop-start>longestDuty)add('stretch',shift,id)
+      if(shift&&stop-start>Math.max(limit.longest,lastResortHours*hour))add('stretch',shift,id)
     }
   }
   return problems
@@ -90,7 +91,7 @@ export function checkPlan({planned,started,tasks,people,absences,activities}) {
 
 const reasons={past:'שינוי במשמרת שכבר התחילה',twice:'משמרות חופפות באותה משימה',count:'מספר עובדים שגוי במשמרת',team:'עובד מצוות אחר',
   absent:'שיבוץ בזמן היעדרות מאושרת',overlap:'שיבוץ כפול של אותו אדם',rest:'פחות מ־8 שעות מנוחה בין משמרות פעילות',
-  long:'יותר מ־8 שעות פעילות ברצף',stretch:'יותר מ־24 שעות ברצף'}
+  long:'יותר מ־8 שעות פעילות ברצף',stretch:`יותר מ־${lastResortHours} שעות ברצף`}
 
 export class PlanRefused extends Error {
   constructor(problems) {

@@ -720,3 +720,23 @@ test('one absence in a rotation without spare people leaves no open place and mo
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)))
   assert.ok(lost.length<=25,`${lost.length} assignments changed`)
 })
+
+test('approving leave in a published week never rebuilds it, also after earlier approvals',t=>{
+  const {db,w,owner,patrol,clock}=rotation(t,15,6)
+  assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,durationMode:'automatic',ceilingHours:8})),undefined)
+  clock.now=Date.parse('2090-04-06T07:00Z')
+  // Who works in which task and when, by the hour.
+  const hours=()=>new Set(w.savedShifts(owner).flatMap(shift=>idsOf(shift).flatMap(id=>
+    Array.from({length:(shift.stop-shift.start)/3600000},(_,i)=>`${shift.task.id} ${shift.start/3600000+i} ${id}`))))
+  for(const [id,day] of [['crew03','2090-04-09'],['crew07','2090-04-09'],['crew11','2090-04-11']]){
+    const before=hours()
+    w.submitRequest(id,w.context(id),data({start:day,end:day,reason:'Course'}))
+    db.exec("UPDATE account_requests SET status='final' WHERE status='review'")
+    const {id:requestId}=w.requests('owner',owner).find(row=>row.account_id===id)
+    assert.equal(approve(w,'owner',requestId),undefined)
+    const after=hours(),lost=[...before].filter(hour=>!after.has(hour)).length
+    assert.ok(lost<=250,`${id}: ${lost} hours moved`)
+    assert.deepEqual(w.openPlaces(),[])
+    checkRotation(w.savedShifts(owner))
+  }
+})

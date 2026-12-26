@@ -77,18 +77,21 @@ export function savedShifts(db,workspace,clock) {
     const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
     const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&saved.get(team)===digest).map(([team])=>team))
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
-    return [...changed.length?planOnce(digests,changed,people,rest):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
+    // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
+    const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
+    const settings={...rest.pop(),retasked}
+    return [...changed.length?planOnce(digests,changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
   // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
   const prepared=new Map()
   let latest=null
   function planOnce(digests,tasks,people,rest) {
-    const [,end,,,locked,previous,{settled}]=rest
+    const [,end,,,locked,previous,{settled,retasked}]=rest
     const teams=new Set(tasks.map(task=>task.team_id)),members=new Set(people.filter(person=>teams.has(person.team_id)).map(person=>person.id))
     const mine=rows=>rows.filter(row=>teams.has(row.team_id)||row.people.some(id=>members.has(id)))
       .map(({task_id,starts,stops,people,missing,manual})=>[task_id,starts,stops,people,missing,manual])
-    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team)]),end,settled,mine(locked),mine(previous)])).digest('hex')
+    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),end,settled,mine(locked),mine(previous)])).digest('hex')
     const known=[...prepared.values()].find(plan=>plan.key===key)
     if(known){
       const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
@@ -113,13 +116,13 @@ export function savedShifts(db,workspace,clock) {
       const own=tasks.filter(task=>task.team_id===team),ids=new Set(own.map(task=>task.id))
       const members=people.filter(person=>person.team_id===team),mine=new Set(members.map(person=>person.id))
       const pick=(rows,...keys)=>rows.map(row=>keys.map(key=>row[key]??null)).map(row=>JSON.stringify(row)).sort()
-      digests.set(team,createHash('sha256').update(JSON.stringify([
-        pick(own,'id','start_date','end_date','start_time','end_time','start_at','end_at','headcount','max_shift_minutes','ceiling_minutes',
-          'standby','sleep','follows_task_id','all_present','stretch_minutes','off_minutes'),
+      const hash=parts=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+      digests.set(team,hash(pick(own,'id','start_date','end_date','start_time','end_time','start_at','end_at','headcount','max_shift_minutes','ceiling_minutes',
+          'standby','sleep','follows_task_id','all_present','stretch_minutes','off_minutes'))+':'+hash([
         pick(members,'id','role','joined'),
         pick(absences.filter(row=>mine.has(row.account_id)),'account_id','start_date','end_date','starts','stops'),
         pick(overrides.filter(row=>ids.has(row.task_id)),'task_id','starts','stops','people'),
-        pick(events.filter(row=>mine.has(row.id)),'id','start_at','end_at')])).digest('hex'))
+        pick(events.filter(row=>mine.has(row.id)),'id','start_at','end_at')]))
     }
     return digests
   }
@@ -358,7 +361,7 @@ export function savedShifts(db,workspace,clock) {
 
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
-  // A database from before this was kept: its saved plan counts as made from what is there now.
-  const inputsKnown=()=>Boolean(db.prepare('SELECT 1 FROM team_plan_inputs LIMIT 1').get())
+  // A database from before this was kept in its present form: its saved plan counts as made from what is there now.
+  const inputsKnown=()=>Boolean(db.prepare("SELECT 1 FROM team_plan_inputs WHERE digest LIKE '%:%' LIMIT 1").get())
   return {prepared,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }
