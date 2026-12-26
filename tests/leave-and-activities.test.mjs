@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace, effectWarnings, requestSteps } from '../src/account-workspace.mjs'
+import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestSteps } from '../src/account-workspace.mjs'
 import { checkLeave } from '../src/leave-check.mjs'
 import { workloadTotals } from '../src/workspace-calendar.mjs'
 
@@ -347,6 +347,23 @@ test('an approval that leaves places open is warned about first and needs a seco
   assert.equal(approve(second,warned.token),undefined)
   assert.deepEqual(rows().filter(shift=>shift.missing).map(shift=>shift.missing),[1])
   assert.match(messages('owner'),/ben Sample .*אושרה סופית/)
+})
+
+test('a row says in a few words what approving would leave open and who recommended it',()=>{
+  const gap=(title,missing)=>({title,missing,starts:0,stops:0})
+  assert.equal(effectSummary({gaps:[],worse:[]}),'אין חוסר')
+  assert.equal(effectSummary({gaps:[gap('Desk',1)],worse:[]}),'יחסר לוחם אחד ב״Desk״')
+  assert.equal(effectSummary({gaps:[gap('Desk',2),gap('Desk',1)],worse:[]}),'יחסרו 2 לוחמים ב״Desk״, ב־2 משמרות')
+  assert.equal(effectSummary({gaps:[gap('Desk',1),gap('Gate',1)],worse:[]}),'יחסר לוחם אחד ב־2 משמרות')
+  assert.match(effectSummary({gaps:[],worse:['x']}),/העומס/)
+
+  const step=(action,by_owner=0)=>({action,by_owner,first_name:'Lead',last_name:'Sample',at:'2090-04-01 08:00:00'})
+  assert.deepEqual(requestAdvice('final',[step('submitted'),step('final')]),{text:'מומלץ לאשר',by:'Lead Sample',at:'2090-04-01 08:00:00'})
+  // Passing a request on because of a change of role is not a recommendation, and neither is one from the previous team.
+  for(const history of [[step('final',1)],[step('final'),step('reassigned')],[]])assert.equal(requestAdvice('final',history).by,undefined)
+  assert.match(requestAdvice('approved',[step('approved')]).text,/הואצלה/)
+  assert.equal(requestAdvice('approved',[step('final'),step('approved',1)]),null)
+  assert.equal(requestAdvice('review',[step('submitted')]),null)
 })
 
 test('the check in a thread of its own gives the same answer, changes nothing and notices a new schedule',async t=>{

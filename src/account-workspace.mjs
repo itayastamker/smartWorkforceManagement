@@ -46,6 +46,14 @@ export function requestSteps(history) {
   })
 }
 
+// What the team's manager said about a request that waits for the main manager, or who approved it in the main manager's place.
+export function requestAdvice(status,history) {
+  const step=history.findLast(row=>['final','reassigned','approved'].includes(row.action)),by=step&&(step.first_name+' '+step.last_name).trim()
+  if(status==='final')return step?.action==='final'&&!step.by_owner?{text:'מומלץ לאשר',by,at:step.at}:{text:'אין המלצה של מנהל הצוות'}
+  const passedOn=history.some(row=>row.action==='final')
+  return status==='approved'&&step?.action==='approved'&&!step.by_owner&&!passedOn?{text:'אושרה בסמכות שהואצלה',by,at:step.at}:null
+}
+
 const hourMs=3600000,dayMs=24*hourMs
 const slotKey=shift=>shift.task.id+':'+shift.start+':'+shift.stop
 // Stops an approval whose warning the manager has not confirmed. Nothing of it is saved.
@@ -78,6 +86,14 @@ const gapText=({title,starts,stops,missing})=>{
 }
 // What gets worse when a request is approved, one sentence for each problem.
 export const effectWarnings=({gaps,worse})=>[...gaps.slice(0,5).map(gapText),...gaps.length>5?[gaps.length===6?'ועוד משמרת אחת עם חוסר.':`ועוד ${gaps.length-5} משמרות עם חוסר.`]:[],...worse]
+
+// The same in a few words, for the row of a request.
+export function effectSummary({blocked,gaps,worse,together=[]}) {
+  if(blocked)return 'אי אפשר לאשר עדיין'
+  if(!gaps.length)return together.length?'חסר רק אם יאושרו גם הבקשות האחרות':worse.length?'אין חוסר, אבל העומס על הצוות יגדל':'אין חוסר'
+  const most=Math.max(...gaps.map(gap=>gap.missing)),titles=new Set(gaps.map(gap=>gap.title))
+  return `${most===1?'יחסר לוחם אחד':`יחסרו ${most} לוחמים`} ${titles.size===1?`ב״${gaps[0].title}״${gaps.length===1?'':`, ב־${gaps.length} משמרות`}`:`ב־${gaps.length} משמרות`}`
+}
 
 export function accountWorkspace(db,clock=Date.now) {
   // The local moment, in the same form as stored activity times. What is already over is a record and never changes.

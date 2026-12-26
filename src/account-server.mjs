@@ -7,9 +7,9 @@ import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
 import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
 import { checkLeave } from './leave-check.mjs'
-import { accountWorkspace, effectWarnings, requestLabels, requestSteps } from './account-workspace.mjs'
+import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
-import { absenceSpan, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
+import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
@@ -706,6 +706,128 @@ function renderGapReasons(row,count,closeUrl){
     <h3>מה יסגור את זה</h3>${offers?`<p>${options.some(option=>!option.places)?'אפשר לבחור אחת מהאפשרויות. ':''}שום דבר לא ישתנה בלי שתשנו אותו.</p><ul class="gap-options">${offers}</ul><p class="muted">בדקנו כל אפשרות על השיבוץ עד ${dateSpan(found.until)}.</p>`:'<p>תוספת של עד 6 עובדים או משמרות ארוכות יותר לא מקטינות את החוסר. כדאי לבדוק היעדרויות, פעילויות ושיבוצים ידניים בזמן הזה.</p>'}</dialog>`
 }
 
+// A leave stamp as the row shows it: the day first, then the hour.
+const leaveDay=new Intl.DateTimeFormat('he-IL',{weekday:'short',day:'numeric',month:'numeric',timeZone:'UTC'})
+function leavePoint(label,stamp,now){
+  const [day,time]=clockStamp(stamp).split('T'),far=Math.abs(Date.parse(day)-Date.parse(now.slice(0,10)))>180*86400000
+  return `<span class="leave-point"><small>${label}</small> <strong>${leaveDay.format(new Date(day+'T12:00Z'))}${far?'.'+day.slice(0,4):''}</strong> <bdi>${time}</bdi></span>`
+}
+
+function untilLeave(r,now){
+  if(r.returns_at<=now)return 'הסתיימה'
+  if(r.leaves_at<=now)return r.status==='approved'?'ביציאה עכשיו':'מועד היציאה הגיע'
+  const days=Math.round((Date.parse(r.leaves_at.slice(0,10))-Date.parse(now.slice(0,10)))/86400000)
+  if(days>2)return `בעוד ${days} ימים`
+  if(days)return days===1?'מחר':'בעוד יומיים'
+  const left=Math.floor((Date.parse(r.leaves_at+'Z')-Date.parse(now+'Z'))/3600000)
+  return left<1?'בעוד פחות משעה':left===1?'היום, בעוד שעה':left===2?'היום, בעוד שעתיים':`היום, בעוד ${left} שעות`
+}
+
+const requestFilters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
+const teamPreview=10
+
+function renderRequests(account,context,params,checked){
+  const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
+    <div class="request-when">${workspacePicker({name:'start',label:'תאריך יציאה',kind:'date',value:params?.get('start'),next:'fromTime'})}${workspacePicker({name:'fromTime',label:'שעת יציאה',kind:'time',value:params?.get('fromTime')||'',next:'end'})}</div>
+    <div class="request-when">${workspacePicker({name:'end',label:'תאריך חזרה',kind:'date',value:params?.get('end'),next:'toTime'})}${workspacePicker({name:'toTime',label:'שעת חזרה',kind:'time',value:params?.get('toTime')||'',next:'reason'})}</div>
+    <label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
+    context.role==='employee'?'<p class="panel">מנהל ראשי צריך לשייך את החשבון לצוות לפני הגשת בקשה.</p>':''
+  const requested=params?.get('filter'),selected=requestFilters.some(([key])=>key===requested)?requested:'all'
+  const now=workspace.moment(),isOwner=context.role==='owner'
+  const pending=r=>!r.cancelled&&['review','final'].includes(r.status)
+  const all=workspace.requests(account.id,context),teamNames=new Map(all.map(r=>[String(r.team_id),r.team_name]))
+  const team=isOwner&&teamNames.has(params?.get('team'))?params.get('team'):''
+  const matches=r=>selected==='all'||(r.cancelled?selected==='cancelled':selected==='pending'?pending(r):selected==='rejected'?['rejected','rejected_initial'].includes(r.status):selected===r.status)
+  // Planning takes a moment, so only the request that was asked for shows its effect. The page asks for the others once it is open.
+  const effectId=Number(params?.get('effect')),openId=effectId||Number(params?.get('open'))
+  const visible=all.filter(r=>r.id===openId||matches(r)&&(!team||String(r.team_id)===team))
+  const role=r=>({first:!r.cancelled&&context.role==='manager'&&r.status==='review',final:!r.cancelled&&isOwner&&r.status==='final',own:!r.cancelled&&ownTeamReview(context,r),deputy:deputyCanReview(context,r)})
+  const mine=r=>Object.values(role(r)).some(Boolean)
+  // Soonest first. A request whose time has passed no longer needs a quick answer.
+  const soonest=(a,b)=>(a.returns_at<=now)-(b.returns_at<=now)||(a.leaves_at<b.leaves_at?-1:a.leaves_at>b.leaves_at?1:a.id-b.id)
+  const groups={mine:[],others:[],ahead:[],past:[]}
+  for(const r of [...visible].sort(soonest))groups[mine(r)?'mine':r.returns_at<=now||!pending(r)&&(r.cancelled||r.status!=='approved')?'past':pending(r)?'others':'ahead'].push(r)
+  groups.past.sort((a,b)=>a.leaves_at<b.leaves_at?1:a.leaves_at>b.leaves_at?-1:b.id-a.id)
+  const byTeam=isOwner&&!team&&params?.get('view')!=='time'&&teamNames.size>1
+  const kept={...selected==='all'?{}:{filter:selected},...team?{team}:{},...params?.get('view')==='time'?{view:'time'}:{}}
+  const address=more=>`/requests?${esc(String(new URLSearchParams({...kept,...more})))}`
+  const row=(r,showTeam)=>{
+    const {first,final,own,deputy}=role(r),over=r.returns_at<=now,decides=!over&&(first||deputy||final||own)
+    const effect=decides&&checked?.id===r.id?checked.effect:null
+    const warnings=effect?.token?effectWarnings(effect):[]
+    // With a warning, the approval takes a second step in which the warning is confirmed.
+    const approval=label=>effect?.blocked?'':effect?.token?`<details class="risky-approval"><summary>${label}</summary><input type="hidden" name="confirmed" value="${effect.token}">
+      <p>האישור ישפיע על הצוות כמו שכתוב באזהרה. לאשר בכל זאת?</p><button class="danger" name="decision" value="approve">כן, לאשר בכל זאת</button></details>`:
+      `<button class="primary" name="decision" value="approve">${label}</button>`
+    const buttons=[
+      !over&&(first||deputy)&&context.rights.includes('approve')?approval('אישור סופי'):'',
+      !over&&first?'<button name="decision" value="forward"'+(context.rights.includes('approve')?'':' class="primary"')+'>המלצה לאישור והעברה למנהל הראשי</button>':'',
+      !over&&own?approval('אישור'):'',
+      !over&&final?approval('אישור סופי'):'',
+    ].join('')
+    // Rejecting has a form of its own, so Enter in the reason field can never approve.
+    const review=content=>`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}">${content}</form>`
+    const refusal=(first||deputy||final||own)&&context.rights.includes('reject')?`<details class="reject-request"><summary>דחייה</summary>${review(`<label>סיבת הדחייה (לא חובה)<input name="rejection" maxlength="300" autocomplete="off"></label>
+      <p class="muted">הסיבה תוצג למגיש הבקשה ולמנהלים.</p><button class="danger" name="decision" value="reject">אישור הדחייה</button>`)}</details>`:''
+    const ask=decides&&!effect?`<p><a data-effect href="${address({effect:r.id})}#request-${r.id}">בדיקה אם יחסרו לוחמים</a></p>`:''
+    const controls=buttons||refusal?`${ask}<div class="controls request-decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
+    const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
+    const steps=workspace.history(r.id),advice=r.cancelled||over?null:requestAdvice(r.status,steps)
+    const history=requestSteps(steps).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
+    const next=workspace.waitingFor(r)
+    const waiting=!next?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
+    const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
+    const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
+    const status=r.cancelled?'cancelled':r.status
+    const result=!decides?'':!effect?'<span class="request-effect" data-effect-state></span>':`<span class="request-effect ${effect.blocked||warnings.length?'is-warning':'is-fine'}">${esc(effectSummary(effect))}</span>`
+    // What the team's manager thinks and what approving would do are what the decision rests on, so both show without opening the row.
+    const adviceLine=advice?`<span class="request-advice${advice.by?'':' is-missing'}">${advice.by?icon('approved'):''}<strong>${advice.text}</strong>${advice.by?` <span>${esc(advice.by)}</span> <small>${recentStamp(advice.at,now)}</small>`:''}</span>`:''
+    const soon=mine(r)&&!over&&Date.parse(r.leaves_at+'Z')-Date.parse(now+'Z')<=2*86400000
+    const opened=r.id===openId||groups.mine.length===1&&groups.mine[0]===r
+    return `<li><article class="request" id="request-${r.id}"><details class="request-card"${opened?' open':''}><summary class="request-row">
+      <span class="request-dates">${leavePoint('יציאה',r.leaves_at,now)} ${leavePoint('חזרה',r.returns_at,now)}</span>
+      <span class="request-who"><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong>${showTeam?` <span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span>`:''}</span>
+      <span class="request-until${soon?' is-soon':''}">${r.cancelled||['rejected','rejected_initial'].includes(r.status)?'':untilLeave(r,now)}</span>
+      <span class="request-state"><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></span>${adviceLine||result?`<span class="request-basis">${adviceLine}${result}</span>`:''}</summary>
+      <div class="request-body"><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?renderEffect(effect,warnings):''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</div></details></article></li>`
+  }
+  const titles={mine:'מחכות להחלטה שלך',others:context.role==='employee'?'מחכות להחלטה':'מחכות להחלטה של אחרים',ahead:'מאושרות, עוד לא הסתיימו'}
+  const kinds=Object.keys(titles)
+  // Teams show the nearest requests. The rest open in the list of that team.
+  const nearest=(items,id)=>{
+    const shown=items.slice(0,teamPreview),asked=items.find(r=>r.id===openId)
+    if(asked&&!shown.includes(asked))shown.push(asked)
+    return `<ul class="request-list">${shown.map(r=>row(r,false)).join('')}</ul>${items.length>shown.length?`<p class="request-more"><a href="${address({team:id})}">ועוד ${items.length-shown.length}, לכל הבקשות של הצוות</a></p>`:''}`
+  }
+  const paged=(kind,showTeam)=>{
+    const items=groups[kind],at=items.findIndex(r=>r.id===openId)
+    const page=pageOf(items,at<0?params?.get(kind):Math.floor(at/pageSize)+1)
+    return `${page.pages>1?renderCount(page,'בקשות'):''}<ul class="request-list">${page.items.map(r=>row(r,showTeam)).join('')}</ul>${renderPager(page,to=>address({[kind]:to}))}`
+  }
+  const teamSections=()=>{
+    const ids=[...new Set(kinds.flatMap(kind=>groups[kind].map(r=>r.team_id)))]
+    // Kinds are gone through in order, so a team with a request to decide comes before one without.
+    return ids.map(id=>{
+      const own=Object.fromEntries(kinds.map(kind=>[kind,groups[kind].filter(r=>r.team_id===id)]))
+      const waiting=own.mine.length
+      return `<section class="panel request-team ${teamTone(id)}" aria-labelledby="request-team-${id}"><div class="request-team-head"><h2 id="request-team-${id}">${esc(teamNames.get(String(id)))}</h2>
+        <span class="${waiting?'status review':'muted'}">${waiting===1?'בקשה אחת מחכה לך':waiting?`${waiting} בקשות מחכות לך`:'אין בקשות שמחכות לך'}</span></div>
+        ${kinds.filter(kind=>own[kind].length).map(kind=>`${kind==='mine'?'':`<h3>${titles[kind]}</h3>`}${nearest(own[kind],id)}`).join('')}</section>`
+    }).join('')
+  }
+  const showTeam=isOwner&&!team
+  const lists=()=>kinds.filter(kind=>groups[kind].length).map(kind=>`<section class="panel request-group" id="requests-${kind}" data-partial><h2>${titles[kind]} <small>${groups[kind].length}</small></h2>${paged(kind,showTeam)}</section>`).join('')
+  const current=byTeam?teamSections():lists()
+  const pastOpen=['rejected','cancelled'].includes(selected)||params?.has('past')||groups.past.some(r=>r.id===openId)
+  const past=groups.past.length?`<details class="panel request-past"${pastOpen?' open':''}><summary>נדחו, בוטלו והסתיימו · ${groups.past.length}</summary><div id="requests-past" data-partial>${paged('past',showTeam)}</div></details>`:''
+  const scope=isOwner&&teamNames.size>1?`<form class="request-scope" method="get" action="/requests" data-auto-submit>${selected==='all'?'':`<input type="hidden" name="filter" value="${selected}">`}
+    <label>צוות<select name="team"><option value="">כל הצוותים</option>${[...teamNames].sort((a,b)=>a[1].localeCompare(b[1],'he')).map(([id,name])=>`<option value="${id}"${id===team?' selected':''}>${esc(name)}</option>`).join('')}</select></label>
+    ${team?'':`<label>תצוגה<select name="view"><option value="team">לפי צוות</option><option value="time"${byTeam?'':' selected'}>לפי זמן, כל הצוותים יחד</option></select></label>`}<button>הצגה</button></form>`:''
+  const links={...kept};delete links.filter
+  return `${submit}<div class="request-toolbar"><nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${requestFilters.map(([key,label])=>
+    `<a href="/requests?${esc(String(new URLSearchParams({filter:key,...links})))}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${scope}</div>${current||(past&&pastOpen?'':'<p class="panel empty">אין בקשות פתוחות בתצוגה.</p>')}${past}`
+}
+
 function renderWorkspace(view,account,context,params,checked) {
   if(view==='overview')return renderOverview(account,context)
   if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
@@ -783,56 +905,7 @@ function renderWorkspace(view,account,context,params,checked) {
     return feedback+pending+'<div class="notice-list">'+
       (notices.map(n=>`<article class="account-row${n.read_at?'':' unread'}"><p>${noticeText(n.message)}${n.request?` <a href="/requests#request-${n.request.id}">${n.request.account_id===account.id?'לבקשה':`לבקשה של ${displayName(n.request)}`}</a>`:''}${n.event_date?` <a href="/calendar?scope=personal&amp;mode=day&amp;date=${esc(n.event_date)}">ללוח האישי</a>`:''}${n.read_at?'':' <strong>חדשה</strong>'}</p><small><bdi>${utcStamp(n.created_at)}</bdi></small></article>`).join('')||'<p class="empty">אין התראות בחשבון.</p>')+'</div>'
   }
-  if(view==='requests'){
-    const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
-      <div class="request-when">${workspacePicker({name:'start',label:'תאריך יציאה',kind:'date',value:params?.get('start'),next:'fromTime'})}${workspacePicker({name:'fromTime',label:'שעת יציאה',kind:'time',value:params?.get('fromTime')||'',next:'end'})}</div>
-      <div class="request-when">${workspacePicker({name:'end',label:'תאריך חזרה',kind:'date',value:params?.get('end'),next:'toTime'})}${workspacePicker({name:'toTime',label:'שעת חזרה',kind:'time',value:params?.get('toTime')||'',next:'reason'})}</div>
-      <label>סיבה לדוגמה<textarea name="reason" maxlength="300" required>${esc(params?.get('reason')||'')}</textarea></label><button class="primary">הגשת בקשה</button></form></details>`:
-      context.role==='employee'?'<p class="panel">מנהל ראשי צריך לשייך את החשבון לצוות לפני הגשת בקשה.</p>':''
-    const filters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
-    const requested=params?.get('filter'),selected=filters.some(([key])=>key===requested)?requested:'all'
-    const visible=workspace.requests(account.id,context).filter(r=>{
-      if(selected==='all')return true
-      if(r.cancelled)return selected==='cancelled'
-      if(selected==='pending')return ['review','final'].includes(r.status)
-      if(selected==='rejected')return ['rejected','rejected_initial'].includes(r.status)
-      return selected===r.status
-    })
-    const now=workspace.moment()
-    const rows=visible.map(r=>{
-      const over=r.returns_at<=now
-      const first=!r.cancelled&&context.role==='manager'&&r.status==='review',final=!r.cancelled&&context.role==='owner'&&r.status==='final',own=!r.cancelled&&ownTeamReview(context,r)
-      const deputy=deputyCanReview(context,r)
-      const mine=!over&&(first||deputy||final||own)
-      const effect=mine&&checked?.id===r.id?checked.effect:null
-      const warnings=effect?.token?effectWarnings(effect):[]
-      // With a warning, the approval takes a second step in which the warning is confirmed.
-      const approval=label=>effect?.blocked?'':effect?.token?`<details class="risky-approval"><summary>${label}</summary><input type="hidden" name="confirmed" value="${effect.token}">
-        <p>האישור ישפיע על הצוות כמו שכתוב באזהרה. לאשר בכל זאת?</p><button class="danger" name="decision" value="approve">כן, לאשר בכל זאת</button></details>`:
-        `<button class="primary" name="decision" value="approve">${label}</button>`
-      const buttons=[
-        !over&&(first||deputy)&&context.rights.includes('approve')?approval('אישור סופי'):'',
-        !over&&first?'<button name="decision" value="forward"'+(context.rights.includes('approve')?'':' class="primary"')+'>המלצה לאישור והעברה למנהל הראשי</button>':'',
-        !over&&own?approval('אישור'):'',
-        !over&&final?approval('אישור סופי'):'',
-      ].join('')
-      // Rejecting has a form of its own, so Enter in the reason field can never approve.
-      const review=content=>`<form method="post" action="/requests/review"><input type="hidden" name="requestId" value="${r.id}">${content}</form>`
-      const refusal=(first||deputy||final||own)&&context.rights.includes('reject')?`<details class="reject-request"><summary>דחייה</summary>${review(`<label>סיבת הדחייה (לא חובה)<input name="rejection" maxlength="300" autocomplete="off"></label>
-        <p class="muted">הסיבה תוצג למגיש הבקשה ולמנהלים.</p><button class="danger" name="decision" value="reject">אישור הדחייה</button>`)}</details>`:''
-      const ask=mine&&!effect?`<p><a data-effect href="/requests?effect=${r.id}${selected==='all'?'':'&amp;filter='+selected}#request-${r.id}">בדיקה אם יחסרו לוחמים</a></p>`:''
-      const controls=buttons||refusal?`${ask}<div class="controls request-decision">${buttons?review(`<div class="controls">${buttons}</div>`):''}${refusal}</div>`:''
-      const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
-      const history=requestSteps(workspace.history(r.id)).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
-      const next=workspace.waitingFor(r)
-      const waiting=!next?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
-      const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
-      const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
-      const status=r.cancelled?'cancelled':r.status
-      return `<article class="panel request" id="request-${r.id}"><div class="task"><h2>${esc(r.first_name)} ${esc(r.last_name)}</h2><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></div><p><span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span> <b>${absenceSpan(r)}</b></p><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?renderEffect(effect,warnings):''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</article>`
-    }).join('')
-    return `${submit}<nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${filters.map(([key,label])=>`<a href="/requests?filter=${key}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${rows||'<p class="panel empty">אין בקשות בתצוגה.</p>'}`
-  }
+  if(view==='requests')return renderRequests(account,context,params,checked)
   const details=workspace.profileDetails(account.id)
   const photoForm=`<form class="photo-form" method="post" action="/account/photo" enctype="multipart/form-data" data-photo-form>
     <div class="photo-form-row"><label>תמונת פרופיל<input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>

@@ -19,10 +19,10 @@ export function pageOf(items,requested){
 
 const count=new Intl.NumberFormat('he-IL')
 
-export function renderCount({items,from,total}){
+export function renderCount({items,from,total},noun='אנשים'){
   if(!total)return '<p class="list-count" role="status">לא נמצאו אנשים</p>'
   if(total===1)return '<p class="list-count" role="status">אדם אחד</p>'
-  return `<p class="list-count" role="status">${items.length===total?`${count.format(total)} אנשים`:`<bdi dir="ltr">${count.format(from+1)}–${count.format(from+items.length)}</bdi> מתוך ${count.format(total)} אנשים`}</p>`
+  return `<p class="list-count" role="status">${items.length===total?`${count.format(total)} ${noun}`:`<bdi dir="ltr">${count.format(from+1)}–${count.format(from+items.length)}</bdi> מתוך ${count.format(total)} ${noun}`}</p>`
 }
 
 // href gives the address of a page and is already escaped.

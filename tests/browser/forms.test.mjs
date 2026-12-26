@@ -76,7 +76,7 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await employee.fill('[name=reason]','חופשה לדוגמה')
   await employee.locator('form[action="/requests"] button.primary').click()
   await employee.locator('article.request').waitFor()
-  assert.match(await employee.locator('article.request').innerText(),/יציאה: .*08:00.*חזרה: .*16:30/)
+  assert.match(await employee.locator('article.request').innerText(),/יציאה[\s\S]*08:00[\s\S]*חזרה[\s\S]*16:30/)
 
   await manager.goto(origin+'/requests')
   await manager.click('button[value=approve]')
@@ -103,6 +103,7 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await manager.goto(origin+'/requests')
   await manager.locator('.reject-request summary').click()
   await manager.click('button[value=reject]')
+  await manager.locator('.request-past>summary').click()
   await manager.locator('article.request .status.rejected').waitFor()
   await employee.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
   await employee.locator('nav a[href="/notifications"] em',{hasText:/^1$/}).waitFor()
@@ -125,11 +126,13 @@ test('sign-up, invitation, leave approval and notices work through real browser 
     for(const [name,value] of [['start',ahead(days)],['fromTime','00:00'],['end',ahead(days)],['toTime','23:59'],['reason','יום יציאה']])
       await employee.fill(`[name=${name}]`,value)
     await employee.locator('form[action="/requests"] button.primary').click()
-    await employee.locator('article.request').nth(index+2).waitFor()
+    await employee.locator('article.request').nth(index+2).waitFor({state:'attached'})
   }
   await manager.goto(origin+'/requests')
+  // The rows stay short: each one says whether approving leaves a gap, and the full warning opens with the row.
   const risky=manager.locator('article.request',{has:manager.locator('.leave-effect.has-warning')}).first()
-  await risky.waitFor()
+  await risky.locator('.request-effect').waitFor()
+  await risky.locator('.request-row').click()
   assert.match(await risky.innerText(),/חסר/)
   assert.equal(await risky.locator('button.primary[value=approve]').count(),0)
   await risky.locator('.risky-approval summary').click()

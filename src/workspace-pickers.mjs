@@ -174,6 +174,7 @@ async function loadPartial(id,url,{typing=false,anchor=null,focus=null}={}){
   const top=anchor?.getBoundingClientRect().top,anchorId=anchor?.closest('[id]').id
   region.replaceWith(next)
   setUpPeople(next)
+  setUpRequests(next)
   if(typing)history.replaceState(null,'',url)
   else history.pushState({partial:true},'',url)
   const moved=anchorId&&document.getElementById(anchorId)?.querySelector('[aria-expanded]')
@@ -583,31 +584,42 @@ if(actionAlerts){
   window.addEventListener('pageshow',event=>{if(event.persisted)refreshAlerts()})
 }
 
-// Trying an approval takes a moment, so requests are checked one after another, when they come into view.
-const unchecked=document.querySelectorAll('.request [data-effect]')
-if(unchecked.length){
-  let queue=Promise.resolve()
-  async function check(link,label){
-    const card=link.closest('.request')
-    try{
-      const response=await fetch(link.href)
-      if(!response.ok)throw Error('No answer')
-      const page=new DOMParser().parseFromString(await response.text(),'text/html')
-      const checked=page.getElementById(card.id)
-      // A card that someone is already working in stays as it is. Its link still leads to the check.
-      if(checked&&!checked.querySelector('[data-effect]')&&!card.querySelector('details[open], :focus'))return card.replaceWith(checked)
-    }catch{ /* The link stays usable while offline. */ }
-    link.textContent=label
-    link.removeAttribute('aria-busy')
-  }
-  const seen=new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries)if(isIntersecting){
-      seen.unobserve(target)
-      target.setAttribute('aria-busy','true')
-      const label=target.textContent
-      queue=queue.then(()=>check(target,label))
-      target.textContent='בודק אם יחסרו לוחמים…'
+// Checks run one after another, only for requests on the screen, so the page is never held up by them.
+let effectQueue=Promise.resolve()
+async function checkEffect(card){
+  const link=card.querySelector('[data-effect]'),state=card.querySelector('[data-effect-state]')
+  if(!link||!card.isConnected)return
+  try{
+    const response=await fetch(link.href)
+    const page=response.ok&&new DOMParser().parseFromString(await response.text(),'text/html')
+    const checked=page&&page.getElementById(card.id)
+    if(!checked||checked.querySelector('[data-effect]'))throw new Error('no result')
+    checked.querySelector('.request-card').open=card.querySelector('.request-card').open
+    // Someone who is already deciding keeps the buttons as they are, and sees the result in the row.
+    if(card.querySelector('.request-body details[open], .request-body :focus'))state?.replaceWith(checked.querySelector('.request-effect')||'')
+    else{
+      const focused=card.contains(document.activeElement)
+      card.replaceWith(checked)
+      if(focused)checked.querySelector('.request-row').focus({preventScroll:true})
     }
-  })
-  for(const link of unchecked)seen.observe(link)
+  }catch{if(state)state.textContent=''}
+}
+const effectSeen=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries)if(isIntersecting){
+    effectSeen.unobserve(target)
+    const state=target.querySelector('[data-effect-state]')
+    if(state)state.textContent='בודק אם יחסרו לוחמים…'
+    effectQueue=effectQueue.then(()=>checkEffect(target))
+  }
+})
+function setUpRequests(root){for(const card of root.querySelectorAll('.request:has([data-effect])'))effectSeen.observe(card)}
+setUpRequests(document)
+// Notices link to one request. Its row opens, also when it is on another page of the list.
+const askedRequest=/^#request-(\d+)$/.exec(location.hash)?.[1]
+if(askedRequest&&location.pathname==='/requests'){
+  const card=document.getElementById('request-'+askedRequest)
+  if(card){
+    for(let part=card.querySelector('.request-card');part;part=part.parentElement?.closest('details'))part.open=true
+    card.scrollIntoView({block:'center'})
+  }else if(!new URLSearchParams(location.search).has('open'))location.replace('/requests?open='+askedRequest+location.hash)
 }
