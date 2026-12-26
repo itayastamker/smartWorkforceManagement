@@ -9,7 +9,7 @@ import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from 
 import { accountWorkspace, effectWarnings, requestLabels, requestSteps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { absenceSpan, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager } from './people-lists.mjs'
+import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
@@ -230,7 +230,7 @@ function renderDirectory(account,context,params){
     const page=pageOf(found,retried<0?params?.get('page'):Math.floor(retried/pageSize)+1)
     const href=to=>`/people?${esc(String(new URLSearchParams({openTeam:team.id,...member?{member}:{},...show?{show}:{},page:to})))}#team-${team.id}`
     const long=members.length>pageSize
-    return `${long||members.some(p=>away.has(p.id))?`<form class="list-filters" method="get" action="/people#team-${team.id}" data-results="members-${team.id}"><input type="hidden" name="openTeam" value="${team.id}">
+    return `${members.length>searchFrom||members.some(p=>away.has(p.id))?`<form class="list-filters" method="get" action="/people#team-${team.id}" data-results="members-${team.id}"><input type="hidden" name="openTeam" value="${team.id}">
         <label>חיפוש בצוות<input type="search" name="member" maxlength="100" value="${esc(member)}" placeholder="לפי שם"></label>
         ${showsAbsence?`<label>מי מוצג<select name="show">${[['','כל החברים'],['here','בלי היעדרות כרגע'],['away','בהיעדרות כרגע']].map(([key,label])=>`<option value="${key}"${show===key?' selected':''}>${label}</option>`).join('')}</select></label>`:''}
         <button>חיפוש</button></form>`:''}
@@ -519,7 +519,7 @@ function renderWorkload(account,context,params){
     const found=all.filter(total=>matchesName(total.person,member))
     if(orders[order][1])found.sort(orders[order][1])
     const page=pageOf(found,params?.get('page'))
-    return {page,before:all.length>pageSize?`<form class="list-filters" method="get" action="/workload#load-${id}" data-results="load-people-${id}">${[...kept,['open',id]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
+    return {page,before:all.length>searchFrom?`<form class="list-filters" method="get" action="/workload#load-${id}" data-results="load-people-${id}">${[...kept,['open',id]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
         <label>חיפוש בצוות<input type="search" name="member" maxlength="100" value="${esc(member)}" placeholder="לפי שם"></label>
         <label>סדר<select name="order">${Object.entries(orders).map(([key,[label]])=>`<option value="${key}"${key===order?' selected':''}>${label}</option>`).join('')}</select></label>
         <button>הצגה</button></form>`:'',pager:renderPager(page,to=>address(id,{member,order:order==='name'?'':order,page:to}))}
