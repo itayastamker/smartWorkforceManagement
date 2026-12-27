@@ -13,7 +13,7 @@ import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, request
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
-import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { balanceSummary, teamLoad, calendarPeriod, nameInTeam, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { extraPerWeek, limitBreaks, loadOutliers } from './workload-exceptions.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
@@ -103,7 +103,8 @@ function render(view, error = '', account = null, params = null) {
     </form><p class="auth-switch"><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
   const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
-  const body=account?renderWorkspaceLayout({view,title,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
+  const note=account&&view==='overview'?`נכון להיום, <strong>${dayName.format(calendarPeriod().current)}</strong>, בשעה <bdi>${workspace.moment().slice(11,16)}</bdi>`:''
+  const body=account?renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
     <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
     ${demo&&view==='login'?demoSignIn():''}${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
@@ -349,9 +350,25 @@ function renderEffect(effect,warnings){
     effect.unsure?paragraph(`${count}. לא הצלחנו לבדוק מה יקרה אם ${others===1?'שתיהן':'כולן'} יאושרו.`):
     others>1?paragraph(`${count}. ${together.length?`אם כולן יאושרו, ${roughGaps(together)}`:'גם אם כולן יאושרו, לא צפוי חוסר.'}`):
     !together.length?paragraph(`${count}, של ${names[0]}. גם אם היא תאושר אחרי הבקשה הזו, לא יהיה חוסר.`):
+    // With places already listed above, the second list waits for a click.
+    gaps.length?`${paragraph(`${count}, של ${names[0]}.`)}<details><summary>מה יחסר אם תאושר גם היא</summary>${list(effectWarnings({gaps:together,worse:[]}))}</details>`:
     `${paragraph(`${count}. אם תאושר הבקשה הזו ואחריה הבקשה של ${names[0]}, יהיה חוסר:`)}${list(effectWarnings({gaps:together,worse:[]}))}`
+  // Each part answers one question: where a place stays empty, who rests less, and who fills in.
+  const when=({starts,stops})=>{
+    const [from,to]=[starts,stops].map(value=>new Date(value).toISOString().slice(0,10))
+    return `<span>${shortDay.format(new Date(from+'T12:00Z'))}</span> <bdi dir="ltr">${shiftClock(starts,from)}–${stops-starts>86400000?shortDay.format(new Date(to+'T12:00Z'))+' ':''}${shiftClock(stops,from)}</bdi>`
+  }
+  const {tired=[],swaps=[],uneven}=effect
+  const parts=[
+    gaps.length?`<h4>מקומות שיישארו ריקים</h4><ul class="effect-rows">${gaps.slice(0,5).map(gap=>`<li><strong>${esc(gap.title)}</strong> ${when(gap)} <em>${gap.missing===1?'חסר לוחם אחד':`חסרים ${gap.missing} לוחמים`}</em></li>`).join('')}</ul>${gaps.length>5?`<p>ועוד ${gaps.length-5} משמרות עם חוסר.</p>`:''}`:'',
+    tired.length?`<h4>פחות מנוחה</h4><p>${tired.length===1?'לוחם אחד יהיה':`${tired.length} לוחמים יהיו`} עד ${hours.format(Math.max(...tired.map(({hours})=>hours)))} שעות ברצף. הרגיל בצוות הוא עד ${hours.format(effect.longest)}.</p><p class="muted">${tired.map(({name})=>esc(name)).join(', ')}</p>`:'',
+    uneven?`<h4>עומס פחות מאוזן</h4><p>הפער בין חברי הצוות יגיע ל־${hours.format(uneven[0])} שעות בשבוע, במקום ${hours.format(uneven[1])}.</p>`:''
+  ].join('')
+  const moved=changed===1?'משמרת אחת תשתנה':`${changed} משמרות ישתנו`
+  const cover=swaps.length?`<details><summary>מי מחליף${changed?` · ${moved} בלוח`:''}</summary><ul class="effect-rows">${swaps.map(swap=>`<li><strong>${esc(swap.title)}</strong> ${when(swap)} <span>${esc(swap.who)}</span></li>`).join('')}</ul></details>`:
+    `<p>${esc(effect.replacements)}</p>${changed?`<p class="muted">${moved} בלוח של הצוות.</p>`:''}`
   return `<section class="leave-effect${warnings.length?' has-warning':most?' has-caution':''}"><h3>${esc(heading)}${effect.updating?' <small>מתעדכן…</small>':''}</h3>
-    ${warnings.length?list(warnings):''}<p>${esc(effect.replacements)}</p>${changed?`<p class="muted">${changed===1?'משמרת אחת תשתנה':changed+' משמרות ישתנו'} בלוח של הצוות.</p>`:''}${all}</section>`
+    ${parts}${all}${cover}</section>`
 }
 
 // In the team that the main manager manages, requests come straight to them.
@@ -366,39 +383,95 @@ function deputyCanReview(context,r){
 
 function renderOverview(account,context){
   const people=workspace.roster(context),requests=activeRequests(account,context)
-  const today=calendarPeriod().current.toISOString().slice(0,10)
+  const today=calendarPeriod().current.toISOString().slice(0,10),dayAfter=new Date(Date.parse(today)+86400000).toISOString().slice(0,10)
   const now=Date.parse(workspace.moment()+'Z')
-  const absenceOwners=new Set(workspace.approvedAbsences(account.id,context,today,today).filter(r=>r.starts<=now&&r.stops>now).map(r=>r.account_id))
-  const absent=people.filter(p=>absenceOwners.has(p.id)).length
   const awaiting=requests.filter(r=>context.role==='manager'?r.status==='review':
     context.role==='owner'?r.status==='final'||ownTeamReview(context,r):deputyCanReview(context,r)).length
-  const counters=[['neutral','כלל האנשים',people.length],['green','אנשים בזמינות',people.length-absent],['blue','אנשים נעדרים באישור',absent],['amber','בקשות לטיפול',awaiting]]
-  const tiles=counters.map(([color,label,value])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong></article>`).join('')
+  const tile=([color,label,value,note])=>`<article class="stat ${color}"><small>${label}</small><strong>${value}</strong>${note?`<span>${note}</span>`:''}</article>`
   const welcome=pilot?pilotWelcome(context.role==='owner',workspace.tasks(context).length>0):''
-  return `${welcome}${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
-    <div class="dashboard-metrics">${tiles}</div>${renderUpcoming(account,context,today,awaiting)}`
+  const page=(counters,rest)=>`${welcome}${context.role!=='owner'&&!context.team?'<p class="panel">החשבון עדיין לא משויך לצוות. מנהל ראשי יכול לשייך אותו דרך מסך כוח אדם.</p>':''}
+    <div data-home><div class="dashboard-metrics">${counters.map(tile).join('')}</div>${rest}</div>`
+  if(context.role==='employee'){
+    // The leave of others is not shown to a soldier, so their page counts only what is their own.
+    const shifts=workspace.savedShifts(context,{from:today,end:today,person:account.id}).filter(shift=>shift.date===today&&shift.people.some(p=>p.id===account.id))
+    const own=requests.filter(r=>r.account_id===account.id&&r.status!=='approved').length
+    return page([['neutral','אנשים בצוות',people.length],['green','המשמרות שלי היום',shifts.length],['blue','הבקשות שלי שממתינות',own],...awaiting||context.deputy?[['amber','בקשות לטיפול',awaiting]]:[]],renderUpcoming(account,context,today,awaiting))
+  }
+  // Away today is anyone on approved leave during any part of the day.
+  const known=new Set(people.map(p=>p.id))
+  const awayOn=day=>{
+    const from=Date.parse(day),rows=workspace.approvedAbsences(account.id,context,day,day).filter(r=>known.has(r.account_id)&&r.starts<from+86400000&&r.stops>from)
+    return [...new Map(rows.map(r=>[r.account_id,r])).values()]
+  }
+  const away=awayOn(today),here=away.filter(r=>r.starts<=now&&r.stops>now).length,next=awayOn(dayAfter).length
+  const note=[away.length&&here!==away.length?`עכשיו: ${here}`:'',next?`מחר: ${next}`:''].filter(Boolean).join(' · ')
+  return page([['neutral','כלל האנשים',people.length],['green','זמינים כל היום',people.length-away.length],['blue','נעדרים היום באישור',away.length,note],['amber','בקשות לטיפול',awaiting]],
+    renderUpcoming(account,context,today,awaiting,away))
 }
 
-// Today's coverage beside the shifts that still need people. Employees see their own week.
-function renderUpcoming(account,context,today,awaiting){
-  const mine=context.role==='employee'
-  const until=new Date(Date.parse(today)+6*86400000).toISOString().slice(0,10)
-  const shifts=workspace.savedShifts(context,{from:today,end:until,person:mine?account.id:null}).filter(shift=>!mine||shift.people.some(p=>p.id===account.id))
+// What is happening now and what still needs people. Employees see their own week.
+function renderUpcoming(account,context,today,awaiting,away=[]){
+  const mine=context.role==='employee',now=Date.parse(workspace.moment()+'Z')
+  const [yesterday,until]=[-1,6].map(days=>new Date(Date.parse(today)+days*86400000).toISOString().slice(0,10))
+  const shifts=workspace.savedShifts(context,{from:yesterday,end:until,person:mine?account.id:null}).filter(shift=>(!mine||shift.people.some(p=>p.id===account.id))&&(shift.date>=today||shift.stop>now))
   const scope=mine?'personal':context.role==='owner'?'all':'team'
+  const clock=(shift,day=shift.date)=>`<bdi dir="ltr">${shiftClock(shift.start,day)}–${shiftClock(shift.stop,day)}</bdi>`
+  const names=shift=>shift.people.slice(0,6).map(p=>esc(nameInTeam(p,shift.task.team_name))).join(', ')+(shift.people.length>6?` ועוד ${shift.people.length-6}`:'')||'ללא שיבוץ'
   const row=(shift,dated)=>`<li><a class="shift-row ${teamTone(shift.task.team_id)}" href="${shiftLink(shift,{mode:'day',scope,date:shift.date})}">
-    <span class="shift-when">${dated?`<small>${shortDay.format(new Date(shift.date+'T12:00Z'))}</small>`:''}<bdi dir="ltr">${shiftClock(shift.start,shift.date)}–${shiftClock(shift.stop,shift.date)}</bdi></span>
-    <span class="shift-what"><strong>${esc(shift.task.title)}</strong><small>${mine?esc(shift.task.team_name):shift.people.slice(0,6).map(displayName).join(', ')+(shift.people.length>6?` ועוד ${shift.people.length-6}`:'')||'ללא שיבוץ'}</small></span>
-    ${mine?'':shift.missing?`<span class="status rejected">${shift.missing===1?'חסר עובד':`חסרים ${shift.missing}`}</span>`:'<span class="status approved">מאויש</span>'}</a></li>`
+    <span class="shift-when">${dated?`<small>${shortDay.format(new Date(shift.date+'T12:00Z'))}</small>`:''}${clock(shift)}</span>
+    <span class="shift-what"><strong>${esc(shift.task.title)}${!mine&&context.role==='owner'?` <span class="shift-team">${esc(shift.task.team_name)}</span>`:''}</strong><small>${mine?esc(shift.task.team_name):names(shift)}</small></span>
+    ${mine||!shift.missing?'':`<span class="status rejected">${shift.missing===1?'חסר עובד':`חסרים ${shift.missing}`}</span>`}</a></li>`
   const list=(rows,empty)=>rows.length?`<ul class="shift-list">${rows.join('')}</ul>`:`<p class="empty">${empty}</p>`
   const calendar=`/calendar?scope=${scope}`
-  if(mine)return `<section class="panel board"><div class="board-heading"><h2>המשמרות שלי בשבוע הקרוב</h2><a href="${calendar}">ללוח האישי</a></div>
-    ${list([...shifts.slice(0,6).map(shift=>row(shift,true)),shifts.length>6?`<li class="board-more"><a href="${calendar}">ועוד ${shifts.length-6} משמרות בלוח האישי</a></li>`:''].filter(Boolean),'אין לך משמרות משובצות בשבעת הימים הקרובים.')}</section>`
-  const todays=shifts.filter(shift=>shift.date===today),gaps=shifts.filter(shift=>shift.missing)
+  if(mine){
+    const ahead=shifts.filter(shift=>shift.stop>now)
+    return `<section class="panel board"><div class="board-heading"><h2>המשמרות שלי בשבוע הקרוב</h2><a href="${calendar}">ללוח האישי</a></div>
+    ${list([...ahead.slice(0,6).map(shift=>row(shift,true)),ahead.length>6?`<li class="board-more"><a href="${calendar}">ועוד ${ahead.length-6} משמרות בלוח האישי</a></li>`:''].filter(Boolean),'אין לך משמרות משובצות בשבעת הימים הקרובים.')}</section>`
+  }
+  const todays=shifts.filter(shift=>shift.date===today||shift.start<=now&&shift.stop>now)
+  const running=todays.filter(shift=>shift.start<=now&&shift.stop>now),later=todays.filter(shift=>shift.start>now),done=todays.filter(shift=>shift.stop<=now)
+  // One row for each task: who is there now and who comes next. Many tasks fold into one line for each team, so the page keeps its height.
+  const short=shift=>shift.people.slice(0,4).map(p=>esc(nameInTeam(p,shift.task.team_name))).join(', ')+(shift.people.length>4?` ועוד ${shift.people.length-4}`:'')||'ללא שיבוץ'
+  const board=[...Map.groupBy([...running,...later],shift=>shift.task.id).values()].map(([first,...rest])=>
+    ({first,next:rest.find(shift=>shift.start>=first.stop),missing:first.missing,active:first.start<=now}))
+  const taskRow=({first,next,missing},inTeam)=>`<li><a class="shift-row ${teamTone(first.task.team_id)}" href="${shiftLink(first,{mode:'day',scope,date:first.date})}">
+    <span class="shift-when">${clock(first)}</span>
+    <span class="shift-what"><strong>${esc(first.task.title)}${context.role==='owner'&&!inTeam?` <span class="shift-team">${esc(first.task.team_name)}</span>`:''}</strong><small>${short(first)}</small>
+      ${next?`<small class="shift-next">אחר כך, ב־<bdi>${shiftClock(next.start,next.date)}</bdi>: ${short(next)}${next.missing?` · <b>${next.missing===1?'חסר עובד':`חסרים ${next.missing}`}</b>`:''}</small>`:''}</span>
+    ${missing?`<span class="status rejected">${missing===1?'חסר עובד':`חסרים ${missing}`}</span>`:''}</a></li>`
+  const taskList=(items,inTeam)=>`<ul class="shift-list">${items.map(item=>taskRow(item,inTeam)).join('')}</ul>`
+  const parts=(items,inTeam=false)=>[['עכשיו',items.filter(item=>item.active)],['מתחילות בהמשך היום',items.filter(item=>!item.active)]]
+    .map(([title,items])=>items.length?`<h3 class="board-part">${title}</h3>${taskList(items,inTeam)}`:'').join('')
+  const teamFold=items=>{
+    const {task}=items[0].first,active=items.filter(item=>item.active),missing=items.reduce((sum,{first,next})=>sum+first.missing+(next?.missing||0),0)
+    const present=active.reduce((sum,{first})=>sum+first.people.length,0)
+    return `<details class="board-team ${teamTone(task.team_id)}"><summary><span class="shift-what"><strong>${esc(task.team_name)}</strong><small>${active.length?`${active.length===1?'משימה אחת פעילה':`${active.length} משימות פעילות`} עכשיו, ${present===1?'אדם אחד':present+' אנשים'} במשמרת`:'אין משימה פעילה עכשיו'}${items.length>active.length?` · עוד ${items.length-active.length} בהמשך היום`:''}</small></span>${missing?`<span class="status rejected">${missing===1?'חסר עובד':`חסרים ${missing}`}</span>`:''}</summary>${parts(items,true)}</details>`
+  }
+  const byTeam=[...Map.groupBy(board,({first})=>first.task.team_id).values()].sort((a,b)=>a[0].first.task.team_id-b[0].first.task.team_id)
+  const ended=new Set(done.map(shift=>shift.task.id)).difference(new Set(board.map(({first})=>first.task.id))).size
+  const todayBoard=board.length<=6?parts(board):byTeam.length>1?byTeam.map(teamFold).join(''):
+    parts(board.slice(0,5))+`<details class="board-fold"><summary>עוד משימות היום · ${board.length-5}</summary>${taskList(board.slice(5))}</details>`
+  const gaps=shifts.filter(shift=>shift.missing&&shift.stop>now&&shift.date>=yesterday)
+  // One row for each task and day, so that a task with many gaps does not push the others off the list.
+  const byDay=[...Map.groupBy(gaps,shift=>shift.date+' '+shift.task.id).values()]
+  const gapRow=items=>{
+    const [first]=items,missing=items.reduce((sum,shift)=>sum+shift.missing,0)
+    const href=items.length===1?shiftLink(first,{mode:'day',scope,date:first.date}):esc('/calendar?'+new URLSearchParams({mode:'day',scope:context.role==='owner'?'team-'+first.task.team_id:scope,date:first.date}))
+    return `<li><a class="shift-row ${teamTone(first.task.team_id)}" href="${href}"><span class="shift-when">${shortDay.format(new Date(first.date+'T12:00Z'))}</span>
+      <span class="shift-what"><strong>${esc(first.task.title)}${context.role==='owner'?` <span class="shift-team">${esc(first.task.team_name)}</span>`:''}</strong><small>${items.slice(0,3).map(shift=>clock(shift)).join(', ')}${items.length>3?` ועוד ${items.length-3}`:''}</small></span>
+      <span class="status rejected">${missing===1?'חסר עובד':`חסרים ${missing}`}</span></a></li>`
+  }
   const pending=awaiting?`<li><a class="shift-row" href="/requests?filter=pending"><span class="shift-what"><strong>בקשות היעדרות לטיפול</strong><small>ממתינות להחלטה שלך</small></span><span class="status review">${awaiting}</span></a></li>`:''
-  return `<div class="home-columns"><section class="panel board"><div class="board-heading"><h2>משמרות היום</h2><a href="${calendar}&amp;mode=day">ללוח היומי</a></div>
-      ${list(todays.map(shift=>row(shift,false)),'אין משמרות מתוכננות להיום.')}</section>
-    <section class="panel board"><div class="board-heading"><h2>דורש טיפול בשבוע הקרוב</h2>${gaps.length?`<a href="${calendar}">ללוח השבועי</a>`:''}</div>
-      ${list([pending,...gaps.slice(0,6).map(shift=>row(shift,true)),gaps.length>6?`<li class="board-more">ועוד ${gaps.length-6} משמרות עם חוסר בלוח</li>`:''].filter(Boolean),'כל המשמרות בשבוע הקרוב מאוישות ואין בקשות פתוחות.')}</section></div>`
+  const dayOf=value=>new Date(value).toISOString().slice(0,10)
+  const shortDate=day=>`<bdi>${+day.slice(8)}.${+day.slice(5,7)}</bdi>`
+  const awayRow=r=>`<li><div class="shift-row ${teamTone(r.team_id)}"><span class="shift-what"><strong>${displayName(r)}${context.role==='owner'?` <span class="shift-team">${esc(r.team_name)}</span>`:''}</strong>
+      <small>${r.starts>now?`יציאה היום ב־<bdi>${shiftClock(r.starts,today)}</bdi>`:r.stops<=now?`חזרה היום ב־<bdi>${shiftClock(r.stops,today)}</bdi>`:`חזרה ${dayOf(r.stops)===today?'היום':shortDay.format(new Date(dayOf(r.stops)+'T12:00Z'))} ב־<bdi>${shiftClock(r.stops,dayOf(r.stops))}</bdi>`}</small></span></div></li>`
+  const awayBoard=away.length?`<section class="panel board"><div class="board-heading"><h2>נעדרים היום</h2><span class="muted">${shortDay.format(new Date(today+'T12:00Z'))}</span></div>
+      <ul class="shift-list">${away.slice(0,5).map(awayRow).join('')}</ul>${away.length>5?`<details class="board-fold"><summary>עוד נעדרים · ${away.length-5}</summary><ul class="shift-list">${away.slice(5).map(awayRow).join('')}</ul></details>`:''}</section>`:''
+  return `<div class="home-columns"><div class="home-side"><section class="panel board"><div class="board-heading"><h2>משמרות היום</h2><a href="${calendar}&amp;mode=day">ללוח היומי</a></div>
+      ${todayBoard||(ended?'':'<p class="empty">אין משמרות מתוכננות להיום.</p>')}${ended?`<p class="board-more">${ended===1?'משימה אחת כבר הסתיימה':`${ended} משימות כבר הסתיימו`} להיום</p>`:''}</section>${awayBoard}</div>
+    <section class="panel board"><div class="board-heading"><h2>דורש טיפול בשבוע הקרוב <small>${shortDate(today)} עד ${shortDate(until)}</small></h2>${gaps.length?`<a href="${calendar}">ללוח השבועי</a>`:''}</div>
+      ${list([pending,...byDay.slice(0,5).map(gapRow),byDay.length>5?`<li class="board-more">ועוד ${byDay.slice(5).flat().length} משמרות עם חוסר בלוח</li>`:''].filter(Boolean),'כל המשמרות בשבוע הקרוב מאוישות ואין בקשות פתוחות.')}</section></div>`
 }
 
 const shortDay=new Intl.DateTimeFormat('he-IL',{weekday:'short',day:'numeric',month:'numeric',timeZone:'UTC'})
@@ -498,8 +571,8 @@ function renderExceptions(account,context,params,team){
     const times=timeSpan(...[start,stop].map(value=>new Date(value).toISOString().slice(0,16)))
     const away=new Set(absences.filter(item=>item.team_id===person.team_id&&item.starts<stop&&item.stops>start).map(item=>item.account_id)).size
     const reason=!away?'':away===1?' אדם אחד מהצוות בהיעדרות בזמן הזה.':` ${away} אנשים מהצוות בהיעדרות בזמן הזה.`
-    return row(approval?'approved':'bad',person,kind==='stretch'?`${inHours(length/3600000)} שעות ברצף · ${times}`:length?`רק ${inHours(length/3600000)} שעות מנוחה · ${times}`:`אין מנוחה בין משמרות · ${timeSpan(...[start,start].map(value=>new Date(value).toISOString().slice(0,16))).replace(/–[\d:]+/,'')}`,
-      (kind==='stretch'?`הגבול הרגיל בצוות הוא ${limit/3600000} שעות, כולל כוננות.`:`בין משמרות פעילות צריך ${limit/3600000} שעות מנוחה.`)+reason+(approval?` אושר${approval.by?' על ידי '+esc(approval.by):''}, ${recentStamp(approval.created_at,workspace.moment())}.`:''),
+    return row(approval?'approved':'bad',person,kind==='stretch'?`${inHours(length/3600000)} שעות ברצף`:length?`רק ${inHours(length/3600000)} שעות מנוחה`:'אין מנוחה בין משמרות',
+      `${kind==='stretch'||length?times:timeSpan(...[start,start].map(value=>new Date(value).toISOString().slice(0,16))).replace(/–[\d:]+/,'')} · ${kind==='stretch'?`הרגיל: עד ${limit/3600000} שעות, כולל כוננות.`:`צריך לפחות ${limit/3600000} שעות.`}`+reason+(approval?` אושר${approval.by?' על ידי '+esc(approval.by):''}, ${recentStamp(approval.created_at,workspace.moment())}.`:''),
       '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח',{solve:kind,person:person.id,start},item)
   }
   const names={night:'שעות פעילות בלילה',active:'שעות פעילות'}
@@ -623,7 +696,7 @@ function renderWorkload(account,context,params){
     if(!duty.has(id))return ''
     const {limit,least,members,passed}=duty.get(id),inHours=ms=>`<bdi>${hours.format(ms/3600000)}</bdi>`
     const row=(label,values,bad,note)=>values.length?`<tr${bad?' class="is-uneven"':''}><th scope="row">${label}</th><td>${inHours(Math.min(...values))}</td><td>${inHours(Math.max(...values))}</td><td>${note}</td></tr>`:''
-    return row('הרצף הארוך ביותר, כולל כוננות',members.map(member=>member.longest),passed.length,passed.length?`מעל ${limit/3600000} שעות, כדי שלא יישאר מקום ריק: ${longList(passed)}`:`עד ${limit/3600000} שעות, לפי הגבול`)+
+    return row('הרצף הארוך ביותר, כולל כוננות',members.map(member=>member.longest),passed.length,passed.length?`${passed.length===1?'רצף אחד':passed.length+' רצפים'} מעל ${limit/3600000} שעות, כדי שלא יישאר מקום ריק`:`עד ${limit/3600000} שעות, לפי הגבול`)+
       row('החופש הקצר ביותר בין רצפים',members.map(member=>member.off).filter(off=>off!==null),false,`לפחות ${least/3600000} שעות`)
   }
   const balanceTable=(id,members)=>{
@@ -632,8 +705,9 @@ function renderWorkload(account,context,params){
     const value=number=>`<bdi>${hours.format(number)}</bdi>`
     const note=({kind,low,high,even})=>kind==='night'&&!high?`אין משמרות פעילות בין <bdi dir="ltr">${nightStartClock}</bdi> ל־<bdi dir="ltr">${nightEndClock}</bdi>`:
       high-low<0.01?'שווה בין כולם':even?'הפער הוא לכל היותר משמרת אחת':
-        outside.has(id)?'פער גדול ממשמרת אחת. יש היעדרויות או פעילויות בתקופה':'פער גדול ממשמרת אחת'
-    return `<table class="workspace-hours wl-balance"><caption>איזון בצוות</caption><thead><tr><th scope="col">מה נבדק</th><th scope="col">הכי מעט לאדם</th><th scope="col">הכי הרבה לאדם</th><th scope="col">הסבר</th></tr></thead>
+        'פער גדול ממשמרת אחת'
+    const reason=outside.has(id)&&measures.some(item=>!item.even&&item.high-item.low>=0.01)?'<small>בתקופה הזו יש היעדרויות או פעילויות, והן הסיבה הרגילה לפערים.</small>':''
+    return `<table class="workspace-hours wl-balance"><caption>איזון בצוות${reason}</caption><thead><tr><th scope="col">מה נבדק</th><th scope="col">הכי מעט לאדם</th><th scope="col">הכי הרבה לאדם</th><th scope="col">הסבר</th></tr></thead>
       <tbody>${measures.map(item=>`<tr${item.even?'':' class="is-uneven"'}><th scope="row">${esc(item.label)}</th><td>${value(item.low)}</td><td>${value(item.high)}</td><td>${note(item)}</td></tr>`).join('')}${dutyRows(id)}</tbody></table>`
   }
   const replanForm=id=>personal||!context.rights?.includes('staff')||!oneShift.has(id)?'':`<details class="wl-replan"><summary>תכנון מחדש של המשמרות הבאות</summary>
@@ -794,12 +868,6 @@ function renderEvents(context,params,proposal){
   return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
 }
 
-// Names and hours of people who pass the usual limit.
-function longList(passed) {
-  return passed.slice(0,4).map(({person,start,stop})=>`${displayName(person)} (${dateSpan(new Date(start).toISOString().slice(0,10))}, ${hours.format((stop-start)/3600000)} שעות)`).join(', ')+
-    (passed.length>4?` ועוד ${passed.length-4}`:'')
-}
-
 // Tells a manager why places are open and which changes would close them. The changes are only offered.
 function renderGaps(context,params) {
   if(!context.rights.includes('staff'))return ''
@@ -816,9 +884,15 @@ function renderGaps(context,params) {
     return '/calendar?'+esc(String(query))
   }
   const chosen=teams.find(row=>params?.get('why')===String(row.team_id))
-  return `<section class="panel gap-advice" aria-label="מקומות פנויים"><ul>${teams.map(row=>
-    `<li><span class="team-chip ${teamTone(row.team_id)}">${esc(row.team_name)}</span> <span><strong class="line-gap">${count(row)}</strong> במשמרות הקרובות</span> <a href="${link(row)}">למה, ומה יסגור את זה?</a></li>`).join('')}${long.map(([id,{limit,passed}])=>
-    `<li><span class="team-chip ${teamTone(id)}">${esc(passed[0].person.team_name)}</span> <span>${passed.length===1?'רצף אחד':passed.length+' רצפים'} של יותר מ־${limit/3600000} שעות, כדי שלא יישאר מקום ריק: ${longList(passed)}</span></li>`).join('')}</ul></section>`+
+  const longs=new Map(long),names=new Map([...teams.map(row=>[row.team_id,row.team_name]),...long.map(([id,{passed}])=>[id,passed[0].person.team_name])])
+  const mayOpen=context.role==='owner'||context.rights.includes('workload')
+  const line=([id,name])=>{
+    const row=teams.find(row=>row.team_id===id),{limit,passed=[]}=longs.get(id)||{}
+    const stretches=passed.length&&`${passed.length===1?'רצף אחד':passed.length+' רצפים'} של יותר מ־${limit/3600000} שעות`
+    return `<li><span class="team-chip ${teamTone(id)}">${esc(name)}</span>${row?`<span><strong class="line-gap">${count(row)}</strong> במשמרות הקרובות</span> <a href="${link(row)}">למה, ומה יסגור את זה?</a>`:''}
+      ${stretches?`<span>${stretches}</span>${mayOpen?` <a href="/workload${context.role==='owner'?`?scope=team-${id}`:''}#exceptions">מי, ומה אפשר לעשות?</a>`:''}`:''}</li>`
+  }
+  return `<section class="panel gap-advice" aria-label="מקומות פנויים"><ul>${[...names].map(line).join('')}</ul></section>`+
     (chosen?renderGapReasons(chosen,count(chosen),'/calendar?'+esc(String(back))):'')
 }
 
@@ -906,7 +980,7 @@ function renderRequests(account,context,params){
     const steps=workspace.history(r.id),advice=r.cancelled||over?null:requestAdvice(r.status,steps)
     const history=requestSteps(steps).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
     const next=workspace.waitingFor(r)
-    const waiting=!next?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
+    const waiting=!next||mine(r)?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
     const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
     const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
     const status=r.cancelled?'cancelled':r.status
@@ -915,13 +989,13 @@ function renderRequests(account,context,params){
     // What the team's manager thinks and what approving would do are what the decision rests on, so both show without opening the row.
     const adviceLine=advice?`<span class="request-advice${advice.by?'':' is-missing'}">${advice.by?icon('approved'):''}<strong>${advice.text}</strong>${advice.by?` <span>${esc(advice.by)}</span> <small>${recentStamp(advice.at,now)}</small>`:''}</span>`:''
     const soon=mine(r)&&!over&&Date.parse(r.leaves_at+'Z')-Date.parse(now+'Z')<=2*86400000
+    const ended=r.cancelled||['rejected','rejected_initial'].includes(r.status)
     const opened=r.id===openId||groups.mine.length===1&&groups.mine[0]===r
     return `<li><article class="request" id="request-${r.id}"><details class="request-card"${opened?' open':''}><summary class="request-row">
       <span class="request-dates">${leavePoint('יציאה',r.leaves_at,now)} ${leavePoint('חזרה',r.returns_at,now)}</span>
-      <span class="request-who"><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong>${showTeam?` <span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span>`:''}</span>
-      <span class="request-until${soon?' is-soon':''}">${r.cancelled||['rejected','rejected_initial'].includes(r.status)?'':untilLeave(r,now)}</span>
-      <span class="request-state"><span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span></span>${adviceLine||result?`<span class="request-basis">${adviceLine}${result}</span>`:''}</summary>
-      <div class="request-body"><p class="request-reason">${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect">${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</div></details></article></li>`
+      <span class="request-who"><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong>${showTeam?` <span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span>`:''}${ended?'':`<small class="request-until${soon?' is-soon':''}">${untilLeave(r,now)}</small>`}</span>
+      <span class="request-basis">${mine(r)&&!over&&(adviceLine||result)?'':`<span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span>`}${adviceLine}${result}</span></summary>
+      <div class="request-body"><p class="request-reason"><span>סיבה:</span> ${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect">${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</div></details></article></li>`
   }
   const titles={mine:'מחכות להחלטה שלך',others:context.role==='employee'?'מחכות להחלטה':'מחכות להחלטה של אחרים',ahead:'מאושרות, עוד לא הסתיימו'}
   const kinds=Object.keys(titles)

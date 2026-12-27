@@ -3,7 +3,7 @@ import { escapeHtml as escape } from './workspace-layout.mjs'
 import { parseDateInput } from './date-time-input.mjs'
 import { pageSize, searchFrom } from './people-lists.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
-import { absenceTimes, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
+import { absenceTimes, clockStamp, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
 
 const millisPerDay=86400000
 const dateKey=day=>day.toISOString().slice(0,10)
@@ -20,6 +20,7 @@ const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'long',timeZone:'UTC'})
 const weekdayLetter=new Intl.DateTimeFormat('he-IL',{weekday:'narrow',timeZone:'UTC'})
 const monthShort=new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'})
 const monthTitle=new Intl.DateTimeFormat('he-IL',{month:'long',year:'numeric',timeZone:'UTC'})
+const awayDay=new Intl.DateTimeFormat('he-IL',{weekday:'short',day:'numeric',month:'numeric',timeZone:'UTC'})
 const dayTitle=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'})
 const monthCellLimit=5
 // When night starts and ends. Planning, the workload report and the text beside its night hours all use this.
@@ -495,7 +496,7 @@ const localClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',hour
 const missingLabel=count=>count===1?'חסר מקום אחד':`חסרים ${count} מקומות`
 const fullName=person=>person.first_name+' '+person.last_name
 // Some teams register the team as everyone's last name. Repeating it in every shift only hides the other names.
-const nameInTeam=(person,team)=>person.last_name===team&&person.first_name?person.first_name:fullName(person)
+export const nameInTeam=(person,team=person.team_name)=>person.last_name===team&&person.first_name?person.first_name:fullName(person)
 // How many lines the names of a row need in a lane of this width, so that nobody is cut off.
 function nameLines(items,laneWidth){
   let most=2
@@ -505,7 +506,9 @@ function nameLines(items,laneWidth){
     for(const person of shift.people){
       const width=(nameInTeam(person,task.team_name).length+2)*6.3
       if(used&&used+width>room){lines++;used=0}
-      used+=width
+      // In a short shift one long name takes several lines.
+      if(width>room&&room>0){lines+=Math.ceil(width/room)-1;used=room}
+      else used+=width
     }
     most=Math.max(most,lines)
   }
@@ -541,7 +544,7 @@ function renderWeekOverview({days,rows,eventsOn,absencesOn,dayHref,todayKey,show
 }
 
 // One day along a 24 hour axis. Tasks that run at the same time are one above the other, with the people inside.
-function renderDayLine({date,rows,eventsOn,absencesOn,shiftHref,todayKey,selected,showTeam,hidden,viewer}){
+function renderDayLine({date,rows,eventsOn,absencesOn,away,shiftHref,todayKey,selected,showTeam,hidden,viewer}){
   const present=rows.filter(row=>row.days.has(date)),events=eventsOn(date),absences=absencesOn(date)
   const missing=present.flatMap(row=>row.days.get(date)).reduce((sum,{shift})=>sum+(shift?.missing||0),0)
   const block=(task,{window,shift})=>{
@@ -549,10 +552,11 @@ function renderDayLine({date,rows,eventsOn,absencesOn,shiftHref,todayKey,selecte
     if(!shift)return `<li class="is-open" style="${onLine(window)}"><div>${time}<small>שיבוץ טרם הופעל</small></div></li>`
     const names=shift.people.slice(0,pageSize).map(p=>`<span${p.id===viewer?' class="is-me"':''}>${escape(nameInTeam(p,task.team_name))}</span>`)
     const others=shift.people.length-names.length
+    const mark=away.mark(shift)
     if(others>0)names.push(`<span>ועוד ${others}</span>`)
     const title=[window.join('–'),escape(task.title),[...shift.people.slice(0,pageSize).map(p=>escape(fullName(p))),...others>0?['ועוד '+others]:[]].join(', ')||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · ')
-    return `<li class="workspace-shift-card${shift.missing?' has-gap':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
-      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span></a></li>`
+    return `<li class="workspace-shift-card${shift.missing?' has-gap':''}${mark?' has-away':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
+      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span></a>${mark}</li>`
   }
   const now=date===todayKey?`<span class="line-now" style="--from:${+(minuteOfDay(localClock.format(new Date()))/14.4).toFixed(2)}%" title="עכשיו"></span>`:''
   const extra=(label,items)=>items.length?`<div class="line-row line-extra"><div class="line-task"><strong>${label}</strong></div><ul>${items.join('')}</ul></div>`:''
@@ -563,7 +567,41 @@ function renderDayLine({date,rows,eventsOn,absencesOn,shiftHref,todayKey,selecte
     ${extra('פעילויות',events.map(event=>{
       const waiting=event.my_reply==='pending',sameDay=event.start_at.slice(0,10)===event.end_at.slice(0,10)
       return `<li class="line-chip workspace-one-off ${teamTone(event.team_id)}">${sameDay?`<bdi dir="ltr">${event.start_at.slice(11)}–${event.end_at.slice(11)}</bdi>`:timeSpan(event.start_at,event.end_at)} <strong>${escape(event.title)}</strong>${waiting?' <a href="/notifications">מענה לזימון</a>':''}</li>`
-    }))}${extra('היעדרויות',absences.map(item=>`<li class="line-chip workspace-absence">${escape(item.first_name+' '+item.last_name)} · ${absenceTimes(item)}</li>`))}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
+    }))}${extra('היעדרויות',[...absences.slice(0,8).map(item=>away.chip(item,date)),...absences.length>8?[`<li class="line-chip">ועוד ${absences.length-8}</li>`]:[]])}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
+}
+
+// A small dot in a shift says that someone of the team is on approved leave at that time. The note behind it says who, when and why.
+// Shifts with the same people away share one note.
+function awayNotes(absences,reasons){
+  const notes=new Map()
+  const noteFor=people=>{
+    const key='away-'+people.map(item=>item.id).join('-')
+    if(!notes.has(key)){
+      const point=(label,stamp)=>{
+        const [day,time]=clockStamp(stamp).split('T')
+        return `<span>${label}: ${awayDay.format(asDate(day))}, <bdi>${time}</bdi></span>`
+      }
+      notes.set(key,`<div class="away-note" id="${key}" popover role="note"><h4>${people.length===1?'ביציאה מאושרת':`${people.length} ביציאה מאושרת`}</h4><ul>${people.slice(0,6).map(item=>{
+        const name=escape(fullName(item)),reason=reasons.get(item.id)
+        return `<li class="${teamTone(item.team_id)}"><strong>${reasons.has(item.id)?`<a href="/requests?open=${item.id}#request-${item.id}">${name}</a>`:name}</strong>${point('יציאה',item.leaves_at)}${point('חזרה',item.returns_at)}${reason?`<span class="away-reason">סיבה: ${escape(reason)}</span>`:''}</li>`
+      }).join('')}</ul>${people.length>6?`<p>ועוד ${people.length-6}</p>`:''}</div>`)
+    }
+    return key
+  }
+  const label=people=>people.length===1?`${escape(fullName(people[0]))} ביציאה מאושרת`:`${people.length} מהצוות ביציאה מאושרת`
+  return {
+    mark(shift){
+      const people=absences.filter(item=>item.team_id===shift.task.team_id&&item.starts<shift.stop&&item.stops>shift.start)
+      return people.length?`<button type="button" class="away-dot" popovertarget="${noteFor(people)}" aria-label="${label(people)}"></button>`:''
+    },
+    chip(item,date){
+      const from=Date.parse(date),until=from+86400000,clock=value=>new Date(value).toISOString().slice(11,16)
+      const starts=item.starts>from,stops=item.stops<until
+      const when=starts&&stops?`<bdi dir="ltr">${clock(item.starts)}–${clock(item.stops)}</bdi>`:starts?`מ־<bdi>${clock(item.starts)}</bdi>`:stops?`עד <bdi>${clock(item.stops)}</bdi>`:'כל היום'
+      return `<li><button type="button" class="line-chip away-chip" popovertarget="${noteFor([item])}">${escape(fullName(item))} · ${when}</button></li>`
+    },
+    all:()=>[...notes.values()].join('')
+  }
 }
 
 export function renderWorkspaceCalendar(workspace,account,context,params) {
@@ -626,6 +664,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     </form></details>`:''}${changeLog}</dialog>`:''
   const events=personal?workspace.personalEvents(context,startKey,endKey):workspace.events(context,startKey,endKey).filter(belongs)
   const absences=workspace.approvedAbsences(account.id,personal?{role:'employee'}:context,startKey,endKey).filter(belongs)
+  // The reason is shown only to whoever sees it in the requests page.
+  const marks=awayNotes(absences,new Map(absences.length?workspace.requests(account.id,context).map(r=>[r.id,r.reason]):[]))
   const href=day=>`/calendar?mode=${mode}&amp;scope=${scope}&amp;date=${dateKey(day)}`
   const periods={day:'יומי',week:'שבועי',month:'חודשי',range:'טווח תאריכים'}
   const stepLabels={day:['היום הקודם','היום הבא'],week:['השבוע הקודם','השבוע הבא'],month:['החודש הקודם','החודש הבא']}[mode]
@@ -676,8 +716,8 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     const dates=[],todayKey=dateKey(current)
     for(let day=start;day<=end;day=plus(day,1))dates.push(dateKey(day))
     const eventsOn=date=>events.filter(event=>event.start_at<dateKey(plus(asDate(date),1))+'T00:00'&&event.end_at>date+'T00:00')
-    const absencesOn=date=>absences.filter(item=>item.start_date<=date&&date<=item.end_date)
-    const shared={eventsOn,absencesOn,todayKey}
+    const absencesOn=date=>absences.filter(item=>item.starts<Date.parse(date)+86400000&&item.stops>Date.parse(date))
+    const shared={eventsOn,absencesOn,todayKey,away:marks}
     const dayLine=(date,rows,hidden)=>renderDayLine({...shared,date,rows,hidden,selected,viewer:account.id,showTeam:owner&&!team,
       shiftHref:shift=>shiftLink(shift,{...Object.fromEntries(viewParams),date:shift.date})})
     if(mode==='day')return `<div class="schedule-board">${dayLine(startKey,taskRows(dates,itemsFor),false)}</div>`
@@ -692,7 +732,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const isEmpty=!(shiftsByDay.size||!personal&&tasks.some(task=>!task.headcount&&task.end_date>=startKey)||events.length||absences.length)
   return `<section class="panel view-filters calendar-filters">${toolbar}${controls}</section>${legend}${editor}
     ${invalid?'<p class="formError" role="alert">בחרו טווח תאריכים תקין של עד 366 ימים.</p>':''}
-    ${isEmpty?'<p class="panel empty">אין פריטים בלוח בטווח הזה.</p>':''}${mode==='week'&&!compact&&!isEmpty?`<nav class="day-strip" aria-label="מעבר ליום בשבוע">${strip.join('')}</nav>`:''}${compact||personal&&mode!=='month'&&isEmpty?isEmpty?'':board():`<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`}`
+    ${isEmpty?'<p class="panel empty">אין פריטים בלוח בטווח הזה.</p>':''}${mode==='week'&&!compact&&!isEmpty?`<nav class="day-strip" aria-label="מעבר ליום בשבוע">${strip.join('')}</nav>`:''}${compact||personal&&mode!=='month'&&isEmpty?isEmpty?'':board():`<div class="workspace-week-scroll" tabindex="0" role="region" aria-label="לוח זמנים"><div class="workspace-week workspace-calendar-${mode}">${blank}${days.join('')}</div></div>`}${marks.all()}`
 }
 
 export function workloadTotals(workspace,account,context,first,last,team){

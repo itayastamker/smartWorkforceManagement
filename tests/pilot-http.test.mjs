@@ -297,7 +297,7 @@ test('a blank workspace can appoint a manager and complete the leave and event c
   assert.equal((await request('/requests',employee.cookie,{start:'2090-04-05',end:'2090-04-06',reason:'Test course'})).status,303)
   assert.equal((await request('/requests/review',lead.cookie,{requestId:1,decision:'forward'})).status,303)
   assert.equal((await request('/requests/review',owner,{requestId:1,decision:'approve'})).status,303)
-  assert.match((await request('/overview',owner)).html,/אנשים נעדרים באישור<\/small><strong>0/)
+  assert.match((await request('/overview',owner)).html,/נעדרים היום באישור<\/small><strong>0/)
   const event={team:1,title:'Workshop meeting',start:'2090-04-07',end:'2090-04-07',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:employee.id,inviteOwner:'1',needed:2}
   assert.equal((await request('/events',lead.cookie,event)).status,303)
   for(const cookie of [owner,employee.cookie])assert.match((await request('/activity-alerts',cookie)).html,/זימונים שממתינים/)

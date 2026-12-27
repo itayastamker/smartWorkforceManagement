@@ -135,6 +135,81 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
+// The note of who is away opens beside its dot: while the mouse is on it, or until the next click or tap.
+const awayMarks='[popovertarget^="away-"]'
+if(document.querySelector(awayMarks)){
+  let opened=null,pinned=false,timer
+  const close=()=>{
+    clearTimeout(timer)
+    if(!opened)return
+    opened.mark.classList.remove('is-open')
+    if(opened.note.matches(':popover-open'))opened.note.hidePopover()
+    opened=null
+    pinned=false
+  }
+  const show=mark=>{
+    if(opened?.mark===mark)return
+    close()
+    const note=document.getElementById(mark.getAttribute('popovertarget'))
+    note.showPopover()
+    const at=mark.getBoundingClientRect(),{width,height}=note.getBoundingClientRect(),gap=4,edge=8
+    const left=Math.min(Math.max(edge,at.left+at.width/2-width/2),document.documentElement.clientWidth-width-edge)
+    const below=at.bottom+gap
+    Object.assign(note.style,{inset:'auto',margin:'0',left:left+'px',top:(below+height+edge>innerHeight&&at.top-gap-height>=edge?at.top-gap-height:below)+'px'})
+    mark.classList.add('is-open')
+    opened={mark,note}
+  }
+  // The mouse may cross from the dot to the note, to follow the link in it.
+  document.addEventListener('pointerover',event=>{
+    if(event.pointerType!=='mouse')return
+    const mark=event.target.closest?.(awayMarks)
+    if(mark){
+      clearTimeout(timer)
+      if(!pinned&&opened?.mark!==mark)timer=setTimeout(()=>show(mark),90)
+    }else if(opened?.note.contains(event.target))clearTimeout(timer)
+    else if(!pinned){
+      clearTimeout(timer)
+      if(opened)timer=setTimeout(close,180)
+    }
+  })
+  document.addEventListener('click',event=>{
+    const mark=event.target.closest(awayMarks)
+    if(!mark)return
+    event.preventDefault()
+    if(opened?.mark===mark&&pinned)return close()
+    show(mark)
+    pinned=true
+  })
+  // Escape or a click elsewhere closes the note itself.
+  document.addEventListener('toggle',event=>{if(event.newState==='closed'&&opened?.note===event.target)close()},true)
+  window.addEventListener('scroll',close,{passive:true,capture:true})
+}
+// The home page speaks of this moment, so a page that stays open is brought up to date.
+const home=document.querySelector('[data-home]')
+if(home){
+  const refreshHome=async()=>{
+    if(document.hidden)return
+    try{
+      const response=await fetch('/overview',{cache:'no-store'})
+      if(!response.ok)return
+      const page=new DOMParser().parseFromString(await response.text(),'text/html'),next=page.querySelector('[data-home]')
+      if(!next)return
+      const label=fold=>fold.querySelector('summary strong')?.textContent||fold.className
+      const open=new Set([...home.querySelectorAll('details[open]')].map(label))
+      for(const fold of next.querySelectorAll('details'))fold.open=open.has(label(fold))
+      // Whoever is on a link or a fold stays on it.
+      const place=element=>element.matches('summary')?label(element.parentElement):element.getAttribute('href'),spots='a,summary'
+      const focused=home.contains(document.activeElement)&&document.activeElement.matches(spots)?place(document.activeElement):null
+      home.innerHTML=next.innerHTML
+      if(focused)[...home.querySelectorAll(spots)].find(element=>place(element)===focused)?.focus({preventScroll:true})
+      const line=document.querySelector('.today-line'),now=page.querySelector('.today-line')
+      if(line&&now)line.innerHTML=now.innerHTML
+    }catch{ /* The last numbers stay until the connection is back. */ }
+  }
+  setInterval(refreshHome,60000)
+  document.addEventListener('visibilitychange',refreshHome)
+  window.addEventListener('pageshow',event=>{if(event.persisted)refreshHome()})
+}
 // The week board already holds every day, so choosing one needs no page load.
 const weekBoard=document.querySelector('[data-week-board]')
 weekBoard?.querySelector('.week-overview').addEventListener('click',event=>{
