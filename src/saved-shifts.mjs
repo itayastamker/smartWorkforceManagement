@@ -6,7 +6,13 @@ import { absenceSpan, allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks
 
 // Schedule times are local wall-clock values stored as if they were UTC.
 const wallClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'medium'})
-export const localNow=(now=Date.now())=>Date.parse(wallClock.format(now).replace(' ','T')+'Z')
+const wallTime=now=>Date.parse(wallClock.format(now).replace(' ','T')+'Z')
+// When summer time ends, the clock shows one hour twice. The second time counts as the end of that hour, because a shift
+// that has started must not become a coming one again.
+export function localNow(now=Date.now()) {
+  const local=wallTime(now)
+  return wallTime(now-3600000)===local?Math.floor(local/3600000)*3600000+3599999:local
+}
 
 const everything={role:'owner'}
 const keyOf=row=>`${row.task_id}:${row.starts}:${row.stops}`
@@ -102,7 +108,8 @@ export function savedShifts(db,workspace,clock) {
   }
   // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
   const prepared=new Map()
-  let latest=null,made=null,ready=null
+  // The last few plans that changes were shown with. A change that waits for a confirmation needs the same plan again.
+  let latest=null,made=null,ready=null,recent=[]
   // Runs a change and returns the plans it needed, for "withPlans" on the real database.
   function collectPlans(change) {
     made=[]
@@ -112,6 +119,7 @@ export function savedShifts(db,workspace,clock) {
   // Runs a change with plans made in advance. If it needs any other plan it stops with PlanMissing.
   function withPlans(plans,change) {
     ready=plans
+    recent=[...new Map([...plans,...recent].map(plan=>[plan.key,plan])).values()].slice(0,8)
     try{return change()}
     finally{ready=null}
   }
@@ -126,12 +134,13 @@ export function savedShifts(db,workspace,clock) {
     const own=new Set(tasks.map(task=>String(task.id))),hours=[...fixed].filter(([key])=>own.has(key.split(':')[0]))
     const last=tasks.reduce((latest,task)=>task.end_date>latest?task.end_date:latest,''),until=last<end?last:end
     const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),until,settled,mine(locked),mine(previous),hours])).digest('hex')
-    const known=[...ready||[],...prepared.values()].find(plan=>plan.key===key)
+    const known=[...ready||[],...made||[],...recent,...prepared.values()].find(plan=>plan.key===key)
     if(known){
+      latest=known
       const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
       return known.shifts.map(shift=>({...shift,task:byTask.get(shift.task),people:shift.people.map(id=>byId.get(id))}))
     }
-    if(ready)throw new PlanMissing('A plan is missing')
+    if(ready)throw new PlanMissing([...teams])
     const planned=planShifts(tasks,people,...rest)
     latest={key,shifts:planned.map(shift=>({...shift,task:shift.task.id,people:shift.people.map(person=>person.id)}))}
     made?.push(latest)

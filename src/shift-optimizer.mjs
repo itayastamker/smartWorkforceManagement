@@ -20,7 +20,7 @@ export const openCost=shifts=>shifts.reduce((sum,shift)=>sum+shift.missing*costO
 // Improves a finished plan without breaking a rule: first fewer open places, then a more even load.
 // All limits are counted in steps, not in time, so the same input always gives the same plan.
 function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadOf},{steps,known,settled,soon,relax,deep=false,effort,mix=1}) {
-  const {clashes,inTheWay,limits,resting,follows}=rules
+  const {clashes,inTheWay,limits,resting,follows,conflicts}=rules
   const team=[...candidates.values()].flat().filter(({person})=>normalPool.has(person.id))
   const booked=new Map(team.map(({person})=>[person.id,new Diary()]))
   const byId=new Map(team.map(candidate=>[candidate.person.id,candidate]))
@@ -172,6 +172,8 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
         continue
       }
       const id=!step&&first||pick(present(next))
+      // Everyone is away during this shift, so nobody can pass anything on for it.
+      if(id===undefined)break
       const runs=pick(handovers(id,[next]).filter(runs=>runs.flat().length+open.length<=4&&runs.flat().every(near)))
       if(!runs)continue
       const given=runs.flat()
@@ -258,6 +260,13 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     effort.left=saved
   }
 
+  // Places that nobody in the team could take, whatever the others hand over: everyone is away, or has something close by
+  // that stays where it is, like an activity for the whole team. Searching for someone there would only take time.
+  const fixedItems=new Map(ids.map(id=>[id,[...booked.get(id)].filter(item=>!item.people||!movable(item))])),hopelessPlaces=new Map()
+  function hopeless(shift) {
+    if(!hopelessPlaces.has(shift))hopelessPlaces.set(shift,ids.every(id=>isAbsent(byId.get(id).person,shift)||fixedItems.get(id).some(item=>conflicts(shift,item))))
+    return hopelessPlaces.get(shift)
+  }
   let chainsLeft=chainTurns
   const openPlaces=shift=>shift.required-shift.people.length
   const byImportance=[...shifts].sort((a,b)=>Boolean(a.task.standby)-Boolean(b.task.standby)||a.start-b.start)
@@ -265,7 +274,7 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     for(let changed=true;changed&&left>0;){
       changed=false
       for(const shift of byImportance){
-        if(!movable(shift))continue
+        if(!movable(shift)||openPlaces(shift)>0&&hopeless(shift))continue
         while(openPlaces(shift)>0&&left>0){
           const undo=[],before=cost([shift])
           let filled=false

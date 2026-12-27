@@ -17,7 +17,7 @@ function assign() {
 function start() {
   const worker=new Worker(new URL('./leave-check-worker.mjs',import.meta.url),{execArgv:[]}),thread={worker,job:null}
   threads++
-  const stopped=error=>{
+  const stopped=thread.stop=error=>{
     if(thread.stopped)return
     thread.stopped=true
     threads--
@@ -27,6 +27,8 @@ function start() {
     assign()
   }
   worker.on('message',({answer,error})=>{
+    // An answer that was already on its way when the thread was stopped. The thread must not get another job.
+    if(thread.stopped)return
     const {resolve,reject}=thread.job
     busy.delete(thread.job)
     thread.job=null
@@ -46,8 +48,10 @@ function send(message,{first=false,signal}={}) {
     queue[first?'unshift':'push'](job)
     signal?.addEventListener('abort',()=>{
       if(queue.includes(job))queue.splice(queue.indexOf(job),1)
-      else busy.get(job)?.worker.terminate()
       reject(signal.reason)
+      const thread=busy.get(job)
+      thread?.worker.terminate()
+      thread?.stop(signal.reason)
     })
     assign()
   })
