@@ -369,3 +369,42 @@ test('a new plan passes the usual limit no more often than the plan people know'
   assert.ok(missing(w)<=open)
   assert.ok(long()<=before,`${before} before, ${long()} after`)
 })
+
+// The first hours of the plan are over, so a plan from the start no longer comes out the same by itself.
+for(const hoursLater of [0,24,42])test(`planning again without a real gain moves nobody, ${hoursLater} hours later`,t=>{
+  const {db,w,clock,create}=fixture(t,13),manager=w.context('manager')
+  const patrol={title:'Patrol',mode:'continuous',start:'2090-04-08',end:'2090-04-17',fromTime:'07:00',toTime:'07:00',durationMode:'automatic',ceilingHours:4,headcount:3}
+  create(patrol)
+  create({...patrol,title:'Standby A',headcount:3,standby:1,sleep:1,follows:1})
+  create({...patrol,title:'Standby B',headcount:3,standby:1,sleep:1,follows:2})
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
+  for(const id of ['crew00','crew01']){
+    assert.equal(w.submitRequest(id,w.context(id),data({start:'2090-04-10',fromTime:'08:00',end:'2090-04-11',toTime:'20:00',reason:'Course'})),undefined)
+    const {id:requestId}=db.prepare('SELECT max(id) AS id FROM account_requests').get()
+    const effect=w.leaveEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===requestId))
+    assert.equal(w.decide('manager',manager,data({requestId,decision:'approve',confirmed:effect.token})),undefined)
+  }
+  clock.now+=hoursLater*hour
+  const long=()=>limitBreaks(w,{role:'owner'}).filter(({kind})=>kind==='stretch').length
+  const before=people(w),known=long(),open=missing(w)
+  const moved=w.replan('manager',manager,data({team:1}))
+  // Either nothing changes, or there are fewer open places or fewer long stretches.
+  if(moved)assert.ok(missing(w)<open||missing(w)===open&&long()<known,`${moved} shifts moved`)
+  else assert.deepEqual(people(w),before)
+  assert.equal(w.replan('manager',manager,data({team:1})),0)
+})
+
+test('planning again divides uneven work, and then leaves it',t=>{
+  const {db,w,owner,create}=fixture(t,6)
+  create({title:'Night',start:'2090-04-08',end:'2090-04-13',fromTime:'00:00',toTime:'08:00',shiftHours:8})
+  create({title:'Day',start:'2090-04-08',end:'2090-04-13',fromTime:'10:00',toTime:'18:00',shiftHours:8})
+  // One person has every night, and the others share the days.
+  const put=db.prepare('UPDATE saved_shifts SET people=? WHERE task_id=? AND starts=?')
+  w.savedShifts(owner).filter(shift=>shift.task.id===1).forEach(shift=>put.run('["crew00"]',1,shift.start))
+  w.savedShifts(owner).filter(shift=>shift.task.id===2).forEach((shift,n)=>put.run(JSON.stringify(['crew0'+(n%5+1)]),2,shift.start))
+  const nights=()=>Math.max(...[...Map.groupBy(w.savedShifts(owner).filter(shift=>shift.task.id===1),shift=>shift.people[0].id).values()].map(list=>list.length))
+  assert.equal(nights(),6)
+  assert.ok(w.replan('owner',owner,data({team:1}))>0)
+  assert.ok(nights()<=2)
+  assert.equal(w.replan('owner',owner,data({team:1})),0)
+})

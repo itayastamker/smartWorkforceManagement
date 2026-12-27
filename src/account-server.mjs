@@ -638,7 +638,7 @@ function renderWorkload(account,context,params){
   }
   const replanForm=id=>personal||!context.rights?.includes('staff')||!oneShift.has(id)?'':`<details class="wl-replan"><summary>תכנון מחדש של המשמרות הבאות</summary>
       <form method="post" action="/workload/replan"><input type="hidden" name="team" value="${id}">${[...params||[]].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)).map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
-      <p>כל המשמרות שעוד לא התחילו יתוכננו מההתחלה, כך שהעומס והלילות יתחלקו מחדש. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
+      <p>המערכת תחפש תכנון טוב יותר למשמרות שעוד לא התחילו: פחות מקומות ריקים, פחות חריגות וחלוקה שווה יותר של העומס והלילות. אם השיפור קטן, הלוח יישאר כמו שהוא. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
       ${replans.get(Number(id))?.running?'<p role="status">התכנון מחדש של הצוות רץ עכשיו.</p>':'<button class="primary">לתכנן מחדש</button>'}</form></details>`
   const solvedText={1:'השינוי נשמר בלוח, ומי שהמשמרות שלו השתנו קיבל התראה.',approved:'החריגה אושרה. הלוח נשאר כמו שתוכנן.',undone:'האישור בוטל, והחריגה שוב מחכה להחלטה.'}[params?.get('solved')]
   const solved=solvedText?`<p class="notice" role="status">${solvedText}</p>`:''
@@ -1142,7 +1142,7 @@ function replanNotice(id) {
   if(job.failed)return '<p class="notice formError" role="alert">התכנון מחדש לא הצליח, ושום דבר לא נשמר. אפשר לנסות שוב.</p>'
   if(job.result===null)return '<p class="notice formError" role="alert">הלוח השתנה בזמן התכנון, ולכן התכנון החדש לא נשמר. אפשר לתכנן שוב.</p>'
   if(typeof job.result==='string')return `<p class="notice formError" role="alert">${esc(job.result)}</p>`
-  return `<p class="notice" role="status">התכנון מחדש הסתיים. ${job.result===0?'לא היה צורך בשינוי.':job.result===1?'משמרת אחת השתנתה.':`${job.result} משמרות השתנו.`}</p>`
+  return `<p class="notice" role="status">התכנון מחדש הסתיים. ${job.result===0?'לא נמצא תכנון שטוב מהקיים במידה שמצדיקה להזיז אנשים, ולכן הלוח נשאר כמו שהוא.':job.result===1?'משמרת אחת השתנתה.':`${job.result} משמרות השתנו.`}</p>`
 }
 
 const workspacePosts={
