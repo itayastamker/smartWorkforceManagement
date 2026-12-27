@@ -348,19 +348,21 @@ test('a whole team that joins a busy rotation at once gets shifts while pages ke
   }
   assert.deepEqual((await joins).map(r=>r.status),Array(15).fill(303))
   const space=(await readdir(directory)).find(name=>/^[0-9a-f]{32}\.sqlite$/.test(name))
-  const db=new DatabaseSync(join(directory,space),{readOnly:true})
-  t.after(()=>db.close())
-  const ids=db.prepare("SELECT id FROM accounts WHERE first_name LIKE 'soldier%'").all().map(row=>row.id)
-  const working=()=>new Set(db.prepare('SELECT people FROM saved_shifts').all().flatMap(row=>JSON.parse(row.people)))
-  for(let tries=0;tries<300&&!ids.every(id=>working().has(id));tries++){
-    const start=performance.now()
-    await request('/calendar',owner)
-    slowest=Math.max(slowest,performance.now()-start)
-    await new Promise(resolve=>setTimeout(resolve,100))
-  }
-  assert.equal(ids.length,15)
-  assert.ok(ids.every(id=>working().has(id)),'someone who joined has no shifts')
-  assert.ok(slowest<2500,`a page waited ${Math.round(slowest)} ms`)
+  const db=new DatabaseSync(join(directory,space),{readOnly:true,timeout:5000})
+  // It waits while the site saves, and is closed before the folder is removed, as Windows requires.
+  try{
+    const ids=db.prepare("SELECT id FROM accounts WHERE first_name LIKE 'soldier%'").all().map(row=>row.id)
+    const working=()=>new Set(db.prepare('SELECT people FROM saved_shifts').all().flatMap(row=>JSON.parse(row.people)))
+    for(let tries=0;tries<300&&!ids.every(id=>working().has(id));tries++){
+      const start=performance.now()
+      await request('/calendar',owner)
+      slowest=Math.max(slowest,performance.now()-start)
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
+    assert.equal(ids.length,15)
+    assert.ok(ids.every(id=>working().has(id)),'someone who joined has no shifts')
+    assert.ok(slowest<2500,`a page waited ${Math.round(slowest)} ms`)
+  }finally{db.close()}
 })
 
 test('a blank workspace can appoint a manager and complete the leave and event cycles',async t=>{
