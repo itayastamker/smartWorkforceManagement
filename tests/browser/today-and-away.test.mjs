@@ -41,7 +41,7 @@ test('the home page counts who is away today and a dot in the calendar tells who
   const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem'}),day=n=>parts.format(Date.now()+n*86400000)
   const db=openAccountDatabase(database)
   try{
-    db.exec("INSERT INTO workspace_owner SELECT 1,id FROM accounts;INSERT INTO account_teams VALUES (1,'צוות עם שם ארוך במיוחד')")
+    db.exec("INSERT INTO workspace_owner SELECT 1,id FROM accounts;INSERT INTO account_teams VALUES (1,'צוות עם שם ארוך במיוחד'),(2,'צוות בלי משימות')")
     const row=db.prepare('SELECT * FROM accounts').get(),columns=Object.keys(row)
     const leave=db.prepare('INSERT INTO account_requests(id,account_id,team_id,start_date,end_date,reason,status) VALUES (?,?,1,?,?,?,?)')
     const times=db.prepare('INSERT INTO account_request_times VALUES (?,?,?,?,?)')
@@ -56,6 +56,11 @@ test('the home page counts who is away today and a dot in the calendar tells who
       times.run(index,from+'T08:00',to+'T16:00',from+'T08:00',to+'T16:00')
       db.prepare("INSERT INTO account_request_history(request_id,actor_id,action) VALUES (?,?,'final')").run(index,id)
     }
+    // The team of this one has no shifts.
+    db.prepare(`INSERT INTO accounts(${columns}) VALUES (${columns.map(()=>'?')})`).run(...columns.map(key=>({...row,id:'W-apart',first_name:'נועה',last_name:'דגן',email:'apart@example.test'})[key]))
+    db.prepare("INSERT INTO account_memberships VALUES ('W-apart',2,'employee')").run()
+    db.prepare("INSERT INTO account_requests(id,account_id,team_id,start_date,end_date,reason,status) VALUES (20,'W-apart',2,?,?,'x','approved')").run(day(0),day(2))
+    times.run(20,day(0)+'T00:00',day(2)+'T16:00',day(0)+'T00:00',day(2)+'T16:00')
   }finally{db.close()}
 
   await page.goto(origin+'/tasks')
@@ -66,7 +71,7 @@ test('the home page counts who is away today and a dot in the calendar tells who
   await page.goto(origin+'/overview')
   const today=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'}).format(new Date(day(0)+'T12:00Z'))
   assert.ok((await page.locator('.today-line').innerText()).includes(today))
-  assert.equal(await page.locator('.stat',{hasText:'נעדרים היום'}).locator('strong').innerText(),'1')
+  assert.equal(await page.locator('.stat',{hasText:'נעדרים היום'}).locator('strong').innerText(),'2')
   assert.equal(await page.locator('.stat',{hasText:'זמינים כל היום'}).locator('strong').innerText(),'7')
 
   await page.goto(origin+'/calendar?mode=day')
@@ -76,6 +81,8 @@ test('the home page counts who is away today and a dot in the calendar tells who
   assert.match(await note.innerText(),/חייל 1 אברהם־רוזנפלד[\s\S]*יציאה[\s\S]*08:00[\s\S]*חזרה[\s\S]*16:00[\s\S]*סיבה לדוגמה 1/)
   await page.mouse.move(2,2)
   await note.waitFor({state:'hidden'})
+  assert.match(await page.locator('.line-title .away-chip').innerText(),/נועה דגן בהיעדרות/)
+  assert.equal(await page.locator('.line-extra',{hasText:'היעדרויות'}).count(),0)
   // A tap keeps the note open until the next one.
   await dot.click()
   await note.waitFor()
@@ -93,9 +100,11 @@ test('the home page counts who is away today and a dot in the calendar tells who
   assert.match(await brief.getAttribute('title'),/אברהם־רוזנפלד/)
 
   // Nothing in a request may run past its card, in a window of a laptop and on a phone.
-  for(const width of [1280,1024,390]){
+  // 1508 and 1257 are a full screen that Windows enlarges to 125% and 150%. The last size has large text as well.
+  for(const [width,text] of [[1508],[1280],[1257],[1024],[390],[1257,'22px']]){
     await page.setViewportSize({width,height:630})
     await page.goto(origin+'/requests')
+    if(text)await page.evaluate(size=>{document.documentElement.style.fontSize=size},text)
     assert.equal(await page.locator('.request-row').count()>=3,true)
     const cut=await page.evaluate(()=>[...document.querySelectorAll('.request-row')].flatMap(row=>{
       const card=row.closest('.panel').getBoundingClientRect()

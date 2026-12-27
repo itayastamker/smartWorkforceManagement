@@ -19,7 +19,7 @@
   --bad:#b3263a;--bad-soft:#fce8ea;--bad-ink:#94192c;
   --info:#1f63b5;
   --rail:#0c2d35;--rail-hover:#17414a;--rail-active:#1d525d;--rail-ink:#d3e2e5;--rail-muted:#9bb6bc;
-  --stripe:#dde4e6;--shadow:0 1px 2px #10262c0f;--shadow-pop:0 12px 36px #10262c2e;
+  --shadow:0 1px 2px #10262c0f;--shadow-pop:0 12px 36px #10262c2e;
   --radius:12px;--radius-s:8px;
 }
 :root[data-theme=dark]{
@@ -32,7 +32,7 @@
   --bad:#f08795;--bad-soft:#47202a;--bad-ink:#fbc4cb;
   --info:#6ea8f2;
   --rail:#08161a;--rail-hover:#12292f;--rail-active:#194049;
-  --stripe:#203840;--shadow:none;--shadow-pop:0 12px 36px #0009;
+  --shadow:none;--shadow-pop:0 12px 36px #0009;
 }
 .tone-1{--tone:#1f63b5;--tone-bg:#e4eefb;--tone-ink:#174a88}
 .tone-2{--tone:#7b4bb8;--tone-bg:#f0e9fa;--tone-ink:#5b3490}
@@ -115,7 +115,6 @@ summary::-webkit-details-marker{display:none}
 .final-say p{margin:0;flex:1 1 260px}
 .final-say small{display:block;color:var(--muted)}
 .request-when{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:560px}
-.absence-time{display:inline-block}
 .absence-point{display:inline-block;margin-inline-end:14px}
 .leave-effect{margin:14px 0 0;padding:12px 16px 14px;border:1px solid var(--line);border-inline-start:4px solid var(--good);border-radius:var(--radius-s)}
 .leave-effect h3{margin:0;font-size:1.05rem}
@@ -295,7 +294,6 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .workspace-one-off{background:var(--tone);color:#fff}
 [data-theme=dark] .workspace-one-off{color:#0b1a1e}
 .workspace-one-off a{color:inherit;font-weight:600}
-.workspace-absence{color:var(--ink);background:repeating-linear-gradient(135deg,var(--stripe) 0 6px,var(--sunken) 6px 12px)}
 .workspace-calendar-week .event-team{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .workspace-calendar-month .workspace-day,.workspace-calendar-range .workspace-day{min-height:128px;border-bottom:1px solid var(--line)}
 .workspace-calendar-month .workspace-day h3{border:0;margin-bottom:2px}
@@ -607,7 +605,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .request-effect.is-fine{color:var(--good-ink)}
 .request-basis>.request-effect:empty{display:none}
 /* Where the row is narrow, also beside the menu, the dates take the first line and the rest goes under them. */
-@container(max-width:800px){
+@container(max-width:50rem){
   .workspace-main .request .request-row{grid-template-columns:minmax(0,1fr) 10px;gap:8px 12px;padding:12px 16px}
   .request-dates{grid-column:1/-1;max-width:24rem}
   .request-basis{grid-column:1/-1;flex-flow:row wrap}

@@ -3,7 +3,7 @@ import { escapeHtml as escape } from './workspace-layout.mjs'
 import { parseDateInput } from './date-time-input.mjs'
 import { pageSize, searchFrom } from './people-lists.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
-import { absenceTimes, clockStamp, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
+import { clockStamp, dateSpan, teamTone, timeSpan } from './workspace-ui.mjs'
 
 const millisPerDay=86400000
 const dateKey=day=>day.toISOString().slice(0,10)
@@ -562,16 +562,19 @@ function renderDayLine({date,rows,eventsOn,absencesOn,away,shiftHref,todayKey,se
     return `<li class="workspace-shift-card${shift.missing?' has-gap':''}${mark?' has-away':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
       `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span><span class="line-few" aria-hidden="true">${shift.people.length}</span></a>${mark}</li>`
   }
+  // Whoever is away while their team has no shift has no box for a dot, so the day itself says it.
+  const shifts=present.flatMap(({days})=>days.get(date)).flatMap(({shift})=>shift||[])
+  const apart=absences.filter(item=>!shifts.some(shift=>shift.task.team_id===item.team_id&&item.starts<shift.stop&&item.stops>shift.start))
   const now=date===todayKey?`<span class="line-now" style="--from:${+(minuteOfDay(localClock.format(new Date()))/14.4).toFixed(2)}%" title="עכשיו"></span>`:''
   const extra=(label,items)=>items.length?`<div class="line-row line-extra"><div class="line-task"><strong>${label}</strong></div><ul>${items.join('')}</ul></div>`:''
   return `<section class="day-line" id="day-${date}" data-day-line="${date}" aria-label="${dayTitle.format(asDate(date))}"${hidden?' hidden':''}>
-    <div class="line-title"><h3>${dayTitle.format(asDate(date))}</h3>${missing?`<strong class="line-gap">${missingLabel(missing)}</strong>`:''}</div>
-    ${present.length||events.length||absences.length?`<div class="line-board">${present.length?`<div class="line-axis" aria-hidden="true"><div>${[0,4,8,12,16,20].map(hour=>`<span style="--from:${hour/.24}%">${String(hour).padStart(2,'0')}:00</span>`).join('')}</div></div>`:''}
+    <div class="line-title"><h3>${dayTitle.format(asDate(date))}</h3>${missing?`<strong class="line-gap">${missingLabel(missing)}</strong>`:''}${apart.length?away.label(apart):''}</div>
+    ${present.length||events.length?`<div class="line-board">${present.length?`<div class="line-axis" aria-hidden="true"><div>${[0,4,8,12,16,20].map(hour=>`<span style="--from:${hour/.24}%">${String(hour).padStart(2,'0')}:00</span>`).join('')}</div></div>`:''}
     ${present.map(({task,days})=>`<div class="line-row ${teamTone(task.team_id)}"><div class="line-task"><strong>${escape(task.title)}</strong>${standbyLabel(task)}${showTeam?`<small>${escape(task.team_name)}</small>`:''}</div><ul class="line-lane" style="--lines:${nameLines(days.get(date),820)};--lines-narrow:${nameLines(days.get(date),560)}">${days.get(date).map(item=>block(task,item)).join('')}${now?`<li class="line-now-mark" aria-hidden="true">${now}</li>`:''}</ul></div>`).join('')}
     ${extra('פעילויות',events.map(event=>{
       const waiting=event.my_reply==='pending',sameDay=event.start_at.slice(0,10)===event.end_at.slice(0,10)
       return `<li class="line-chip workspace-one-off ${teamTone(event.team_id)}">${sameDay?`<bdi dir="ltr">${event.start_at.slice(11)}–${event.end_at.slice(11)}</bdi>`:timeSpan(event.start_at,event.end_at)} <strong>${escape(event.title)}</strong>${waiting?' <a href="/notifications">מענה לזימון</a>':''}</li>`
-    }))}${extra('היעדרויות',[...absences.slice(0,8).map(item=>away.chip(item,date)),...absences.length>8?[`<li class="line-chip">ועוד ${absences.length-8}</li>`]:[]])}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
+    }))}</div>`:'<p class="line-empty">אין שיבוצים ביום הזה.</p>'}</section>`
 }
 
 // A small dot in a shift says that someone of the team is on approved leave at that time. The note behind it says who, when and why.
@@ -604,6 +607,7 @@ function awayNotes(absences,reasons){
       const when=starts&&stops?`<bdi dir="ltr">${clock(item.starts)}–${clock(item.stops)}</bdi>`:starts?`מ־<bdi>${clock(item.starts)}</bdi>`:stops?`עד <bdi>${clock(item.stops)}</bdi>`:'כל היום'
       return `<li><button type="button" class="line-chip away-chip" popovertarget="${noteFor([item])}">${escape(fullName(item))} · ${when}</button></li>`
     },
+    label:people=>`<button type="button" class="line-chip away-chip" popovertarget="${noteFor(people)}">${people.length===1?escape(fullName(people[0]))+' בהיעדרות':`${people.length} בהיעדרות`}</button>`,
     count:people=>`<li><button type="button" class="line-chip away-chip" popovertarget="${noteFor(people)}">${people.length===1?escape(fullName(people[0])):`${people.length} נעדרים`}</button></li>`,
     all:()=>[...notes.values()].join('')
   }
@@ -697,7 +701,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
   const days=[],strip=[]
   for(let day=start;day<=end;day=plus(day,1)){
     const date=dateKey(day),after=dateKey(plus(day,1))+'T00:00'
-    const away=absences.filter(r=>r.start_date<=date&&date<=r.end_date).map(r=>`<li class="workspace-event workspace-absence"><small>היעדרות מאושרת</small><span class="event-when">${absenceTimes(r)}</span><strong>${escape(r.first_name)} ${escape(r.last_name)}</strong>${teamLabel(r)}</li>`)
+    const awayThen=absences.filter(r=>r.starts<Date.parse(date)+86400000&&r.stops>Date.parse(date))
     const planned=itemsFor(date).map(({task,window,shift})=>{
       const names=shift&&!personal&&shift.people.length?`<small class="event-people">${shift.people.map(p=>escape(p.first_name)+' '+escape(p.last_name)).join(', ')}</small>`:''
       const gap=shift&&!personal&&shift.missing?`<strong class="workspace-staffing-gap">חסרים לשיבוץ: ${shift.missing}</strong>`:
@@ -708,8 +712,7 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     }).concat(
       events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off ${teamTone(event.team_id)}"><small>${event.my_reply==='pending'?'זימון · ממתין לתשובתך':event.my_reply==='accepted'?'השתתפות אושרה':context.role==='employee'?'זימון':'פעילות חד־פעמית'}</small><span class="event-when">${event.start_at.slice(0,10)===event.end_at.slice(0,10)?`<bdi dir="ltr">${escape(event.start_at.slice(11))}–${escape(event.end_at.slice(11))}</bdi>`:timeSpan(event.start_at,event.end_at)}</span><strong>${escape(event.title)}</strong>${teamLabel(event)}${event.my_reply==='pending'?'<a href="/notifications">מענה לזימון</a>':''}</li>`))
     // A month cell shows only its first items. Who is away takes one line, with the names in its note.
-    const awayThen=mode==='month'?absences.filter(r=>r.starts<Date.parse(date)+86400000&&r.stops>Date.parse(date)):[]
-    const items=mode==='month'?[...awayThen.length?[marks.count(awayThen)]:[],...planned]:[...planned,...away]
+    const items=mode==='month'?[...awayThen.length?[marks.count(awayThen)]:[],...planned]:[...planned,...awayThen.map(item=>marks.chip(item,date))]
     const hidden=mode==='month'?items.splice(monthCellLimit):[]
     const hiddenGaps=hidden.filter(item=>item.includes('workspace-staffing-gap')).length
     const dayUrl=`/calendar?mode=day&amp;scope=${scope}&amp;date=${date}`

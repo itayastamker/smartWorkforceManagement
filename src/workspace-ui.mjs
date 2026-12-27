@@ -53,15 +53,6 @@ export function absenceSpan(request) {
   return point('יציאה',request.leaves_at)+' '+point('חזרה',request.returns_at)
 }
 
-// The same in short, for the calendar.
-export function absenceTimes({leaves_at,returns_at}) {
-  const point=(label,stamp)=>{
-    const [day,time]=clockStamp(stamp).split('T'),[,month,date]=day.split('-')
-    return `<span class="absence-time">${label} <bdi>${+date}.${+month}</bdi> <bdi>${time}</bdi></span>`
-  }
-  return point('יציאה',leaves_at)+' '+point('חזרה',returns_at)
-}
-
 // A stored time in short. "now" is the local moment.
 export function recentStamp(value,now) {
   const [day,time]=localParts.format(new Date(String(value).replace(' ','T')+'Z')).split(' '),[year,month,date]=day.split('-')
