@@ -272,7 +272,8 @@ export function accountWorkspace(db,clock=Date.now) {
     FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id
     WHERE r.status IN ('review','final') AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id) ORDER BY leaves_at,r.id`)
   const openLeaves=()=>waitingLeaves.all()
-  const besides=request=>openLeaves().filter(r=>r.id!==request.id&&r.team_id===request.team_id&&r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
+  // One whose time is over can only be rejected, so it does not count.
+  const besides=request=>openLeaves().filter(r=>r.id!==request.id&&r.team_id===request.team_id&&r.returns_at>moment()&&r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
   // Answers that were worked out in advance, by the schedule and the requests they stand for, and the last one shown for a request.
   // "ahead" are answers for the second request of a pair after the first is approved, by the pair they came from.
   const checks=new Map(),shown=new Map(),ahead=new Map()

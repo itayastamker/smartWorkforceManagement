@@ -1090,21 +1090,42 @@ const planner=workspace&&new Proxy(workspace,{get(target,name){
   return typeof value==='function'?(...args)=>{called={name,args};return value.apply(target,args)}:value
 }})
 const copyOf=data=>data instanceof URLSearchParams?new URLSearchParams(data):data
+// Changes that need a plan for the same team wait for each other. Otherwise each one saved would spoil the plans of the rest.
+const lines=new Map()
+async function inLine(teams,work) {
+  const before=teams.map(team=>lines.get(team)),turn=(async()=>{
+    await Promise.all(before)
+    return work()
+  })(),done=turn.then(()=>{},()=>{})
+  for(const team of teams)lines.set(team,done)
+  try{return await turn}
+  finally{for(const team of teams)if(lines.get(team)===done)lines.delete(team)}
+}
 // Runs an action. A plan that it needs is made on another thread first, so that everyone's pages keep opening. When the
 // schedule changes on the way the plan is made again, and after a few times it is made here.
+const lastRound=6
 async function perform(operation,account,given,allowed) {
-  let plans=[]
+  // An action that needs no new plan is done at once.
+  const first=await attempt(operation,account,given,allowed,0)
+  return first.missing?inLine(first.missing,()=>attempt(operation,account,given,allowed,lastRound)):first
+}
+async function attempt(operation,account,given,allowed,rounds) {
+  let plans=[],failed=false
   for(let round=0;;round++){
     const context=workspace.context(account.id),data=copyOf(given)
     if(!allowed(context))return {refused:true}
     const update=()=>operation.update(account,context,data)
-    if(round===3||!db.location())return {error:await update(),data}
+    if(rounds&&round>=rounds||!db.location())return {error:await update(),data}
     try{return {error:await workspace.withPlans(plans,update),data}}
-    catch(error){if(!(error instanceof PlanMissing))throw error}
+    catch(error){
+      if(!(error instanceof PlanMissing))throw error
+      if(!rounds)return {missing:error.teams}
+    }
     try{plans=await plansAhead(db.location(),called,Date.now())}
     catch(error){
       console.error('Planning ahead failed',error.message)
-      round=2
+      if(failed)round=rounds
+      failed=true
     }
   }
 }
@@ -1116,7 +1137,7 @@ function startReplan(account,data) {
   const job={id:randomBytes(9).toString('base64url'),team,running:true}
   const make=()=>workspace.replan(account.id,workspace.context(account.id),data)
   replans.set(team,job)
-  job.done=(async()=>{
+  job.done=inLine([team],async()=>{
     if(!db.location())return make()
     const state=workspace.teamState(team)
     for(let round=0;round<2;round++){
@@ -1126,7 +1147,7 @@ function startReplan(account,data) {
       catch(error){if(!(error instanceof PlanMissing))throw error}
     }
     return null
-  })().then(result=>{job.result=result},error=>{
+  }).then(result=>{job.result=result},error=>{
     console.error('Replan failed',error.message)
     job.failed=true
   }).finally(()=>{
@@ -1268,7 +1289,9 @@ return async function handle(req,res,url,sessionHash,session) {
   try{
     const chunks=[]
     let size=0
-    for await(const chunk of req){size+=chunk.length;if(size>(multipart?280*1024:8192))return res.writeHead(413).end();chunks.push(chunk)}
+    // An activity can name every member of a team of 1,000, twice.
+    const most=multipart?280*1024:account?128*1024:8192
+    for await(const chunk of req){size+=chunk.length;if(size>most)return res.writeHead(413).end();chunks.push(chunk)}
     const body=Buffer.concat(chunks)
     let data=multipart?await new Response(body,{headers:{'content-type':contentType}}).formData():new URLSearchParams(body.toString('utf8'))
     if(pilot&&account&&pilot.session(sessionHash)?.user.id!==account.id)return redirect(res,'/login')
@@ -1426,6 +1449,8 @@ export const server=http.createServer(async(req,res)=>{
   }
 })
 server.on('close',()=>localDatabase?.close())
+// Browsers keep a connection for the next page. Closing it early can lose a form that is just being sent.
+server.keepAliveTimeout=65000
 server.listen(port,host,()=>{
   if(!demo)console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
 })

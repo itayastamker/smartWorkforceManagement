@@ -20,7 +20,7 @@ export const openCost=shifts=>shifts.reduce((sum,shift)=>sum+shift.missing*costO
 // Improves a finished plan without breaking a rule: first fewer open places, then a more even load.
 // All limits are counted in steps, not in time, so the same input always gives the same plan.
 function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadOf},{steps,known,settled,soon,relax,deep=false,effort,mix=1}) {
-  const {clashes,inTheWay,limits,resting,follows}=rules
+  const {clashes,inTheWay,limits,resting,follows,conflicts}=rules
   const team=[...candidates.values()].flat().filter(({person})=>normalPool.has(person.id))
   const booked=new Map(team.map(({person})=>[person.id,new Diary()]))
   const byId=new Map(team.map(candidate=>[candidate.person.id,candidate]))
@@ -38,6 +38,7 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     // Shifts that are taken together are checked together, because they can form one long stretch.
     const possible=run.every(shift=>{
       left--
+      effort.work++
       if(isAbsent(person,shift)||clashes(items,shift,longest))return false
       if(run.length>1){items.add(shift);added.push(shift)}
       return true
@@ -82,6 +83,7 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
 
   // The shifts this person could hand to others to make room for these, as whole rounds and one by one.
   function handovers(id,run) {
+    effort.work+=3
     const choices=run.length===1?inTheWay(booked.get(id),run[0],longest):[[...new Set(run.flatMap(shift=>inTheWay(booked.get(id),shift,longest)[0]||[]))]]
     const found=[]
     for(const choice of choices){
@@ -100,6 +102,7 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
   // An exchange may leave a less important place open than the one it fills, up to the given allowance.
   function place(run,depth,visited,allowance,undo) {
     if(left<0)return null
+    effort.work+=team.length/8
     const order=byLoad().filter(id=>!visited.has(id))
     const free=order.find(id=>fits(id,run))
     if(free!==undefined){
@@ -156,7 +159,10 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     if(!presentAt.has(shift))presentAt.set(shift,ids.filter(id=>!isAbsent(byId.get(id).person,shift)))
     return presentAt.get(shift)
   }
-  const takes=(id,shift)=>!clashes(booked.get(id),shift,longest)
+  const takes=(id,shift)=>{
+    effort.work++
+    return !clashes(booked.get(id),shift,longest)
+  }
   function passOn(open,length,around,done,first) {
     const near=other=>Math.abs(other.start-around)<=passOnDays*24*hour
     const change=(act,id,items)=>{
@@ -172,6 +178,8 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
         continue
       }
       const id=!step&&first||pick(present(next))
+      // Everyone is away during this shift, so nobody can pass anything on for it.
+      if(id===undefined)break
       const runs=pick(handovers(id,[next]).filter(runs=>runs.flat().length+open.length<=4&&runs.flat().every(near)))
       if(!runs)continue
       const given=runs.flat()
@@ -258,6 +266,13 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     effort.left=saved
   }
 
+  // Places that nobody in the team could take, whatever the others hand over: everyone is away, or has something close by
+  // that stays where it is, like an activity for the whole team. Searching for someone there would only take time.
+  const fixedItems=new Map(ids.map(id=>[id,[...booked.get(id)].filter(item=>!item.people||!movable(item))])),hopelessPlaces=new Map()
+  function hopeless(shift) {
+    if(!hopelessPlaces.has(shift))hopelessPlaces.set(shift,ids.every(id=>isAbsent(byId.get(id).person,shift)||fixedItems.get(id).some(item=>conflicts(shift,item))))
+    return hopelessPlaces.get(shift)
+  }
   let chainsLeft=chainTurns
   const openPlaces=shift=>shift.required-shift.people.length
   const byImportance=[...shifts].sort((a,b)=>Boolean(a.task.standby)-Boolean(b.task.standby)||a.start-b.start)
@@ -265,7 +280,7 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     for(let changed=true;changed&&left>0;){
       changed=false
       for(const shift of byImportance){
-        if(!movable(shift))continue
+        if(!movable(shift)||openPlaces(shift)>0&&hopeless(shift))continue
         while(openPlaces(shift)>0&&left>0){
           const undo=[],before=cost([shift])
           let filled=false
@@ -304,7 +319,10 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
       allowed:(item,fromFirst)=>Boolean(item.people)&&movable(item)&&!isAbsent(byId.get(fromFirst?b:a).person,item),
       price:(item,fromFirst)=>fromFirst?price(item,a,b):price(item,b,a),
       even,
-      spend:amount=>(left-=amount)>0
+      spend:amount=>{
+        effort.work+=amount
+        return (left-=amount)>0
+      }
     })
     for(const {mine,theirs} of found){remove(a,mine);remove(b,theirs);add(a,theirs);add(b,mine)}
     return found.length>0
@@ -382,8 +400,10 @@ const evenHours=16
 const clearGain=3
 // How many changed assignments one stretch over the limit is worth.
 const longerStretch=8
+// How much work one plan may take before the best one so far is used. It is about five seconds on an ordinary computer.
+const mostWork=5000000
 // How far and how often an open place is passed on between people.
-const passOnDays=1.5,chainEffort=60000,patience=5000,oneEffort=12000,lastEffort=70000,aroundDays=[1.5,2.5],fewPlaces=6,chainTurns=20,chainMisses=7,chainSteps=2500,chainLengths=[12,60,300,1500],undoRounds=1200,undoLength=15,shortenEffort=20000
+const passOnDays=1.5,chainEffort=60000,oneEffort=12000,lastEffort=70000,aroundDays=[1.5,2.5],fewPlaces=6,chainTurns=20,chainMisses=7,chainSteps=2500,chainLengths=[12,60,300,1500],undoRounds=1200,undoLength=15,shortenEffort=20000
 
 // The difference in active hours, in active night hours and in all hours between the people who are here all the time.
 // With "everyone", people with leave count too when they are more than half of the team.
@@ -418,10 +438,10 @@ export function ratePlan(shifts,passed,inputs) {
 
 function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{quick,settled,soon,retasked,fixed}) {
   // Chains of people are searched up to this many steps in one plan, and then the best plan so far is used.
-  const effort={left:chainEffort}
-  // A slow computer stops trying other plans after a while. The counted limits come first, so the same change normally
-  // gives the same plan.
-  const until=performance.now()+patience,late=()=>performance.now()>until
+  const effort={left:chainEffort,work:0}
+  // Stops trying other plans after enough work. It counts steps and not time, so a busy computer makes the same plan,
+  // and an approval gets exactly the plan that its warning was about.
+  const late=()=>effort.work>mostWork
   const known=new Map(previous.map(row=>[keyOf(row.task_id,row.starts,row.stops),row.people]))
   const changes=shifts=>{
     const now=rowsOf(shifts)
@@ -431,6 +451,8 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
     const items=tasks.map(task=>({...task,aim_minutes:off,max_shift_minutes:lengths.get(task.id)??task.max_shift_minutes,day_minutes:lengths.get('days')?.get(task.id)}))
     const shifts=planCivilianShifts(items,people,absences,end,overrides,events,locked,
       {previous,hold,activeFirst,relax,fixed,improve:plain?null:context=>improve(context,{effort,mix,steps:budget,known:familiar,settled:cheap?-Infinity:settled,soon:cheap?-Infinity:soon,relax,deep})})
+    // Building a plan compares everyone for every shift.
+    effort.work+=shifts.length*people.length
     return {shifts,lengths,off,activeFirst,familiar,missing:shifts.reduce((sum,shift)=>sum+openIn(shift)*costOf(shift),0)}
   }
   const fewer=(plan,than)=>plan.missing<than.missing-1e-6
