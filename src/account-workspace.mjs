@@ -397,6 +397,11 @@ export function accountWorkspace(db,clock=Date.now) {
     // How long people are on duty without a real break, for the teams that this person can see.
     stretches:(context,range)=>shifts.stretches(context,range),
     passedLimits:context=>shifts.passedLimits(context),
+    // Planning can take seconds. "plansFor" runs a change on a copy of the database for its plans, and "withPlans" makes the
+    // same change here with them.
+    plansFor:(name,args)=>shifts.collectPlans(()=>workspace[name](...args)),
+    withPlans:(plans,change)=>shifts.withPlans(plans,change),
+    teamState:team=>shifts.stateOf(team),
     syncShifts:(actor,action)=>shifts.sync(actor,action),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
@@ -842,11 +847,12 @@ export function accountWorkspace(db,clock=Date.now) {
         throw stop
       })
     },
+    mayReplan:(actor,context,team)=>rights.read(actor).includes('staff')&&(context.role==='owner'||context.team?.team_id===team)&&Boolean(activeTeam.get(team)),
     // Plans the upcoming shifts of a team again. Started shifts and manual choices stay as they are.
     // Returns an error text, or the number of shifts that changed.
     replan(actor,context,data) {
       const team=Number(data.get('team'))
-      if(!rights.read(actor).includes('staff')||context.role!=='owner'&&context.team?.team_id!==team||!activeTeam.get(team))return 'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.'
+      if(!this.mayReplan(actor,context,team))return 'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.'
       return atomic(()=>{
         const planned=shifts.replanned(team),changed=shifts.compare(planned).length
         shifts.sync(actor,'replan',planned)

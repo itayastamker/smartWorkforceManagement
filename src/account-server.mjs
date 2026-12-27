@@ -7,7 +7,8 @@ import { promisify } from 'node:util'
 import { openAccountDatabase } from './account-db.mjs'
 import { lastResortHours } from './duty-settings.mjs'
 import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
-import { leaveChecks } from './leave-check.mjs'
+import { PlanMissing } from './plan-check.mjs'
+import { leaveChecks, plansAhead } from './leave-check.mjs'
 import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps, roughGaps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
@@ -638,11 +639,10 @@ function renderWorkload(account,context,params){
   const replanForm=id=>personal||!context.rights?.includes('staff')||!oneShift.has(id)?'':`<details class="wl-replan"><summary>תכנון מחדש של המשמרות הבאות</summary>
       <form method="post" action="/workload/replan"><input type="hidden" name="team" value="${id}">${[...params||[]].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)).map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
       <p>כל המשמרות שעוד לא התחילו יתוכננו מההתחלה, כך שהעומס והלילות יתחלקו מחדש. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
-      <button class="primary">לתכנן מחדש</button></form></details>`
-  const changed=params?.get('replanned')
+      ${replans.get(Number(id))?.running?'<p role="status">התכנון מחדש של הצוות רץ עכשיו.</p>':'<button class="primary">לתכנן מחדש</button>'}</form></details>`
   const solvedText={1:'השינוי נשמר בלוח, ומי שהמשמרות שלו השתנו קיבל התראה.',approved:'החריגה אושרה. הלוח נשאר כמו שתוכנן.',undone:'האישור בוטל, והחריגה שוב מחכה להחלטה.'}[params?.get('solved')]
   const solved=solvedText?`<p class="notice" role="status">${solvedText}</p>`:''
-  const replanned=/^\d{1,6}$/.test(changed||'')?`<p class="notice" role="status">${changed==='0'?'התכנון מחדש הסתיים. לא היה צורך בשינוי.':changed==='1'?'התכנון מחדש הסתיים. משמרת אחת השתנתה.':`התכנון מחדש הסתיים. ${changed} משמרות השתנו.`}</p>`:''
+  const replanned=replanNotice(params?.get('replan'))
   // One team is open at a time, and only one page of its people is sent.
   const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to'].includes(key))
   const address=(id,more={})=>`/workload?${esc(String(new URLSearchParams([...kept,...Object.entries({open:id,...more}).filter(([,text])=>text!=='')])))}#load-${id||'teams'}`
@@ -1083,6 +1083,68 @@ function createSession(res, id) {
   redirect(res,'/overview')
 }
 
+// Which workspace method an action called, so that a worker can make the same call on a copy.
+let called=null
+const planner=workspace&&new Proxy(workspace,{get(target,name){
+  const value=target[name]
+  return typeof value==='function'?(...args)=>{called={name,args};return value.apply(target,args)}:value
+}})
+const copyOf=data=>data instanceof URLSearchParams?new URLSearchParams(data):data
+// Runs an action. A plan that it needs is made on another thread first, so that everyone's pages keep opening. When the
+// schedule changes on the way the plan is made again, and after a few times it is made here.
+async function perform(operation,account,given,allowed) {
+  let plans=[]
+  for(let round=0;;round++){
+    const context=workspace.context(account.id),data=copyOf(given)
+    if(!allowed(context))return {refused:true}
+    const update=()=>operation.update(account,context,data)
+    if(round===3||!db.location())return {error:await update(),data}
+    try{return {error:await workspace.withPlans(plans,update),data}}
+    catch(error){if(!(error instanceof PlanMissing))throw error}
+    try{plans=await plansAhead(db.location(),called,Date.now())}
+    catch(error){
+      console.error('Planning ahead failed',error.message)
+      round=2
+    }
+  }
+}
+// Planning a team again, one run for each team. The page asks when it is done.
+const replans=new Map()
+function startReplan(account,data) {
+  const team=Number(data.get('team')),known=replans.get(team)
+  if(known?.running)return known
+  const job={id:randomBytes(9).toString('base64url'),team,running:true}
+  const make=()=>workspace.replan(account.id,workspace.context(account.id),data)
+  replans.set(team,job)
+  job.done=(async()=>{
+    if(!db.location())return make()
+    const state=workspace.teamState(team),args=[account.id,workspace.context(account.id),data]
+    const plans=await plansAhead(db.location(),{name:'replan',args},Date.now())
+    if(workspace.teamState(team)!==state)return null
+    try{return workspace.withPlans(plans,make)}
+    catch(error){
+      if(error instanceof PlanMissing)return null
+      throw error
+    }
+  })().then(result=>{job.result=result},error=>{
+    console.error('Replan failed',error.message)
+    job.failed=true
+  }).finally(()=>{
+    job.running=false
+    checks.refresh()
+  })
+  return job
+}
+function replanNotice(id) {
+  const job=[...replans.values()].find(job=>job.id===id)
+  if(!job)return ''
+  if(job.running)return `<p class="notice" role="status" data-replanning="${job.id}"><span class="planning" aria-hidden="true"></span>מתכננים מחדש את המשמרות. זה יכול לקחת כמה שניות, ואפשר להמשיך לעבוד בינתיים.<noscript> כדי לראות אם הסתיים, רעננו את הדף.</noscript></p>`
+  if(job.failed)return '<p class="notice formError" role="alert">התכנון מחדש לא הצליח, ושום דבר לא נשמר. אפשר לנסות שוב.</p>'
+  if(job.result===null)return '<p class="notice formError" role="alert">הלוח השתנה בזמן התכנון, ולכן התכנון החדש לא נשמר. אפשר לתכנן שוב.</p>'
+  if(typeof job.result==='string')return `<p class="notice formError" role="alert">${esc(job.result)}</p>`
+  return `<p class="notice" role="status">התכנון מחדש הסתיים. ${job.result===0?'לא היה צורך בשינוי.':job.result===1?'משמרת אחת השתנתה.':`${job.result} משמרות השתנו.`}</p>`
+}
+
 const workspacePosts={
   ...(pilot?{
     '/people/invite':{view:'people',ownerOnly:true,update:(account,context,data)=>{
@@ -1093,40 +1155,40 @@ const workspacePosts={
     }},
     '/people/revoke':{view:'people',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
   }:{}),
-  '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
-  '/workload/replan':{view:'workload',update:(account,context,data)=>workspace.replan(account.id,context,data)},
-  '/workload/approve':{view:'workload',update:(account,context,data)=>workspace.approveException(account.id,context,data)},
-  '/workload/fill':{view:'workload',update:(account,context,data)=>workspace.fillPlace(account.id,context,data)},
-  '/workload/solve':{view:'workload',update:(account,context,data)=>workspace.applySolution(account.id,context,data)},
-  '/account/photo':{view:'account',update:(account,context,data)=>workspace.savePhoto(account.id,data)},
-  '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
-  '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
-  '/people/manager':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointManager(account.id,data)},
-  '/people/deputy-approval':{view:'people',update:(account,context,data)=>workspace.setDeputyApproval(account.id,data)},
-  '/people/deputy':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.appointDeputy(account.id,data)},
-  '/people/approval':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.setApproval(account.id,data)},
-  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.createTeam(data,account.id)},
-  '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.renameTeam(data)},
-  '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.archiveTeam(account.id,data)},
-  '/people/teams/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.restoreTeam(account.id,data)},
-  '/people/assign':{view:'people',ownerOnly:true,update:(account,context,data)=>workspace.changeMembership(account.id,data)},
-  '/people/transfer':{view:'profile',ownerOnly:true,update:(account,context,data)=>workspace.changeMembership(account.id,data,true)},
+  '/calendar/staffing':{view:'calendar',update:(account,context,data)=>planner.setShiftStaffing(account.id,context,data)},
+  '/workload/replan':{view:'workload'},
+  '/workload/approve':{view:'workload',update:(account,context,data)=>planner.approveException(account.id,context,data)},
+  '/workload/fill':{view:'workload',update:(account,context,data)=>planner.fillPlace(account.id,context,data)},
+  '/workload/solve':{view:'workload',update:(account,context,data)=>planner.applySolution(account.id,context,data)},
+  '/account/photo':{view:'account',update:(account,context,data)=>planner.savePhoto(account.id,data)},
+  '/account/profile':{view:'account',update:(account,context,data)=>planner.saveProfile(account.id,data)},
+  '/people/permissions':{view:'people',update:(account,context,data)=>planner.setPermissions(account.id,data)},
+  '/people/manager':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.appointManager(account.id,data)},
+  '/people/deputy-approval':{view:'people',update:(account,context,data)=>planner.setDeputyApproval(account.id,data)},
+  '/people/deputy':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.appointDeputy(account.id,data)},
+  '/people/approval':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.setApproval(account.id,data)},
+  '/people/teams':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.createTeam(data,account.id)},
+  '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.renameTeam(data)},
+  '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.archiveTeam(account.id,data)},
+  '/people/teams/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.restoreTeam(account.id,data)},
+  '/people/assign':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.changeMembership(account.id,data)},
+  '/people/transfer':{view:'profile',ownerOnly:true,update:(account,context,data)=>planner.changeMembership(account.id,data,true)},
   '/people/transfer-inline':{view:'people',ownerOnly:true,update:(account,context,data)=>{
     data.set('role',data.get('previousRole')||'')
-    return workspace.changeMembership(account.id,data,true)
+    return planner.changeMembership(account.id,data,true)
   }},
-  '/requests':{view:'requests',update:(account,context,data)=>workspace.submitRequest(account.id,context,data)},
-  '/requests/review':{view:'requests',update:(account,context,data)=>workspace.decide(account.id,context,data)},
-  '/requests/cancel':{view:'requests',update:(account,context,data)=>workspace.cancelRequest(account.id,data)},
-  '/tasks':{view:'tasks',update:(account,context,data)=>workspace.createTask(account.id,context,data)},
-  '/tasks/edit':{view:'tasks',update:(account,context,data)=>workspace.editTask(account.id,context,data)},
-  '/tasks/staffing':{view:'tasks',update:(account,context,data)=>workspace.setTaskStaffing(context,data)},
-  '/tasks/cancel':{view:'tasks',update:(account,context,data)=>workspace.cancelTask(context,data)},
-  '/events':{view:'events',update:(account,context,data)=>workspace.createEvent(account.id,context,data)},
-  '/events/dismiss':{view:'events',ownerOnly:true,update:(account,context,data)=>workspace.dismissStaffing(account.id,data)},
-  '/events/replace':{view:'events',update:(account,context,data)=>workspace.replaceParticipant(account.id,data)},
-  '/events/cancel':{view:'events',update:(account,context,data)=>workspace.cancelEvent(context,data)},
-  '/notifications/reply':{view:'notifications',update:(account,context,data)=>workspace.replyToInvite(account.id,data)}
+  '/requests':{view:'requests',update:(account,context,data)=>planner.submitRequest(account.id,context,data)},
+  '/requests/review':{view:'requests',update:(account,context,data)=>planner.decide(account.id,context,data)},
+  '/requests/cancel':{view:'requests',update:(account,context,data)=>planner.cancelRequest(account.id,data)},
+  '/tasks':{view:'tasks',update:(account,context,data)=>planner.createTask(account.id,context,data)},
+  '/tasks/edit':{view:'tasks',update:(account,context,data)=>planner.editTask(account.id,context,data)},
+  '/tasks/staffing':{view:'tasks',update:(account,context,data)=>planner.setTaskStaffing(context,data)},
+  '/tasks/cancel':{view:'tasks',update:(account,context,data)=>planner.cancelTask(context,data)},
+  '/events':{view:'events',update:(account,context,data)=>planner.createEvent(account.id,context,data)},
+  '/events/dismiss':{view:'events',ownerOnly:true,update:(account,context,data)=>planner.dismissStaffing(account.id,data)},
+  '/events/replace':{view:'events',update:(account,context,data)=>planner.replaceParticipant(account.id,data)},
+  '/events/cancel':{view:'events',update:(account,context,data)=>planner.cancelEvent(context,data)},
+  '/notifications/reply':{view:'notifications',update:(account,context,data)=>planner.replyToInvite(account.id,data)}
 }
 return async function handle(req,res,url,sessionHash,session) {
   if(workspace&&req.method==='POST')res.once('close',checks.refresh)
@@ -1161,6 +1223,10 @@ return async function handle(req,res,url,sessionHash,session) {
       const id=url.searchParams.get('id')||''
       const photo=account&&workspace.visibleProfile(account.id,id,workspace.context(account.id))&&workspace.profilePhoto(id)
       return photo?res.writeHead(200,{'Content-Type':photo.photo_type}).end(photo.photo):res.writeHead(404).end()
+    }
+    if(path==='/workload/replanning'){
+      const job=account&&[...replans.values()].find(job=>job.id===url.searchParams.get('id'))
+      return res.writeHead(account?200:400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({running:Boolean(job?.running)}))
     }
     if(path==='/')return redirect(res,account?'/overview':'/login')
     if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload'].includes(path)){
@@ -1204,7 +1270,7 @@ return async function handle(req,res,url,sessionHash,session) {
     let size=0
     for await(const chunk of req){size+=chunk.length;if(size>(multipart?280*1024:8192))return res.writeHead(413).end();chunks.push(chunk)}
     const body=Buffer.concat(chunks)
-    const data=multipart?await new Response(body,{headers:{'content-type':contentType}}).formData():new URLSearchParams(body.toString('utf8'))
+    let data=multipart?await new Response(body,{headers:{'content-type':contentType}}).formData():new URLSearchParams(body.toString('utf8'))
     if(pilot&&account&&pilot.session(sessionHash)?.user.id!==account.id)return redirect(res,'/login')
     if(previewAction){
       const id=data.get('accountId')||''
@@ -1223,7 +1289,19 @@ return async function handle(req,res,url,sessionHash,session) {
       }
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
-      const error=await operation.update(account,fresh,data)
+      if(path==='/workload/replan'){
+        const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))
+        if(!workspace.mayReplan(account.id,fresh,Number(data.get('team'))))return respond(res,403,view,'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.',account,query)
+        const job=startReplan(account,data)
+        // A short plan is ready at once. For a longer one the page opens and waits.
+        await Promise.race([job.done,new Promise(resolve=>setTimeout(resolve,700))])
+        query.set('replan',job.id)
+        return redirect(res,'/workload?'+query)
+      }
+      const outcome=await perform(operation,account,data,context=>(!operation.ownerOnly||context.role==='owner')&&!(pilot&&pilot.session(sessionHash)?.user.id!==account.id))
+      if(outcome.refused)return res.writeHead(403).end()
+      const {error}=outcome
+      data=outcome.data
       if(error?.preview){
         account.replacements=error.preview
         return respond(res,200,view,'',account,data)
@@ -1233,12 +1311,6 @@ return async function handle(req,res,url,sessionHash,session) {
         if(error)return respond(res,400,view,error,account,query)
         query.set('solved',path==='/workload/approve'?data.get('undo')==='1'?'undone':'approved':'1')
         return redirect(res,'/workload?'+query+'#exceptions')
-      }
-      if(path==='/workload/replan'){
-        const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))
-        if(typeof error==='string')return respond(res,403,view,error,account,query)
-        query.set('replanned',error)
-        return redirect(res,'/workload?'+query)
       }
       if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))

@@ -922,3 +922,7 @@ dd{margin:0;overflow-wrap:anywhere}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .shift-edit-options .warn{background:var(--warn-soft);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px}
 .shift-edit-options .warn p{margin:0 0 12px;color:var(--ink)}
+.planning{display:inline-block;width:14px;height:14px;margin-inline-end:10px;vertical-align:-2px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:planning 1s linear infinite}
+@keyframes planning{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.planning{animation:none}}
+.form-wait{flex-basis:100%;margin:8px 0 0;color:var(--muted)}

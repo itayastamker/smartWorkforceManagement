@@ -93,6 +93,8 @@ const reasons={past:'שינוי במשמרת שכבר התחילה',twice:'מש�
   absent:'שיבוץ בזמן היעדרות מאושרת',overlap:'שיבוץ כפול של אותו אדם',rest:'פחות מ־8 שעות מנוחה בין משמרות פעילות',
   long:'יותר מ־8 שעות פעילות ברצף',stretch:`יותר מ־${lastResortHours} שעות ברצף`}
 
+// The change needs a plan that was not made in advance. Nothing of it is saved.
+export class PlanMissing extends Error {}
 export class PlanRefused extends Error {
   constructor(problems) {
     const kinds=[...new Set(problems.map(problem=>reasons[problem.kind]))]

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { stretchesOf } from './duty-stretch.mjs'
-import { checkPlan, PlanRefused } from './plan-check.mjs'
+import { checkPlan, PlanMissing, PlanRefused } from './plan-check.mjs'
 import { openCost, planShifts } from './shift-optimizer.mjs'
 import { absenceSpan, allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool, stretchLimits } from './workspace-calendar.mjs'
 
@@ -81,7 +81,7 @@ export function savedShifts(db,workspace,clock) {
     // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
     const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
     const settings={...rest.pop(),retasked}
-    return [...changed.length?planOnce(digests,changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
+    return [...changed.length?planOnce(changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
   // A new plan for a team, unless keeping what people know leaves no more places open and passes the usual limit less often.
@@ -102,20 +102,36 @@ export function savedShifts(db,workspace,clock) {
   }
   // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
   const prepared=new Map()
-  let latest=null
-  function planOnce(digests,tasks,people,rest) {
-    const [,end,,,locked,previous,{settled,retasked}]=rest
+  let latest=null,made=null,ready=null
+  // Runs a change and returns the plans it needed, for "withPlans" on the real database.
+  function collectPlans(change) {
+    made=[]
+    try{change();return made}
+    finally{made=null}
+  }
+  // Runs a change with plans made in advance. If it needs any other plan it stops with PlanMissing.
+  function withPlans(plans,change) {
+    ready=plans
+    try{return change()}
+    finally{ready=null}
+  }
+  function planOnce(tasks,people,rest) {
+    const [absences,end,overrides,events,locked,previous,{settled,retasked,fixed}]=rest
+    // The moment someone joined is rounded, because the same change on a copy of the database is made some seconds earlier.
+    const digests=digestsOf([tasks,people.map(person=>({...person,joined:person.joined&&Math.floor(person.joined/600000)})),absences,end,overrides,events])
     const teams=new Set(tasks.map(task=>task.team_id)),members=new Set(people.filter(person=>teams.has(person.team_id)).map(person=>person.id))
     const mine=rows=>rows.filter(row=>teams.has(row.team_id)||row.people.some(id=>members.has(id)))
       .map(({task_id,starts,stops,people,missing,manual})=>[task_id,starts,stops,people,missing,manual])
-    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),end,settled,mine(locked),mine(previous)])).digest('hex')
-    const known=[...prepared.values()].find(plan=>plan.key===key)
+    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),end,settled,mine(locked),mine(previous),[...fixed]])).digest('hex')
+    const known=[...ready||[],...prepared.values()].find(plan=>plan.key===key)
     if(known){
       const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
       return known.shifts.map(shift=>({...shift,task:byTask.get(shift.task),people:shift.people.map(id=>byId.get(id))}))
     }
+    if(ready)throw new PlanMissing('A plan is missing')
     const planned=planShifts(tasks,people,...rest)
     latest={key,shifts:planned.map(shift=>({...shift,task:shift.task.id,people:shift.people.map(person=>person.id)}))}
+    made?.push(latest)
     return planned
   }
   // The schedule of a team and everything it was planned from. As long as this is the same, so is any plan made from it.
@@ -404,5 +420,5 @@ export function savedShifts(db,workspace,clock) {
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
   // A database from before this was kept in its present form: its saved plan counts as made from what is there now.
   const inputsKnown=()=>Boolean(db.prepare("SELECT 1 FROM team_plan_inputs WHERE digest LIKE '%:%' LIMIT 1").get())
-  return {prepared,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {prepared,collectPlans,withPlans,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }

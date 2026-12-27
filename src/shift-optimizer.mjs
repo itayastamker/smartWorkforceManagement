@@ -627,7 +627,11 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
       for(let again=0;again<3&&few();again++)attempt(best(),lastResort)
       for(const plan of [...wide])if(few())attempt(plan,lastResort)
       // With the places settled, other mixes look for fewer long stretches.
-      for(let again=0;again<3&&rank(best())[1]&&!late();again++)attempt(best(),lastResort)
+      for(let again=0;again<3&&rank(best())[1]&&!late();again++){
+        const before=best()
+        attempt(before,lastResort)
+        if(best()===before)break
+      }
     }
     // Whoever is on standby covers an active place first, if that is all there is.
     const chosen=best()
