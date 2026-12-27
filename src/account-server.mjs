@@ -528,10 +528,15 @@ function renderSolutions(account,context,params,kept){
     !back?`${task(shift)} · ${when(shift)}<br>${displayName(other)} במקום ${name}`:
       back.start===shift.start&&back.stop===shift.stop?`${when(shift)}<br>${displayName(other)} ב${task(shift)}, ${name} ב${task(back)}`:
         `${task(shift)} · ${when(shift)}<br>${displayName(other)} במקום ${name}<br>${task(back)} · ${when(back)}<br>${name} במקום ${displayName(other)}`
-  const titleOf=(swaps,opens)=>opens?'להשאיר מקום פנוי':swaps.length>1?`${swaps.length} החלפות`:swaps[0].back?'החלפה בין שניים':'העברת משמרת'
+  const titleOf=(swaps,opens)=>{
+    if(opens)return 'להשאיר מקום פנוי'
+    const traded=swaps.filter(item=>item.back).length
+    if(swaps.length===1)return traded?'החלפה בין שניים':'העברת משמרת'
+    return traded===swaps.length?`${traded} החלפות`:traded?`${swaps.length} שינויים במשמרות`:`העברת ${swaps.length} משמרות`
+  }
   const answers=options.map(({swaps,effects,done,opens,token},index)=>`<li><h3>${titleOf(swaps,opens)}${index===0&&done&&!opens?' <span class="status approved">מומלץ</span>':''}</h3>
       <ul>${swaps.map(item=>`<li>${move(item)}</li>`).join('')}</ul>
-      <table class="workspace-hours"><thead><tr><th scope="col">לפני ← אחרי</th>${effects[0].stretch?'<th scope="col">רצף ארוך ביותר</th>':''}<th scope="col">שעות פעילות</th><th scope="col">שעות לילה</th></tr></thead><tbody>${effects.map(effect).join('')}</tbody></table>
+      <table class="workspace-hours"><thead><tr><th scope="col">לפני ← אחרי</th>${effects[0].stretch?`<th scope="col">${kind==='stretch'?'הרצף בזמן הזה':'רצף ארוך ביותר'}</th>`:''}<th scope="col">שעות פעילות</th><th scope="col">שעות לילה</th></tr></thead><tbody>${effects.map(effect).join('')}</tbody></table>
       <p>${opens?'<strong class="workspace-staffing-gap">יתווסף מקום פנוי אחד ללוח.</strong>':done?'החריגה נפתרת, בלי מקום פנוי חדש ובלי חריגה אצל מישהו אחר.':'זה מקטין את החריגה, אבל לא פותר אותה עד הסוף.'}</p>
       <form method="post" action="/workload/solve">${[...kept,['kind',kind],['person',personId],['start',start]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}<button class="${opens?'':'primary'}" name="token" value="${token}">${opens?'להוריד מהמשמרת':'לבצע את השינוי'}</button></form></li>`).join('')
   const replaced=options.some(option=>!option.opens)

@@ -133,6 +133,11 @@ test('a stretch that is too long can be solved, and only what was shown changes'
   const answers=breaks.map(item=>[item,w.solutions('owner',owner,ask(item)).options])
   // Every stretch has a way out, at the least an open place.
   for(const [,options] of answers)assert.ok(options.length&&options.every(option=>option.done))
+  // The hours shown are of this stretch, also when the same person has another long one later.
+  for(const [item,options] of answers)for(const {effects:[own]} of options){
+    assert.equal(own.stretch[0],item.length)
+    assert.ok(own.stretch[1]<=item.limit)
+  }
   const same=(a,b)=>a.kind===b.kind&&a.person.id===b.person.id&&a.start===b.start
   for(const opens of [false,true]){
     const current=limitBreaks(w,owner).map(item=>[item,w.solutions('owner',owner,ask(item)).options.find(option=>Boolean(option.opens)===opens)]).find(([,option])=>option)

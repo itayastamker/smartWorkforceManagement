@@ -120,7 +120,9 @@ export function solveException(workspace,account,context,{kind,personId,start}) 
   }
 
   const start0=new Map([...loads].map(([id,load])=>[id,{...load}])),nameOf=id=>loads.get(id).person
-  const longestOf=id=>limits?Math.max(0,...stretchesOf([...booked.get(id)],limits.least).filter(({stop})=>stop>now).map(({start,stop})=>stop-start)):null
+  // For a long stretch only the hours around it count. The same person may have another long one on a later day.
+  const near=({start,stop})=>stop>now&&(kind!=='stretch'||start<exception.stop&&stop>exception.start)
+  const longestOf=id=>limits?Math.max(0,...stretchesOf([...booked.get(id)],limits.least).filter(near).map(({start,stop})=>stop-start)):null
   const stretchBefore=new Map([...booked.keys()].map(id=>[id,longestOf(id)]))
   function describe(moves,done) {
     const ids=[personId,...new Set(moves.map(move=>move.to))]
