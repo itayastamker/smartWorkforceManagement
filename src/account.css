@@ -898,6 +898,7 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
 .wl-expand::after{content:"";position:absolute;inset:0}
 .wl-expand:focus-visible{outline:0}
 .wl-expand:focus-visible::after{outline:3px solid var(--accent);outline-offset:-3px}
+.wl-why{display:block;margin-inline-start:26px;color:var(--muted);font-weight:400;font-size:.8rem}
 .wl-breakdown{background:var(--sunken)}
 .wl-breakdown th{padding-inline-start:36px!important;font-weight:400!important}
 .wl-breakdown th small{color:var(--muted)}

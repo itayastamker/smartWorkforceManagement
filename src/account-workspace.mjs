@@ -411,6 +411,10 @@ export function accountWorkspace(db,clock=Date.now) {
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
+    takenShifts:list=>shifts.taken(list),
+    // When each person came to the team they are in now, in local time.
+    joinedTeams:()=>new Map(db.prepare(`SELECT account_id,to_team,max(created_at) AS at FROM account_membership_history
+      WHERE to_team IS NOT from_team GROUP BY account_id`).all().map(row=>[row.account_id,{team:row.to_team,at:localNow(Date.parse(row.at.replace(' ','T')+'Z'))}])),
     openPlaces:()=>shifts.openPlaces(),
     explainGaps:team=>shifts.explainGaps(team),
     // How long people are on duty without a real break, for the teams that this person can see.

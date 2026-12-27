@@ -14,7 +14,8 @@ import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLa
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, offerRows, pageOf, pageSize, personField, renderCount, renderPager, searchBox, searchFrom } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nameInTeam, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, staffingPool, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
-import { extraPerWeek, limitBreaks, loadOutliers } from './workload-exceptions.mjs'
+import { extraPerWeek, limitBreaks, loadOutliers, middleOf } from './workload-exceptions.mjs'
+import { loadReasons } from './load-reasons.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -615,8 +616,10 @@ function renderExceptions(account,context,params,team){
       '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח',{solve:kind,person:person.id,start},item)
   }
   const names={night:'שעות פעילות בלילה',active:'שעות פעילות'}
+  const why=loads.length?loadReasons(workspace,account,context,from,to,team?.id??null):null
+  const cause=(person,measures)=>measures.map(({key,hours,usual})=>why({person,hours,usual,measure:key})).find(Boolean)
   const loadRow=({person,measures,hidden})=>row('warn',person,measures.map(({key,hours:value})=>`${inHours(value)} ${names[key]}`).join(' · '),
-    `הרגיל בצוות: ${measures.map(({key,usual})=>`${inHours(usual)}${measures.length>1?' '+names[key]:''}`).join(', ')}.${hidden?' סך כל השעות רגיל, ולכן זה לא נראה בממוצע.':''}`,
+    `הרגיל בצוות: ${measures.map(({key,usual})=>`${inHours(usual)}${measures.length>1?' '+names[key]:''}`).join(', ')}.${hidden?' סך כל השעות רגיל, ולכן זה לא נראה בממוצע.':''}${cause(person,measures)?` הסיבה: ${esc(cause(person,measures))}.`:''}`,
     `/workload?${new URLSearchParams({mode:'range',scope:wide?'team-'+person.team_id:'all',from,to,open:person.team_id,member:`${person.first_name} ${person.last_name}`})}#load-${person.team_id}`,'לראות פירוט',{solve:'load',person:person.id})
   // A long list opens one page at a time, and the other list stays short.
   const address=more=>'/workload?'+esc(String(new URLSearchParams([...kept.filter(([key])=>!key.startsWith('exception')),...Object.entries(more)])))+'#exceptions'
@@ -773,11 +776,21 @@ function renderWorkload(account,context,params){
         <label>סדר<select name="order">${Object.entries(orders).map(([key,[label]])=>`<option value="${key}"${key===order?' selected':''}>${label}</option>`).join('')}</select></label>
         <button>הצגה</button></form>`:'',pager:renderPager(page,to=>address(id,{member,order:order==='name'?'':order,page:to}))}
   }
+  // Next to whoever is a whole shift or more away from the middle of an uneven team: why, when the data shows it.
+  const reasonsIn=(id,all)=>{
+    const pool=all.filter(total=>total.assignable),{low,high}=teamLoad(all),shift=oneShift.get(id)?.all
+    if(personal||!shift||pool.length<3||high-low<=shift+0.01)return ()=>''
+    const usual=middleOf(pool.map(total=>total.hours)),why=loadReasons(workspace,account,context,first,last,id)
+    return total=>{
+      const text=total.assignable&&Math.abs(total.hours-usual)>=shift-0.01?why({person:total.person,hours:total.hours,usual}):''
+      return text&&`<small class="wl-why">${esc(text)}</small>`
+    }
+  }
   const assigned=groups.map(group=>{
     const {name,members:all,hours:sum,night,extra,sleep}=group,id=all[0].person.team_id
     const open=personal||wanted===String(id)
     const {page,before,pager}=personal?{page:pageOf(all,1),before:'',pager:''}:memberPage(id,all)
-    const members=page.items
+    const members=page.items,reason=open?reasonsIn(id,all):null
     const count=all.length===1?'אדם אחד':all.length+' אנשים'
     const heading=`<span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
         ${!totalHours?'':personal?`${split(sum,night,extra,largest,sleep)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:teamFigures(all)}`
@@ -786,7 +799,7 @@ function renderWorkload(account,context,params){
       ${!open?'':`${before}<div class="list-results" id="load-people-${id}" data-partial>${pager||page.total!==all.length?renderCount(page):''}
       <div class="wl-table${all.length>pageSize?' is-long':''}"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
         <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה <small>(<bdi dir="ltr">${nightHours}</bdi>)</small></th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}${sleep?'<th scope="col">מתוכן כוננות עם שינה</th>':''}</tr></thead>
-        ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}</th>
+        ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}${reason(total)}</th>
           <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum,total.standby)}</td>
           <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}${sleep?`<td>${hours.format(total.standby)}</td>`:''}</tr></tbody>${breakdown(total,extra,sleep)}`).join('')}
       </table></div>${pager}</div>${balanceTable(id,all)?`<div class="wl-table">${balanceTable(id,all)}</div>`:''}
