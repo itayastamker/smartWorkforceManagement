@@ -118,7 +118,7 @@ test('the home page counts who is away today and a dot in the calendar tells who
     if(text)await page.evaluate(size=>{document.documentElement.style.fontSize=size},text)
     assert.equal(await page.locator('.request-row').count()>=3,true)
     const cut=await page.evaluate(()=>[...document.querySelectorAll('.request-row')].flatMap(row=>{
-      const card=row.closest('.panel').getBoundingClientRect()
+      const card=row.closest('.request-list>li').getBoundingClientRect()
       return [...row.querySelectorAll('*')].filter(part=>{const box=part.getBoundingClientRect();return box.width&&(box.left<card.left||box.right>card.right)}).map(part=>part.className)
     }))
     assert.deepEqual(cut,[],`cut at ${width}px`)

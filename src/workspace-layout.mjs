@@ -15,8 +15,9 @@ const moreLinks=[['people','כוח אדם'],['workload','חלוקת עומסים
 export const previewOptions=account=>[{id:'',name:`${account.ownerName} · מנהל ראשי`,selected:!account.preview},
   ...account.switchable.map(person=>({id:person.id,name:`${person.first_name} ${person.last_name}`,selected:person.id===account.id}))]
 
-export function renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar,unread,unreadRequests}) {
-  const badges={requests:unreadRequests,notifications:unread}
+export function renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar,unread,requestBadge}) {
+  // Whoever decides sees how many requests wait, until they are decided. An employee sees how many changed since the last visit.
+  const badges={requests:requestBadge,notifications:unread}
   const link=([id,label,short])=>`<a href="/${id}"${view===id||id==='people'&&['profile','invite'].includes(view)?' aria-current="page"':''}>${icon(id)}<span${short?` data-short="${short}"`:''}>${label}</span>${badges[id]?` <em>${badges[id]}</em>`:''}</a>`
   const name=`${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}`
   const role=`<small>${displayRole(context)}${context.team?' · '+escapeHtml(context.team.team_name):''}</small>`

@@ -570,22 +570,25 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .account-form .request-scope{display:flex;flex-wrap:wrap;gap:10px;max-width:none}
 .request-scope label{display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:400;white-space:nowrap}
 .request-scope button{min-height:42px}
-/* Requests: a team is a panel, a request is a row that opens */
-.workspace-main :is(.request-team,.request-group){padding:0;overflow:clip}
-.request-team{border-inline-start:4px solid var(--tone)}
-.request-team-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:14px 18px 10px}
-.request-team-head h2,.request-group h2{margin:0;font-size:1.15rem}
-.request-group h2{padding:14px 18px 8px}
-.request-group h2 small{margin-inline-start:4px;color:var(--muted);font-weight:400}
-.request-team>h3{margin:0;padding:10px 18px 6px;color:var(--muted);font-size:.9rem;font-weight:500}
+/* Requests: each one that waits is a card of its own. The rest are rows behind a fold. */
+.request-waiting-count{display:flex;align-items:center;gap:18px;margin-bottom:18px;padding:14px 20px;border:1px solid var(--warn-ink);border-radius:var(--radius);background:var(--warn-soft);color:var(--warn-ink)}
+.request-waiting-count>strong{font-size:2.6rem;font-weight:700;line-height:1}
+.request-waiting-count h2{font-size:1.2rem}
+.request-waiting-count p{display:flex;flex-wrap:wrap;gap:6px 8px;margin:6px 0 0}
+.request-none{margin:0 0 16px;color:var(--good-ink);font-weight:500}
+.request-team{margin-bottom:24px;scroll-margin-top:80px}
+.request-team>h3{display:flex;align-items:center;gap:10px;margin:0 4px 10px;font-size:1.15rem;scroll-margin-top:80px}
+.request-team>h3::before{content:"";width:11px;height:11px;border-radius:50%;background:var(--tone)}
+.request-team>h3 small{color:var(--muted);font-weight:400}
+.request-mine{margin-bottom:24px}
 .request-list{list-style:none;margin:0;padding:0}
 .request-list>li{border-top:1px solid var(--line)}
-.request-more{margin:0;padding:10px 18px;border-top:1px solid var(--line)}
-:is(.request-group,.request-past) .list-count{margin-inline:18px}
-:is(.request-group,.request-past) .list-pager{padding-block:12px;border-top:1px solid var(--line)}
+.workspace-main .request-list.is-cards{display:grid;gap:12px}
+.request-list.is-cards>li{border:1px solid var(--line);border-inline-start:5px solid var(--tone);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:clip}
+.request-more{margin:12px 4px 0}
+.request-past .list-count{margin-inline:18px}
+.request-past .list-pager{padding-block:12px;border-top:1px solid var(--line)}
 .workspace-main .request-past{padding:0}
-.workspace-main .request-fold>summary{justify-content:flex-start;width:100%;padding:12px 18px;border:0;border-top:1px solid var(--line);border-radius:0;background:none;color:var(--accent)}
-.request-fold[open]>summary{border-bottom:1px solid var(--line)}
 .workspace-main .request-past>summary{justify-content:flex-start;width:100%;padding:14px 18px;border:0;background:none}
 .request-list{container-type:inline-size}
 .workspace-main .request .request-row{display:grid;grid-template-columns:15.5rem minmax(0,1fr) 22.5rem 10px;align-items:center;gap:6px 20px;width:100%;min-height:76px;padding:10px 18px;border:0;border-radius:0;background:none;color:inherit;font-size:1rem;font-weight:400;text-align:start;cursor:pointer}
@@ -595,6 +598,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .leave-point small{display:block;color:var(--muted);font-size:.8rem;line-height:1.2}
 .leave-point strong,.leave-point bdi{font-size:1.12rem;font-weight:600;white-space:nowrap}
 .leave-point bdi{display:block;color:var(--accent-ink);line-height:1.25;text-align:right}
+.request-who .team-chip{margin-inline-start:6px}
 .request-who strong{font-weight:600;overflow-wrap:anywhere}
 .request-who small{display:block;color:var(--muted);font-size:.92rem}
 .request-who small.is-soon{color:var(--warn-ink);font-weight:600}
@@ -900,6 +904,7 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
 .wl-expand::after{content:"";position:absolute;inset:0}
 .wl-expand:focus-visible{outline:0}
 .wl-expand:focus-visible::after{outline:3px solid var(--accent);outline-offset:-3px}
+.wl-why{display:block;margin-inline-start:26px;color:var(--muted);font-weight:400;font-size:.8rem}
 .wl-breakdown{background:var(--sunken)}
 .wl-breakdown th{padding-inline-start:36px!important;font-weight:400!important}
 .wl-breakdown th small{color:var(--muted)}

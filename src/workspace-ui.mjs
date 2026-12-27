@@ -33,6 +33,18 @@ export function dateSpan(start,end=start) {
   return dayMonthYear.formatRange(noon(start),noon(end))
 }
 
+// Dates in numbers for a short note. Days in a row become one range: 29–30.12, 2.1.
+export function shortDays(dates) {
+  const ranges=[]
+  for(const date of [...new Set(dates)].sort()){
+    const last=ranges.at(-1)
+    if(last&&Date.parse(date)-Date.parse(last[1])===86400000)last[1]=date
+    else ranges.push([date,date])
+  }
+  const text=date=>`${+date.slice(8)}.${+date.slice(5,7)}`
+  return ranges.map(([start,end])=>start===end?text(start):`${start.slice(0,7)===end.slice(0,7)?+start.slice(8):text(start)}–${text(end)}`).join(', ')
+}
+
 export function timeSpan(startAt,endAt) {
   const [day,from]=startAt.split('T'),[lastDay,to]=endAt.split('T')
   return day===lastDay?`${weekdayDate.format(noon(day))} · <bdi dir="ltr">${from}–${to}</bdi>`:

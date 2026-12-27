@@ -46,7 +46,8 @@ test('sign-up, invitation, leave approval and notices work through real browser 
     await owner.click('.authority-bar a[href="/invite"]')
     await owner.click('#invite button.primary')
     const code=await owner.inputValue('[data-invite-code]')
-    // Refreshing the page keeps the code.
+    // Refreshing the page keeps the code, once the page has taken an address of its own.
+    await owner.waitForURL(origin+'/invite')
     await owner.reload()
     await owner.locator('.invite-code',{hasText:'קוד פעיל לצוות שלם'}).waitFor()
     return visitor('/join',{code,username})
@@ -85,6 +86,9 @@ test('sign-up, invitation, leave approval and notices work through real browser 
 
   await manager.goto(origin+'/requests')
   await manager.click('button[value=approve]')
+  // The approved request leaves the ones that wait, and is kept behind a fold.
+  await manager.locator('.request-none').waitFor()
+  await manager.locator('.request-past>summary',{hasText:'מאושרות'}).click()
   await manager.locator('article.request .status.approved').waitFor()
 
   // Opening notifications marks the new items for this visit only.
@@ -108,7 +112,7 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await manager.goto(origin+'/requests')
   await manager.locator('.reject-request summary').click()
   await manager.click('button[value=reject]')
-  await manager.locator('.request-past>summary').click()
+  await manager.locator('.request-past>summary',{hasText:'נדחו'}).click()
   await manager.locator('article.request .status.rejected').waitFor()
   await employee.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
   await employee.locator('nav a[href="/notifications"] em',{hasText:/^1$/}).waitFor()
@@ -142,6 +146,7 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   assert.equal(await risky.locator('button.primary[value=approve]').count(),0)
   await risky.locator('.risky-approval summary').click()
   await risky.getByRole('button',{name:'כן, לאשר בכל זאת'}).click()
+  await manager.locator('.request-past>summary',{hasText:/מאושרות.* · 2$/}).click()
   await manager.locator('article.request .status.approved').nth(1).waitFor()
 
   // Taking someone off a shift for an urgent activity needs an explicit approval of the replacement.

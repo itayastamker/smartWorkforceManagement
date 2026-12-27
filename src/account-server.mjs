@@ -14,7 +14,8 @@ import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLa
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, offerRows, pageOf, pageSize, personField, renderCount, renderPager, searchBox, searchFrom, teamOrder } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nameInTeam, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, staffingPool, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
-import { extraPerWeek, limitBreaks, loadOutliers } from './workload-exceptions.mjs'
+import { extraPerWeek, limitBreaks, loadOutliers, middleOf } from './workload-exceptions.mjs'
+import { loadReasons } from './load-reasons.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -63,6 +64,10 @@ function forgetAttempt(key) {
   totalAttempts--
   attempts.set(key,attempts.get(key)-1)
 }
+
+// Saving takes a while on a slow disk. When a whole team joins together, pages of other people open between one save and the next.
+let saves=Promise.resolve()
+const turnToSave=()=>saves=saves.then(()=>new Promise(resolve=>setImmediate(resolve)))
 
 // The Codespaces proxy may pass on its public address or replace it with localhost, separately in Host and in Origin.
 const fromForwarded=req=>Boolean(forwarded)&&['https://'+forwarded,`http://localhost:${port}`].includes(req.headers.origin)
@@ -128,7 +133,7 @@ function render(view, error = '', account = null, params = null) {
   const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
   const note=account&&view==='overview'?`<strong>${dayName.format(calendarPeriod().current)}</strong> <span>נכון לשעה <bdi>${workspace.moment().slice(11,16)}</bdi></span>`:''
-  const body=account?renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
+  const body=account?renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),requestBadge:mayDecide(context)?workspace.requests(account.id,context).filter(r=>decides(context,r)).length:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
     <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
     ${demo&&view==='login'?demoSignIn():''}${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
@@ -621,8 +626,10 @@ function renderExceptions(account,context,params,team){
       '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח',{solve:kind,person:person.id,start},item)
   }
   const names={night:'שעות פעילות בלילה',active:'שעות פעילות'}
+  const why=loads.length?loadReasons(workspace,account,context,from,to,team?.id??null):null
+  const cause=(person,measures)=>measures.map(({key,hours,usual})=>why({person,hours,usual,measure:key})).find(Boolean)
   const loadRow=({person,measures,hidden})=>row('warn',person,measures.map(({key,hours:value})=>`${inHours(value)} ${names[key]}`).join(' · '),
-    `הרגיל בצוות: ${measures.map(({key,usual})=>`${inHours(usual)}${measures.length>1?' '+names[key]:''}`).join(', ')}.${hidden?' סך כל השעות רגיל, ולכן זה לא נראה בממוצע.':''}`,
+    `הרגיל בצוות: ${measures.map(({key,usual})=>`${inHours(usual)}${measures.length>1?' '+names[key]:''}`).join(', ')}.${hidden?' סך כל השעות רגיל, ולכן זה לא נראה בממוצע.':''}${cause(person,measures)?` הסיבה: ${esc(cause(person,measures))}.`:''}`,
     `/workload?${new URLSearchParams({mode:'range',scope:wide?'team-'+person.team_id:'all',from,to,open:person.team_id,member:`${person.first_name} ${person.last_name}`})}#load-${person.team_id}`,'לראות פירוט',{solve:'load',person:person.id})
   // A long list opens one page at a time, and the other list stays short.
   const address=more=>'/workload?'+esc(String(new URLSearchParams([...kept.filter(([key])=>!key.startsWith('exception')),...Object.entries(more)])))+'#exceptions'
@@ -779,11 +786,21 @@ function renderWorkload(account,context,params){
         <label>סדר<select name="order">${Object.entries(orders).map(([key,[label]])=>`<option value="${key}"${key===order?' selected':''}>${label}</option>`).join('')}</select></label>
         <button>הצגה</button></form>`:'',pager:renderPager(page,to=>address(id,{member,order:order==='name'?'':order,page:to}))}
   }
+  // Next to whoever is a whole shift or more away from the middle of an uneven team: why, when the data shows it.
+  const reasonsIn=(id,all)=>{
+    const pool=all.filter(total=>total.assignable),{low,high}=teamLoad(all),shift=oneShift.get(id)?.all
+    if(personal||!shift||pool.length<3||high-low<=shift+0.01)return ()=>''
+    const usual=middleOf(pool.map(total=>total.hours)),why=loadReasons(workspace,account,context,first,last,id)
+    return total=>{
+      const text=total.assignable&&Math.abs(total.hours-usual)>=shift-0.01?why({person:total.person,hours:total.hours,usual}):''
+      return text&&`<small class="wl-why">${esc(text)}</small>`
+    }
+  }
   const assigned=groups.map(group=>{
     const {name,members:all,hours:sum,night,extra,sleep}=group,id=all[0].person.team_id
     const open=personal||wanted===String(id)
     const {page,before,pager}=personal?{page:pageOf(all,1),before:'',pager:''}:memberPage(id,all)
-    const members=page.items
+    const members=page.items,reason=open?reasonsIn(id,all):null
     const count=all.length===1?'אדם אחד':all.length+' אנשים'
     const heading=`<span class="wl-name">${teamIcon}<strong>${esc(name||'ללא שיוך')}</strong>${personal?'':`<small>${count}</small>`}</span>
         ${!totalHours?'':personal?`${split(sum,night,extra,largest,sleep)}<span class="wl-total"><bdi>${hours.format(sum)}</bdi> שעות</span>`:teamFigures(all)}`
@@ -792,7 +809,7 @@ function renderWorkload(account,context,params){
       ${!open?'':`${before}<div class="list-results" id="load-people-${id}" data-partial>${pager||page.total!==all.length?renderCount(page):''}
       <div class="wl-table${all.length>pageSize?' is-long':''}"><table class="workspace-hours" aria-label="פירוט שעות · ${esc(name||'ללא שיוך')}">
         <thead><tr><th scope="col">שם</th><th scope="col" class="wl-bars">חלוקת שעות</th><th scope="col">סה״כ שעות</th><th scope="col">מתוכן לילה <small>(<bdi dir="ltr">${nightHours}</bdi>)</small></th>${extra?'<th scope="col">מתוכן חד־פעמיות</th>':''}${sleep?'<th scope="col">מתוכן כוננות עם שינה</th>':''}</tr></thead>
-        ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}</th>
+        ${members.map(total=>`<tbody><tr${total.items.size?' class="wl-person"':''}><th scope="row">${total.items.size?`<button type="button" class="wl-expand" aria-expanded="false" aria-controls="${detailId(total)}" aria-label="חלוקה לפי משימות · ${displayName(total.person)}"></button>`:''}${displayName(total.person)}${reason(total)}</th>
           <td class="wl-bars">${split(total.hours,total.night-total.eventNight,total.eventHours,maximum,total.standby)}</td>
           <td><bdi>${hours.format(total.hours)}</bdi></td><td>${hours.format(total.night)}</td>${extra?`<td>${hours.format(total.eventHours)}</td>`:''}${sleep?`<td>${hours.format(total.standby)}</td>`:''}</tr></tbody>${breakdown(total,extra,sleep)}`).join('')}
       </table></div>${pager}</div>${balanceTable(id,all)?`<div class="wl-table">${balanceTable(id,all)}</div>`:''}
@@ -987,6 +1004,11 @@ function untilLeave(r,now){
 
 const requestFilters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
 const teamPreview=6
+// In what way a request waits for this person, if at all.
+const decisionRole=(context,r)=>({first:!r.cancelled&&context.role==='manager'&&r.status==='review',final:!r.cancelled&&context.role==='owner'&&r.status==='final',
+  own:!r.cancelled&&ownTeamReview(context,r),deputy:deputyCanReview(context,r)})
+const decides=(context,r)=>Object.values(decisionRole(context,r)).some(Boolean)
+const mayDecide=context=>context.role!=='employee'||Boolean(context.deputy)
 
 function renderRequests(account,context,params){
   const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
@@ -1002,8 +1024,7 @@ function renderRequests(account,context,params){
   const matches=r=>selected==='all'||(r.cancelled?selected==='cancelled':selected==='pending'?pending(r):selected==='rejected'?['rejected','rejected_initial'].includes(r.status):selected===r.status)
   const openId=Number(params?.get('open'))
   const visible=all.filter(r=>r.id===openId||matches(r)&&(!team||String(r.team_id)===team))
-  const role=r=>({first:!r.cancelled&&context.role==='manager'&&r.status==='review',final:!r.cancelled&&isOwner&&r.status==='final',own:!r.cancelled&&ownTeamReview(context,r),deputy:deputyCanReview(context,r)})
-  const mine=r=>Object.values(role(r)).some(Boolean)
+  const role=r=>decisionRole(context,r),mine=r=>decides(context,r)
   // Soonest first. A request whose time has passed no longer needs a quick answer.
   const soonest=(a,b)=>(a.returns_at<=now)-(b.returns_at<=now)||(a.leaves_at<b.leaves_at?-1:a.leaves_at>b.leaves_at?1:a.id-b.id)
   const groups={mine:[],others:[],ahead:[],past:[]}
@@ -1013,8 +1034,8 @@ function renderRequests(account,context,params){
   const kept={...selected==='all'?{}:{filter:selected},...team?{team}:{},...params?.get('view')==='time'?{view:'time'}:{}}
   const address=more=>`/requests?${esc(String(new URLSearchParams({...kept,...more})))}`
   const row=(r,showTeam)=>{
-    const {first,final,own,deputy}=role(r),over=r.returns_at<=now,decides=!over&&(first||deputy||final||own)
-    const effect=decides?workspace.savedEffect(account.id,context,r):null
+    const {first,final,own,deputy}=role(r),over=r.returns_at<=now,open=!over&&(first||deputy||final||own)
+    const effect=open?workspace.savedEffect(account.id,context,r):null
     const warnings=effect?.token?effectWarnings(effect):[]
     // With a warning, the approval takes a second step in which the warning is confirmed.
     const approval=label=>effect?.blocked?'':effect?.token?`<details class="risky-approval"><summary>${label}</summary><input type="hidden" name="confirmed" value="${effect.token}">
@@ -1046,42 +1067,43 @@ function renderRequests(account,context,params){
     const soon=mine(r)&&!over&&Date.parse(r.leaves_at+'Z')-Date.parse(now+'Z')<=2*86400000
     const ended=r.cancelled||['rejected','rejected_initial'].includes(r.status)
     const opened=r.id===openId||groups.mine.length===1&&groups.mine[0]===r
-    return `<li><article class="request" id="request-${r.id}"><details class="request-card"${opened?' open':''}><summary class="request-row">
+    return `<li class="${teamTone(r.team_id)}"><article class="request" id="request-${r.id}"><details class="request-card"${opened?' open':''}><summary class="request-row">
       <span class="request-dates">${leavePoint('יציאה',r.leaves_at,now)} ${leavePoint('חזרה',r.returns_at,now)}</span>
       <span class="request-who"><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong>${showTeam?` <span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span>`:''}${ended?'':`<small class="request-until${soon?' is-soon':''}">${untilLeave(r,now)}</small>`}</span>
       <span class="request-basis">${mine(r)&&!over&&(adviceLine||result)?'':`<span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span>`}${adviceLine}${result}</span></summary>
       <div class="request-body"><p class="request-reason"><span>סיבה:</span> ${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>סיבת הדחייה:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect">${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}</div></details></article></li>`
   }
-  const titles={mine:'מחכות להחלטה שלך',others:context.role==='employee'?'מחכות להחלטה':'מחכות להחלטה של אחרים',ahead:'מאושרות, עוד לא הסתיימו'}
-  const kinds=Object.keys(titles)
+  const titles={mine:'מחכות לאישור שלך',others:context.role==='employee'?'מחכות להחלטה':'מחכות להחלטה של אחרים',ahead:'מאושרות, עוד לא הסתיימו'}
   // Teams show the nearest requests. The rest open in the list of that team.
   const nearest=(items,id)=>{
     const shown=items.slice(0,teamPreview),asked=items.find(r=>r.id===openId)
     if(asked&&!shown.includes(asked))shown.push(asked)
-    return `<ul class="request-list">${shown.map(r=>row(r,false)).join('')}</ul>${items.length>shown.length?`<p class="request-more"><a href="${address({team:id})}">ועוד ${items.length-shown.length}, לכל הבקשות של הצוות</a></p>`:''}`
+    return `<ul class="request-list is-cards">${shown.map(r=>row(r,true)).join('')}</ul>${items.length>shown.length?`<p class="request-more"><a href="${address({team:id})}">ועוד ${items.length-shown.length} בקשות שמחכות, לכל הבקשות של הצוות</a></p>`:''}`
   }
   const paged=(kind,showTeam)=>{
     const items=groups[kind],at=items.findIndex(r=>r.id===openId)
     const page=pageOf(items,at<0?params?.get(kind):Math.floor(at/pageSize)+1)
-    return `${page.pages>1?renderCount(page,'בקשות'):''}<ul class="request-list">${page.items.map(r=>row(r,showTeam)).join('')}</ul>${renderPager(page,to=>address({[kind]:to}))}`
+    return `${page.pages>1?renderCount(page,'בקשות'):''}<ul class="request-list${kind==='mine'?' is-cards':''}">${page.items.map(r=>row(r,showTeam)).join('')}</ul>${renderPager(page,to=>address({[kind]:to}))}`
   }
-  const teamSections=()=>{
-    const ids=[...new Set(kinds.flatMap(kind=>groups[kind].map(r=>r.team_id)))]
-    // Kinds are gone through in order, so a team with a request to decide comes before one without.
-    return ids.map(id=>{
-      const own=Object.fromEntries(kinds.map(kind=>[kind,groups[kind].filter(r=>r.team_id===id)]))
-      const waiting=own.mine.length
-      return `<section class="panel request-team ${teamTone(id)}" aria-labelledby="request-team-${id}"><div class="request-team-head"><h2 id="request-team-${id}">${esc(teamNames.get(String(id)))}</h2>
-        <span class="${waiting?'status review':'muted'}">${waiting===1?'בקשה אחת מחכה לך':waiting?`${waiting} בקשות מחכות לך`:'אין בקשות שמחכות לך'}</span></div>
-        ${kinds.filter(kind=>own[kind].length).map(kind=>kind==='ahead'&&selected==='all'&&own.ahead.length>2?
-          // What is already approved needs nothing, so it waits behind one line.
-          `<details class="request-fold"${own.ahead.some(r=>r.id===openId)?' open':''}><summary>${titles.ahead} · ${own.ahead.length}</summary>${nearest(own.ahead,id)}</details>`:
-          `${kind==='mine'?'':`<h3>${titles[kind]}</h3>`}${nearest(own[kind],id)}`).join('')}</section>`
-    }).join('')
-  }
+  // The teams follow the order of their nearest waiting request.
+  const teamSections=()=>[...new Set(groups.mine.map(r=>r.team_id))].map(id=>{
+    const own=groups.mine.filter(r=>r.team_id===id)
+    return `<section class="request-team ${teamTone(id)}" aria-labelledby="request-team-${id}"><h3 id="request-team-${id}">${esc(teamNames.get(String(id)))} <small>${own.length===1?'בקשה אחת':`${own.length} בקשות`}</small></h3>${nearest(own,id)}</section>`
+  }).join('')
   const showTeam=isOwner&&!team
-  const lists=()=>kinds.filter(kind=>groups[kind].length).map(kind=>`<section class="panel request-group" id="requests-${kind}" data-partial><h2>${titles[kind]} <small>${groups[kind].length}</small></h2>${paged(kind,showTeam)}</section>`).join('')
-  const current=byTeam?teamSections():lists()
+  // The number on top counts everything that waits, also when a filter hides a part of it.
+  const waiting=all.filter(mine),perTeam=[...new Set([...waiting].sort(soonest).map(r=>r.team_id))]
+  const headline=!mayDecide(context)?'':waiting.length?`<div class="request-waiting-count"><strong>${waiting.length}</strong><div><h2>${waiting.length===1?'בקשה אחת מחכה לאישור שלך':'בקשות מחכות לאישור שלך'}</h2>
+    ${isOwner&&perTeam.length>1?`<p>${perTeam.map(id=>`<a class="team-chip ${teamTone(id)}" href="/requests${byTeam?'':'?view=team'}#request-team-${id}">${esc(teamNames.get(String(id)))} · ${waiting.filter(r=>r.team_id===id).length}</a>`).join(' ')}</p>`:''}
+    ${groups.mine.length<waiting.length?'<p><a href="/requests">להציג את כולן</a></p>':''}</div></div>`:'<p class="request-none">אין בקשות שמחכות לאישור שלך.</p>'
+  // What needs no decision here stays apart from what does, behind one line. Employees follow their own requests, so theirs stay open.
+  const apart=kind=>{
+    if(!groups[kind].length)return ''
+    const open=!mayDecide(context)||params?.has(kind)||groups[kind].some(r=>r.id===openId)||selected===(kind==='ahead'?'approved':'pending')&&!groups.mine.length
+    return `<details class="panel request-past"${open?' open':''}><summary>${titles[kind]} · ${groups[kind].length}</summary><div id="requests-${kind}" data-partial>${paged(kind,showTeam)}</div></details>`
+  }
+  const decide=!groups.mine.length?'':byTeam?teamSections():`<section class="request-mine" id="requests-mine" data-partial aria-label="${titles.mine}">${paged('mine',showTeam)}</section>`
+  const current=decide+apart('others')+apart('ahead')
   const pastOpen=['rejected','cancelled'].includes(selected)||params?.has('past')||groups.past.some(r=>r.id===openId)
   const past=groups.past.length?`<details class="panel request-past"${pastOpen?' open':''}><summary>נדחו, בוטלו והסתיימו · ${groups.past.length}</summary><div id="requests-past" data-partial>${paged('past',showTeam)}</div></details>`:''
   const scope=isOwner&&teamNames.size>1?`<form class="request-scope" method="get" action="/requests" data-auto-submit>${selected==='all'?'':`<input type="hidden" name="filter" value="${selected}">`}
@@ -1089,7 +1111,7 @@ function renderRequests(account,context,params){
     ${team?'':`<label>תצוגה<select name="view"><option value="team">לפי צוות</option><option value="time"${byTeam?'':' selected'}>לפי זמן, כל הצוותים יחד</option></select></label>`}<button>הצגה</button></form>`:''
   const links={...kept};delete links.filter
   return `${submit}<div class="request-toolbar"><nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${requestFilters.map(([key,label])=>
-    `<a href="/requests?${esc(String(new URLSearchParams({filter:key,...links})))}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${scope}</div>${current||(past&&pastOpen?'':'<p class="panel empty">אין בקשות פתוחות בתצוגה.</p>')}${past}`
+    `<a href="/requests?${esc(String(new URLSearchParams({filter:key,...links})))}"${key===selected?' aria-current="true"':''}>${label}</a>`).join('')}</nav>${scope}</div>${headline}${current||(past&&pastOpen||selected==='all'&&!team&&headline?'':'<p class="panel empty">אין בקשות פתוחות בתצוגה.</p>')}${past}`
 }
 
 function renderWorkspace(view,account,context,params) {
@@ -1604,6 +1626,7 @@ async function handle(req,res,url,sessionHash,session) {
     if(pilot&&(path==='/register'||path==='/join')){
       if(password.length<12||password.length>128)return respond(res,400,view,'הסיסמה צריכה לכלול 12 עד 128 תווים.',null,retry)
       const salt=randomBytes(16).toString('hex'),verifier=(await derive(password,salt,64)).toString('hex')
+      await turnToSave()
       const result=pilot.register({username:key,salt,verifier,teamName:data.get('teamName')?.trim(),
         code:path==='/join'?data.get('code')||'':null,samples:data.has('samples'),
         today:calendarPeriod().current.toISOString().slice(0,10)})
@@ -1611,6 +1634,7 @@ async function handle(req,res,url,sessionHash,session) {
       if(path==='/join')forgetAttempt(key)
       // A short plan is ready at once. A longer one goes on while the new member looks around.
       if(result.joined)await Promise.race([handlerFor(result.joined).planJoined(),new Promise(resolve=>setTimeout(resolve,700))])
+      await turnToSave()
       return createSession(res,result.id)
     }
     if(path==='/register'){
