@@ -15,7 +15,7 @@ const today=()=>asDate(localDate.format(new Date()))
 const labels=new Intl.DateTimeFormat('he-IL',{dateStyle:'medium',timeZone:'UTC'})
 const changeTime=new Intl.DateTimeFormat('he-IL',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jerusalem'})
 const changeLabels={task:'שינוי במשימה',staffing:'שיבוץ ידני',correction:'תיקון ידני',leave:'שינוי בהיעדרות',
-  ceiling:'תקרת שעות בשיבוץ אוטומטי',roster:'שינוי בצוות',team:'ארכיון צוות',rules:'התאמה לכללי השיבוץ',replan:'תכנון מחדש',event:'שינוי בפעילות'}
+  ceiling:'תקרת שעות בשיבוץ אוטומטי',roster:'שינוי בצוות',team:'ארכיון צוות',rules:'התאמה לכללי השיבוץ',replan:'תכנון מחדש',refusal:'חריגה שלא אושרה',event:'שינוי בפעילות'}
 const weekday=new Intl.DateTimeFormat('he-IL',{weekday:'long',timeZone:'UTC'})
 const weekdayLetter=new Intl.DateTimeFormat('he-IL',{weekday:'narrow',timeZone:'UTC'})
 const monthShort=new Intl.DateTimeFormat('he-IL',{month:'short',timeZone:'UTC'})
@@ -319,8 +319,9 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     const {starts,stops}=absenceSpan(absence)
     return shift.start<stops&&shift.stop>starts
   })
-  // Someone who leaves for part of the day still works the rest of it.
+  // Someone who leaves for part of the day still works the rest of it. Being taken off one shift is not leave.
   const isAwayAll=(person,start,stop)=>(unavailable.get(person.id)||[]).some(absence=>{
+    if(absence.refused)return false
     const {starts,stops}=absenceSpan(absence)
     return starts<=start&&stop<=stops
   })

@@ -150,7 +150,7 @@ export function savedShifts(db,workspace,clock) {
     const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
       .filter(row=>keyOf(row)!==released&&row.team_id!==fresh)
     return [tasks,workspace.roster(everything).map(person=>({...person,joined:joined.get(person.id)})),
-      workspace.approvedAbsences(null,everything,first,last),last,overrides,
+      [...workspace.approvedAbsences(null,everything,first,last),...workspace.refusals()],last,overrides,
       workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment),soon:moment+dayMs}]
   }
 
@@ -215,7 +215,8 @@ export function savedShifts(db,workspace,clock) {
     for(const {id} of pool){
       const own=near.filter(row=>row.people.includes(id))
       const activity=events.some(event=>event.id===id&&Date.parse(event.start_at+'Z')<gap.stops+rest&&Date.parse(event.end_at+'Z')>gap.starts-rest)
-      if(absences.some(row=>row.account_id===id&&absenceSpan(row).starts<gap.stops&&absenceSpan(row).stops>gap.starts))why.absent++
+      if(absences.some(row=>row.refused&&row.account_id===id&&row.starts<gap.stops&&row.stops>gap.starts))why.timeOff++
+      else if(absences.some(row=>row.account_id===id&&absenceSpan(row).starts<gap.stops&&absenceSpan(row).stops>gap.starts))why.absent++
       else if(own.some(row=>row.starts<gap.stops&&row.stops>gap.starts))why.busy++
       else if(activity)why.activity++
       else if(!sleeping.has(gap.task_id)&&own.some(row=>!sleeping.has(row.task_id)))why.resting++

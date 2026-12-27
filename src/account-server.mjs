@@ -76,7 +76,11 @@ function noticeText(message){
 function actionAlerts(account,context){
   const queue=context.role==='manager'?workspace.staffingQueue(context):[]
   const invites=workspace.pendingInvites(account.id)
+  // Limits that wait for this commander. The main manager gets the ones of teams that have nobody else to decide.
+  const led=context.role==='owner'?new Set(workspace.roster(context).filter(person=>person.role==='manager').map(person=>person.team_id)):null
+  const breaks=['manager','owner'].includes(context.role)&&context.rights.includes('staff')?limitBreaks(workspace,context).filter(item=>!led?.has(item.person.team_id)&&!workspace.approvalOf(item)):[]
   return (queue.length?`<a class="action-alert" href="/events?draft=${queue[0].id}"><span>ממתינות לשיבוץ · ${queue.length} · ${esc(queue[0].title)}</span></a>`:'')+
+    (breaks.length?`<a class="action-alert" href="/workload#exceptions"><span>${breaks.length===1?'חריגה אחת בעומס מחכה':`${breaks.length} חריגות בעומס מחכות`} להחלטה שלך</span></a>`:'')+
     (invites.length?`<a class="action-alert" href="/notifications"><span>זימונים שממתינים לתשובתך · ${invites.length}</span></a>`:'')
 }
 function render(view, error = '', account = null, params = null) {
@@ -471,21 +475,26 @@ function teamFigures(members){
 const shownExceptions=5
 // The top of the workload page: only the people who stand out, what is usual in their team, and where to look.
 function renderExceptions(account,context,params,team){
-  const breaks=limitBreaks(workspace,context,team?.id??null),{from,to,checked,found:loads}=loadOutliers(workspace,account,context,team)
+  const breaks=limitBreaks(workspace,context,team?.id??null).map(item=>({...item,approval:workspace.approvalOf(item)})),{from,to,checked,found:loads}=loadOutliers(workspace,account,context,team)
   if(!checked&&!breaks.length)return ''
   const wide=context.role==='owner',inHours=value=>`<bdi>${hours.format(value)}</bdi>`
   const absences=breaks.length?workspace.approvedAbsences(account.id,context,...[Math.min(...breaks.map(item=>item.start)),Math.max(...breaks.map(item=>item.stop))].map(value=>new Date(value).toISOString().slice(0,10))):[]
   const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to','open','exceptions','exceptionPage'].includes(key))
   const maySolve=context.rights?.includes('staff')
-  const row=(kind,person,what,why,href,label,solve)=>`<li class="${kind}"><span class="exception-who"><strong>${displayName(person)}</strong>${wide?`<span class="team-chip ${teamTone(person.team_id)}">${esc(person.team_name)}</span>`:''}</span>
-      <span class="exception-what"><strong>${what}</strong><small>${why}</small></span><span class="exception-actions">${maySolve?`<a class="btn primary" href="/workload?${esc(String(new URLSearchParams([...kept,...Object.entries(solve)])))}#solutions" aria-label="איך לפתור · ${displayName(person)}">איך לפתור?</a>`:''}<a class="btn" href="${esc(href)}" aria-label="${label} · ${displayName(person)}">${label}</a></span></li>`
-  const breakRow=({kind,person,start,stop,length,limit})=>{
+  const hidden=fields=>Object.entries(fields).map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')
+  const period=Object.fromEntries(kept)
+  // Approving leaves the schedule alone, so it needs no second look. Declining first shows which place becomes empty.
+  const decision=item=>`<form method="post" action="/workload/approve">${hidden({...period,kind:item.kind,person:item.person.id,start:item.start,length:item.length,...item.approval?{undo:1}:{}})}<button class="${item.approval?'':'primary'}" aria-label="${item.approval?'ביטול האישור':'לאשר'} · ${displayName(item.person)}">${item.approval?'ביטול האישור':'לאשר'}</button></form>`
+  const row=(kind,person,what,why,href,label,solve,item=null)=>`<li class="${kind}"><span class="exception-who"><strong>${displayName(person)}</strong>${wide?`<span class="team-chip ${teamTone(person.team_id)}">${esc(person.team_name)}</span>`:''}</span>
+      <span class="exception-what"><strong>${what}</strong><small>${why}</small></span><span class="exception-actions">${maySolve&&item?decision(item):''}${maySolve&&!item?.approval?`<a class="btn${item?'':' primary'}" href="/workload?${esc(String(new URLSearchParams([...kept,...Object.entries(solve)])))}#solutions" aria-label="${item?'לא לאשר':'איך לפתור'} · ${displayName(person)}">${item?'לא לאשר':'איך לפתור?'}</a>`:''}<a class="btn" href="${esc(href)}" aria-label="${label} · ${displayName(person)}">${label}</a></span></li>`
+  const breakRow=item=>{
+    const {kind,person,start,stop,length,limit,approval}=item
     const times=timeSpan(...[start,stop].map(value=>new Date(value).toISOString().slice(0,16)))
     const away=new Set(absences.filter(item=>item.team_id===person.team_id&&item.starts<stop&&item.stops>start).map(item=>item.account_id)).size
     const reason=!away?'':away===1?' אדם אחד מהצוות בהיעדרות בזמן הזה.':` ${away} אנשים מהצוות בהיעדרות בזמן הזה.`
-    return row('bad',person,kind==='stretch'?`${inHours(length/3600000)} שעות ברצף · ${times}`:length?`רק ${inHours(length/3600000)} שעות מנוחה · ${times}`:`אין מנוחה בין משמרות · ${timeSpan(...[start,start].map(value=>new Date(value).toISOString().slice(0,16))).replace(/–[\d:]+/,'')}`,
-      (kind==='stretch'?`הגבול הרגיל בצוות הוא ${limit/3600000} שעות, כולל כוננות.`:`בין משמרות פעילות צריך ${limit/3600000} שעות מנוחה.`)+reason,
-      '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח',{solve:kind,person:person.id,start})
+    return row(approval?'approved':'bad',person,kind==='stretch'?`${inHours(length/3600000)} שעות ברצף · ${times}`:length?`רק ${inHours(length/3600000)} שעות מנוחה · ${times}`:`אין מנוחה בין משמרות · ${timeSpan(...[start,start].map(value=>new Date(value).toISOString().slice(0,16))).replace(/–[\d:]+/,'')}`,
+      (kind==='stretch'?`הגבול הרגיל בצוות הוא ${limit/3600000} שעות, כולל כוננות.`:`בין משמרות פעילות צריך ${limit/3600000} שעות מנוחה.`)+reason+(approval?` אושר${approval.by?' על ידי '+esc(approval.by):''}, ${recentStamp(approval.created_at,workspace.moment())}.`:''),
+      '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח',{solve:kind,person:person.id,start},item)
   }
   const names={night:'שעות פעילות בלילה',active:'שעות פעילות'}
   const loadRow=({person,measures,hidden})=>row('warn',person,measures.map(({key,hours:value})=>`${inHours(value)} ${names[key]}`).join(' · '),
@@ -500,11 +509,22 @@ function renderExceptions(account,context,params,team){
       page?renderPager(page,to=>address({exceptions:kind,exceptionPage:to}))+`<a href="${address({})}">להציג פחות</a>`:
         items.length>shownExceptions?`<a href="${address({exceptions:kind})}">להציג את כל ה־${items.length}</a>`:''}`
   }
-  const people=new Set([...breaks,...loads].map(item=>item.person.id)).size
+  const waiting=breaks.filter(item=>!item.approval),approved=breaks.filter(item=>item.approval)
+  // A place that a commander opened stays on top until a soldier is in it.
+  const places=workspace.placesToFill(context,team?.id??null)
+  const placeRow=({shift,names})=>{
+    const free=maySolve?workspace.freeFor(account.id,context,shift).slice(0,3):[]
+    return `<li class="open-place"><span class="exception-who"><strong>${esc(shift.task.title)}</strong>${wide?`<span class="team-chip ${teamTone(shift.task.team_id)}">${esc(shift.task.team_name)}</span>`:''}</span>
+      <span class="exception-what"><strong>${shift.missing===1?'חסר חייל':`חסרים ${shift.missing} חיילים`} · ${timeSpan(...[shift.start,shift.stop].map(value=>new Date(value).toISOString().slice(0,16)))}</strong><small>לא אושר: ${names.map(esc).join(', ')}.${maySolve?free.length?' פנויים בלי ליצור חריגה:':' אין כרגע מי שפנוי בלי ליצור חריגה.':''}</small></span>
+      <span class="exception-actions">${free.map((person,index)=>`<form method="post" action="/workload/fill">${hidden({...period,place:`${shift.task.id}:${shift.start}:${shift.stop}`,person:person.id})}<button${index?'':' class="primary"'}>לשבץ את ${displayName(person)}</button></form>`).join('')}<a class="btn" href="${shiftLink(shift,{mode:'day',...wide?{scope:'team-'+shift.task.team_id}:{},date:shift.date})}">בחירה מהלוח</a></span></li>`
+  }
+  const people=new Set([...waiting,...loads].map(item=>item.person.id)).size
   return `<section class="panel workload-exceptions" id="exceptions" aria-labelledby="exceptions-title" data-partial>
-    <div class="exceptions-head"><h2 id="exceptions-title">חריגים בעומס</h2><span class="muted">${!people?`אין חריגים. נבדקו ${checked} אנשים.`:`${people===1?'אדם אחד':people+' אנשים'} מתוך ${checked}`}</span></div>
-    ${group('bad','מעבר לגבול, מעכשיו והלאה',breaks,breakRow)}${group('warn',`הרבה יותר מהרגיל בצוות, ${dateSpan(from,to)}`,loads,loadRow)}
-    ${loads.length?`<p class="muted">הרבה יותר מהרגיל: לפחות פי 1.5 מהאמצע של הצוות, פער של יותר ממשמרת אחת, ולפחות ${extraPerWeek} שעות פער לכל שבוע בתקופה. כוננות עם שינה לא נספרת כאן.</p>`:''}</section>${renderSolutions(account,context,params,kept)}`
+    <div class="exceptions-head"><h2 id="exceptions-title">חריגים בעומס</h2><span class="muted">${!people?`${approved.length?'אין חריגים שמחכים להחלטה':'אין חריגים'}. נבדקו ${checked} אנשים.`:`${people===1?'אדם אחד':people+' אנשים'} מתוך ${checked}`}</span></div>
+    ${group('open-place','מקומות שצריך להשלים בהם חייל',places,placeRow)}${group('bad','מעבר לגבול, מחכה להחלטת המפקד',waiting,breakRow)}
+    ${waiting.length?'<p class="muted">התכנון האוטומטי עובר את הגבול רק כשלא נמצאה דרך אחרת בלי להשאיר מקום ריק. בלי החלטה, הלוח נשאר כמו שהוא.</p>':''}${group('warn',`הרבה יותר מהרגיל בצוות, ${dateSpan(from,to)}`,loads,loadRow)}
+    ${loads.length?`<p class="muted">הרבה יותר מהרגיל: לפחות פי 1.5 מהאמצע של הצוות, פער של יותר ממשמרת אחת, ולפחות ${extraPerWeek} שעות פער לכל שבוע בתקופה. כוננות עם שינה לא נספרת כאן.</p>`:''}
+    ${approved.length?`<details${params?.get('exceptions')==='approved'?' open':''}><summary>חריגות שאושרו · ${approved.length}</summary>${group('approved','הלוח נשאר כמו שתוכנן',approved,breakRow)}</details>`:''}</section>${renderSolutions(account,context,params,kept)}`
 }
 
 // What can be done about one exception. Each answer shows its whole effect before the button that makes it.
@@ -529,18 +549,19 @@ function renderSolutions(account,context,params,kept){
       back.start===shift.start&&back.stop===shift.stop?`${when(shift)}<br>${displayName(other)} ב${task(shift)}, ${name} ב${task(back)}`:
         `${task(shift)} · ${when(shift)}<br>${displayName(other)} במקום ${name}<br>${task(back)} · ${when(back)}<br>${name} במקום ${displayName(other)}`
   const titleOf=(swaps,opens)=>{
-    if(opens)return 'להשאיר מקום פנוי'
+    if(opens)return 'לא לאשר ולהשאיר מקום ריק'
     const traded=swaps.filter(item=>item.back).length
     if(swaps.length===1)return traded?'החלפה בין שניים':'העברת משמרת'
     return traded===swaps.length?`${traded} החלפות`:traded?`${swaps.length} שינויים במשמרות`:`העברת ${swaps.length} משמרות`
   }
-  const answers=options.map(({swaps,effects,done,opens,token},index)=>`<li><h3>${titleOf(swaps,opens)}${index===0&&done&&!opens?' <span class="status approved">מומלץ</span>':''}</h3>
+  // Not approving means an empty place, so that comes first. A trade is the other way out.
+  const answers=[...options.filter(option=>option.opens),...options.filter(option=>!option.opens)].map(({swaps,effects,done,opens,token})=>`<li><h3>${!opens&&kind!=='load'?'במקום זה: ':''}${titleOf(swaps,opens)}${token===options[0].token&&kind==='load'&&done?' <span class="status approved">מומלץ</span>':''}</h3>
       <ul>${swaps.map(item=>`<li>${move(item)}</li>`).join('')}</ul>
       <table class="workspace-hours"><thead><tr><th scope="col">לפני ← אחרי</th>${effects[0].stretch?`<th scope="col">${kind==='stretch'?'הרצף בזמן הזה':'רצף ארוך ביותר'}</th>`:''}<th scope="col">שעות פעילות</th><th scope="col">שעות לילה</th></tr></thead><tbody>${effects.map(effect).join('')}</tbody></table>
-      <p>${opens?'<strong class="workspace-staffing-gap">יתווסף מקום פנוי אחד ללוח.</strong>':done?'החריגה נפתרת, בלי מקום פנוי חדש ובלי חריגה אצל מישהו אחר.':'זה מקטין את החריגה, אבל לא פותר אותה עד הסוף.'}</p>
-      <form method="post" action="/workload/solve">${[...kept,['kind',kind],['person',personId],['start',start]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}<button class="${opens?'':'primary'}" name="token" value="${token}">${opens?'להוריד מהמשמרת':'לבצע את השינוי'}</button></form></li>`).join('')
+      <p>${opens?`<strong class="workspace-staffing-gap">${swaps.length===1?'מקום אחד יישאר ריק':`${swaps.length} מקומות יישארו ריקים`} בלוח, וצריך להשלים ${swaps.length===1?'בו':'בהם'} חייל.</strong> תכנון אוטומטי לא יחזיר לשם את ${name}.`:done?'החריגה נפתרת, בלי מקום פנוי חדש ובלי חריגה אצל מישהו אחר.':'זה מקטין את החריגה, אבל לא פותר אותה עד הסוף.'}</p>
+      <form method="post" action="/workload/solve">${[...kept,['kind',kind],['person',personId],['start',start]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}<button class="${opens||kind==='load'?'primary':''}" name="token" value="${token}">${opens?'לא לאשר, להשאיר ריק':'לבצע את השינוי'}</button></form></li>`).join('')
   const replaced=options.some(option=>!option.opens)
-  return frame(`${displayName(person)}: ${what}`,`${replaced?'':`<p>${kind==='load'?'לא נמצאה החלפה שמקטינה את הפער בלי ליצור חריגה אצל מישהו אחר.':'לא נמצא מי שיכול להחליף בלי ליצור חריגה חדשה. לפעמים אורך אחר למשמרות, במסך <a href="/tasks">משימות</a>, או אדם נוסף בצוות עוזרים.'}${options.length?' אפשר להשאיר את הלוח כמו שהוא, או לבחור במקום פנוי:':' הלוח נשאר כמו שהוא.'}</p>`}
+  return frame(`${displayName(person)}: ${what}`,`${replaced?'':`<p>${kind==='load'?'לא נמצאה החלפה שמקטינה את הפער בלי ליצור חריגה אצל מישהו אחר.':'לא נמצא מי שיכול להחליף בלי ליצור חריגה חדשה. לפעמים אורך אחר למשמרות, במסך <a href="/tasks">משימות</a>, או אדם נוסף בצוות עוזרים.'}${options.length?' אפשר לסגור ולאשר את החריגה, או להשאיר מקום ריק:':' הלוח נשאר כמו שהוא.'}</p>`}
     ${options.length?`<ol class="solution-list">${answers}</ol><p class="muted">שום דבר לא משתנה עד שלוחצים.${usual?` השעות הן מ־3 שבועות. הרגיל בצוות: ${value(usual.active)} שעות פעילות ו־${value(usual.night)} שעות לילה.`:''} מי שהמשמרות שלו משתנות יקבל התראה, והשינוי יישמר כשיבוץ ידני.</p>`:''}`)
 }
 
@@ -614,7 +635,8 @@ function renderWorkload(account,context,params){
       <p>כל המשמרות שעוד לא התחילו יתוכננו מההתחלה, כך שהעומס והלילות יתחלקו מחדש. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
       <button class="primary">לתכנן מחדש</button></form></details>`
   const changed=params?.get('replanned')
-  const solved=params?.get('solved')==='1'?'<p class="notice" role="status">השינוי נשמר בלוח, ומי שהמשמרות שלו השתנו קיבל התראה.</p>':''
+  const solvedText={1:'השינוי נשמר בלוח, ומי שהמשמרות שלו השתנו קיבל התראה.',approved:'החריגה אושרה. הלוח נשאר כמו שתוכנן.',undone:'האישור בוטל, והחריגה שוב מחכה להחלטה.'}[params?.get('solved')]
+  const solved=solvedText?`<p class="notice" role="status">${solvedText}</p>`:''
   const replanned=/^\d{1,6}$/.test(changed||'')?`<p class="notice" role="status">${changed==='0'?'התכנון מחדש הסתיים. לא היה צורך בשינוי.':changed==='1'?'התכנון מחדש הסתיים. משמרת אחת השתנתה.':`התכנון מחדש הסתיים. ${changed} משמרות השתנו.`}</p>`:''
   // One team is open at a time, and only one page of its people is sent.
   const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to'].includes(key))
@@ -1068,6 +1090,8 @@ const workspacePosts={
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
   '/workload/replan':{view:'workload',update:(account,context,data)=>workspace.replan(account.id,context,data)},
+  '/workload/approve':{view:'workload',update:(account,context,data)=>workspace.approveException(account.id,context,data)},
+  '/workload/fill':{view:'workload',update:(account,context,data)=>workspace.fillPlace(account.id,context,data)},
   '/workload/solve':{view:'workload',update:(account,context,data)=>workspace.applySolution(account.id,context,data)},
   '/account/photo':{view:'account',update:(account,context,data)=>workspace.savePhoto(account.id,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
@@ -1199,11 +1223,11 @@ return async function handle(req,res,url,sessionHash,session) {
         account.replacements=error.preview
         return respond(res,200,view,'',account,data)
       }
-      if(path==='/workload/solve'){
+      if(['/workload/solve','/workload/approve','/workload/fill'].includes(path)){
         const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to','open'].includes(key)))
         if(error)return respond(res,400,view,error,account,query)
-        query.set('solved',1)
-        return redirect(res,'/workload?'+query)
+        query.set('solved',path==='/workload/approve'?data.get('undo')==='1'?'undone':'approved':'1')
+        return redirect(res,'/workload?'+query+'#exceptions')
       }
       if(path==='/workload/replan'){
         const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))

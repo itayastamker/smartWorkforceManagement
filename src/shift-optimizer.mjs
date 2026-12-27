@@ -446,7 +446,7 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
   }
   // The difference in active hours, and in active night hours, between the people who are here all the time.
   function spreads(shifts) {
-    const sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id)),away=new Set(absences.map(row=>row.account_id))
+    const sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id)),away=new Set(absences.filter(row=>!row.refused).map(row=>row.account_id))
     const sums=new Map(staffingPool(people).filter(person=>!away.has(person.id)).map(person=>[person.id,[0,0]]))
     const count=(id,ids,start,stop)=>{
       if(sleeping.has(id))return

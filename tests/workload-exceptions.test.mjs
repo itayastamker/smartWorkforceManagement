@@ -100,7 +100,7 @@ test('the commander hears once when a change makes someone pass a limit',t=>{
   assert.deepEqual(staff(desk).people.map(({id})=>id),[evening.people[0].id])
   const sent=alerts(db,'manager')
   assert.equal(sent.length,1)
-  assert.match(sent[0],/חריגה בעומס · crew0\d Sample, מנוחה של 2 שעות בלבד מ־07\.04\.2090 בשעה 16:00/)
+  assert.match(sent[0],/חריגה בעומס מחכה להחלטה שלך · crew0\d Sample, מנוחה של 2 שעות בלבד מ־07\.04\.2090 בשעה 16:00/)
   // Another change that leaves it as it is says nothing more.
   create({title:'Kitchen',fromTime:'08:00',toTime:'12:00',shiftHours:4,start:'2090-04-11'})
   assert.equal(alerts(db,'manager').length,1)
@@ -193,4 +193,78 @@ test('only someone who may change shifts gets solutions, and only for their own 
   assert.equal(typeof w.applySolution('crew05',w.context('crew05'),form),'string')
   assert.equal(typeof w.applySolution('other',w.context('other'),form),'string')
   assert.deepEqual(people(w),before)
+})
+
+test('an approved exception stays as planned, and is asked about again only when it gets worse',t=>{
+  const {db,w,owner,create,assign}=tightRotation(t)
+  const [item]=limitBreaks(w,owner),before=people(w)
+  const form=more=>data({kind:item.kind,person:item.person.id,start:item.start,length:item.length,...more})
+  assert.equal(w.approvalOf(item),null)
+  assert.match(w.approveException('owner',owner,form({length:item.length+1})),/הלוח השתנה/)
+  assert.match(w.approveException('crew05',w.context('crew05'),form()),/אין הרשאה/)
+  assert.match(w.approveException('other',w.context('other'),form()),/הלוח השתנה/)
+  assert.equal(w.approveException('manager',w.context('manager'),form()),undefined)
+  assert.deepEqual(people(w),before)
+  assert.equal(w.approvalOf(item).by,'manager Sample')
+  assert.equal(w.approvalOf({...item,length:item.length-hour}).by,'manager Sample')
+  assert.equal(w.approvalOf({...item,length:item.length+hour}),null)
+  assert.equal(w.approvalOf({...item,start:item.stop+hour,stop:item.stop+20*hour}),null)
+  assert.equal(w.approveException('owner',owner,form({undo:1})),undefined)
+  assert.equal(w.approvalOf(item),null)
+  assert.deepEqual(people(w),before)
+})
+
+test('a declined exception leaves an empty place that planning keeps empty until someone is chosen',t=>{
+  const {db,w,owner,create}=tightRotation(t),manager=w.context('manager')
+  const item=limitBreaks(w,owner)[0],ask={kind:item.kind,personId:item.person.id,start:item.start}
+  const option=w.solutions('manager',manager,ask).options.find(option=>option.opens),[{shift}]=option.moves
+  const now=()=>w.savedShifts(owner).find(other=>other.task.id===shift.task.id&&other.start===shift.start)
+  const has=()=>now().people.some(({id})=>id===item.person.id)
+  assert.deepEqual(w.placesToFill(owner),[])
+  assert.equal(w.applySolution('manager',manager,data({kind:item.kind,person:item.person.id,start:item.start,token:option.token})),undefined)
+  assert.equal(now().missing,1)
+  assert.ok(!has())
+  const [place]=w.placesToFill(manager)
+  assert.deepEqual([place.shift.start,place.names],[shift.start,[item.person.id+' Sample']])
+  assert.deepEqual(w.placesToFill(w.context('other')),[])
+  // Neither a new plan nor another change to the team fills it.
+  assert.equal(typeof w.replan('manager',manager,data({team:1})),'number')
+  assert.ok(now().missing===1&&!has())
+  create({title:'Extra',start:'2090-04-14',end:'2090-04-14',fromTime:'08:00',toTime:'10:00',shiftHours:2})
+  assert.ok(now().missing===1&&!has())
+  // Back to automatic planning, the same person still does not return to it.
+  const slot={staff:shift.task.id,date:shift.date,starts:shift.start,stops:shift.stop}
+  assert.equal(w.setShiftStaffing('manager',manager,data({...slot,reset:1})),undefined)
+  assert.ok(!has())
+  // Choosing them by hand is a new decision, and it counts.
+  const chosen=data(slot)
+  for(const {id} of now().people.slice(0,now().required-1))chosen.append('person',id)
+  chosen.append('person',item.person.id)
+  const answer=w.setShiftStaffing('manager',manager,chosen)
+  if(answer===undefined){
+    assert.ok(has())
+    assert.equal(w.refusals().length,0)
+  }else assert.equal(w.refusals().length,1)
+})
+
+test('an empty place is filled with someone who gets no exception from it',t=>{
+  const {db,w,owner,create,assign}=fixture(t,6)
+  create({title:'Desk',start:'2090-04-09',end:'2090-04-09',fromTime:'00:00',toTime:'08:00',shiftHours:8})
+  create({title:'Gate',start:'2090-04-09',end:'2090-04-09',fromTime:'10:00',toTime:'18:00',shiftHours:8})
+  const [desk,gate]=w.savedShifts(owner)
+  db.prepare('UPDATE saved_shifts SET people=? WHERE task_id=?').run('["crew00"]',1)
+  db.prepare('UPDATE saved_shifts SET people=? WHERE task_id=?').run('["crew00"]',2)
+  const [item]=limitBreaks(w,owner)
+  assert.equal(item.kind,'rest')
+  const {options}=w.solutions('owner',owner,{kind:'rest',personId:'crew00',start:item.start}),option=options.find(option=>option.opens)
+  assert.equal(w.applySolution('owner',owner,data({kind:'rest',person:'crew00',start:item.start,token:option.token})),undefined)
+  const [{shift}]=w.placesToFill(owner),free=w.freeFor('owner',owner,shift)
+  assert.ok(free.length&&!free.some(({id})=>id==='crew00'))
+  const place=`${shift.task.id}:${shift.start}:${shift.stop}`
+  assert.match(w.fillPlace('owner',owner,data({place,person:'crew00'})),/הלוח השתנה/)
+  assert.match(w.fillPlace('crew01',w.context('crew01'),data({place,person:free[0].id})),/אין הרשאה/)
+  assert.equal(w.fillPlace('owner',owner,data({place,person:free[0].id})),undefined)
+  assert.deepEqual(w.placesToFill(owner),[])
+  assert.equal(missing(w),0)
+  assert.deepEqual(limitBreaks(w,owner),[])
 })

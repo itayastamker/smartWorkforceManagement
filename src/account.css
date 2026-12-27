@@ -661,6 +661,11 @@ dd{margin:0;overflow-wrap:anywhere}
 .workload-exceptions li{display:grid;grid-template-columns:11rem minmax(0,1fr) auto;align-items:center;gap:6px 18px;padding:11px 14px;border-radius:var(--radius-s)}
 .workload-exceptions li.bad{background:var(--bad-soft)}
 .workload-exceptions li.warn{background:var(--warn-soft)}
+.workload-exceptions li.approved{background:var(--sunken)}
+.workload-exceptions li.open-place{border:2px dashed var(--bad)}
+.workload-exceptions h3.open-place{color:var(--bad-ink)}
+.workload-exceptions details{margin-top:12px}
+.workload-exceptions details>:not(summary){margin-inline:12px;margin-bottom:12px}
 .exception-who{display:grid;justify-items:start;gap:3px;overflow-wrap:anywhere}
 .exception-what{display:grid}
 .exception-actions{display:flex;flex-wrap:wrap;gap:8px}

@@ -140,6 +140,20 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS shift_changes_by_shift ON shift_changes(task_id,starts,stops);
+    -- What a commander decided about a limit that the plan had to pass: "exception_approvals" keeps it as planned, and
+    -- "shift_refusals" takes the person off a shift, whose place then waits for someone else.
+    CREATE TABLE IF NOT EXISTS exception_approvals (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+      starts INTEGER NOT NULL, stops INTEGER NOT NULL, length INTEGER NOT NULL,
+      actor_id TEXT REFERENCES accounts(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS exception_approvals_person ON exception_approvals(account_id);
+    CREATE TABLE IF NOT EXISTS shift_refusals (
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      task_id INTEGER NOT NULL REFERENCES account_tasks(id) ON DELETE CASCADE,
+      starts INTEGER NOT NULL, stops INTEGER NOT NULL, actor_id TEXT REFERENCES accounts(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(task_id,starts,stops,account_id)
+    );
     CREATE TABLE IF NOT EXISTS account_task_intervals (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK(start_at<end_at)

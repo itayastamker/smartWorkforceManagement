@@ -15,13 +15,9 @@ const weights={night:2,active:1,total:0.5}
 const priceOf=(shift,now)=>30+(shift.start-now<day?120:0)
 const keyOf=shift=>`${shift.task.id}:${shift.start}:${shift.stop}`
 
-export function solveException(workspace,account,context,{kind,personId,start}) {
-  const person=workspace.roster(context).find(person=>person.id===personId)
-  if(!person)return null
-  const team=person.team_id,now=Date.parse(workspace.moment()+'Z')
-  const exception=kind==='load'?loadOutliers(workspace,account,context,{id:team}).found.find(item=>item.person.id===personId):
-    limitBreaks(workspace,context,team).find(item=>item.kind===kind&&item.person.id===personId&&item.start===start)
-  if(!exception)return null
+// Everything about one team that decides who can take a shift.
+function teamDesk(workspace,account,context,team) {
+  const now=Date.parse(workspace.moment()+'Z')
 
   const tasks=workspace.tasks(context).filter(task=>task.team_id===team),{clashes,resting,limits}=restRules(tasks)
   const follows=new Map(tasks.map(task=>[task.id,task.follows_task_id]))
@@ -32,7 +28,7 @@ export function solveException(workspace,account,context,{kind,personId,start}) 
   for(const shift of shifts)for(const {id} of shift.people)booked.get(id)?.add(shift)
   for(const event of workspace.eventAssignments({role:'owner'},new Date(now-3*day).toISOString().slice(0,10),'9999-12-31'))
     booked.get(event.id)?.add({start:Date.parse(event.start_at+'Z'),stop:Date.parse(event.end_at+'Z')})
-  const absences=Map.groupBy(workspace.approvedAbsences(account.id,{role:'owner'},new Date(now-day).toISOString().slice(0,10),'9999-12-31'),row=>row.account_id)
+  const absences=Map.groupBy([...workspace.approvedAbsences(account.id,{role:'owner'},new Date(now-day).toISOString().slice(0,10),'9999-12-31'),...workspace.refusals()],row=>row.account_id)
   const away=(id,shift)=>(absences.get(id)||[]).some(row=>row.starts<shift.stop&&row.stops>shift.start)
   const movable=shift=>shift.task&&shift.task.team_id===team&&!shift.locked&&!shift.task.all_present
   const upcoming=id=>[...booked.get(id)].filter(movable)
@@ -62,6 +58,32 @@ export function solveException(workspace,account,context,{kind,personId,start}) 
       ...shortRests(active,follows).map(({start,stop,until})=>({start,until,over:8*hour-(stop-start)}))].filter(({until})=>until>now)
   }
   const passed=id=>breaksOf(id).reduce((sum,{over})=>sum+over,0)
+  return {now,loads,members,usual,extra,from,to,shifts,booked,limits,away,upcoming,possible,sizeOf,measures,change,gainOf,tooMuch,breaksOf,passed}
+}
+
+// Who can take an open place without a new exception, the ones with the least work first.
+export function freeFor(workspace,account,context,wanted) {
+  const {shifts,members,possible,sizeOf,tooMuch,passed,booked}=teamDesk(workspace,account,context,wanted.task.team_id)
+  const shift=shifts.find(item=>keyOf(item)===keyOf(wanted)),size=sizeOf(shift)
+  return members.filter(member=>{
+    const {id}=member.person
+    if(shift.people.some(person=>person.id===id)||!possible(id,shift)||tooMuch(member,size,1))return false
+    const before=passed(id)
+    booked.get(id).add(shift)
+    const after=passed(id)
+    booked.get(id).delete(shift)
+    return after<=before
+  }).sort((a,b)=>a.active-b.active||a.total-b.total||a.person.id.localeCompare(b.person.id)).map(({person})=>person)
+}
+
+export function solveException(workspace,account,context,{kind,personId,start}) {
+  const person=workspace.roster(context).find(person=>person.id===personId)
+  if(!person)return null
+  const team=person.team_id
+  const exception=kind==='load'?loadOutliers(workspace,account,context,{id:team}).found.find(item=>item.person.id===personId):
+    limitBreaks(workspace,context,team).find(item=>item.kind===kind&&item.person.id===personId&&item.start===start)
+  if(!exception)return null
+  const {now,loads,members,usual,extra,from,to,booked,limits,away,upcoming,possible,sizeOf,measures,change,gainOf,tooMuch,breaksOf,passed}=teamDesk(workspace,account,context,team)
 
   const act=({shift,to:other,back})=>{
     booked.get(personId).delete(shift);booked.get(other).add(shift)
@@ -158,21 +180,29 @@ export function solveException(workspace,account,context,{kind,personId,start}) 
     for(const move of moves.toReversed())undo(move)
     if(!moves.length)break
   }
-  // The other side of the choice: the limit is kept and a place stays open.
+  // The other side of the choice: the limit is kept and a place waits for someone else. As few shifts as possible, and
+  // standby before active work. When one is not enough, the end of the stretch goes.
   if(kind!=='load'){
-    const single=given().map(shift=>{
-      booked.get(personId).delete(shift)
-      const ends=solved()
-      booked.get(personId).add(shift)
-      return ends&&shift
-    }).filter(Boolean).sort((a,b)=>Boolean(b.task.standby)-Boolean(a.task.standby)||(a.stop-a.start)-(b.stop-b.start)||b.start-a.start)[0]
-    if(single){
-      const size=sizeOf(single),mine=loads.get(personId)
-      booked.get(personId).delete(single)
-      for(const key of measures)mine[key]-=size[key]
-      const option=describe([{shift:single,to:null,back:null}],true)
-      booked.get(personId).add(single)
-      for(const key of measures)mine[key]+=size[key]
+    const mine=given().sort((a,b)=>a.start-b.start),diary=booked.get(personId)
+    const ends=list=>{
+      for(const shift of list)diary.delete(shift)
+      const result=solved()
+      for(const shift of list)diary.add(shift)
+      return result
+    }
+    const single=mine.filter(shift=>ends([shift]))
+      .sort((a,b)=>Boolean(b.task.standby)-Boolean(a.task.standby)||(a.stop-a.start)-(b.stop-b.start)||b.start-a.start)[0]
+    let dropped=single?[single]:null
+    for(let count=2;!dropped&&count<=mine.length;count++)if(ends(mine.slice(-count)))dropped=mine.slice(-count)
+    if(dropped){
+      const load=loads.get(personId),before={...load}
+      for(const shift of dropped){
+        diary.delete(shift)
+        for(const key of measures)load[key]-=sizeOf(shift)[key]
+      }
+      const option=describe(dropped.map(shift=>({shift,to:null,back:null})),true)
+      for(const shift of dropped)diary.add(shift)
+      Object.assign(load,before)
       options.push({...option,opens:true})
     }
   }

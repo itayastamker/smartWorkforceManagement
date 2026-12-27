@@ -2,7 +2,7 @@ import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
 import { Diary, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
 import { limitBreaks, newBreaks } from './workload-exceptions.mjs'
-import { solveException } from './exception-solutions.mjs'
+import { freeFor, solveException } from './exception-solutions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { localNow, savedShifts } from './saved-shifts.mjs'
@@ -164,7 +164,7 @@ export function accountWorkspace(db,clock=Date.now) {
     db.exec('BEGIN IMMEDIATE')
     try {
       const before=limitBreaks(workspace,{role:'owner'}),result=callback()
-      warnOfBreaks(newBreaks(before,limitBreaks(workspace,{role:'owner'})))
+      warnOfBreaks(newBreaks(before,limitBreaks(workspace,{role:'owner'})).filter(item=>!workspace.approvalOf(item)))
       db.exec('COMMIT')
       return result
     }
@@ -180,10 +180,33 @@ export function accountWorkspace(db,clock=Date.now) {
       const recipient=managerFor.get(team)?.account_id||owner.get()?.account_id
       if(!recipient)continue
       const text=({kind,person,start,length})=>`${nameOf(person.id)}, ${kind==='stretch'?`${inHours(length/hourMs)} שעות ברצף החל מ־`:`מנוחה של ${inHours(length/hourMs)} שעות בלבד מ־`}${readableStamp(new Date(start).toISOString().slice(0,16))}`
-      alert.run(recipient,team,`חריגה בעומס · ${items.slice(0,3).map(text).join('; ')}${items.length>3?`; ועוד ${items.length-3}`:''}. הפירוט במסך חלוקת עומסים.`)
+      alert.run(recipient,team,`חריגה בעומס מחכה להחלטה שלך · ${items.slice(0,3).map(text).join('; ')}${items.length>3?`; ועוד ${items.length-3}`:''}. אפשר לאשר או לא לאשר במסך חלוקת עומסים.`)
     }
   }
   const nameOf=id=>db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?").get(id).name
+  const approvals=db.prepare(`SELECT p.*,trim(a.first_name||' '||a.last_name) AS by FROM exception_approvals p
+    LEFT JOIN accounts a ON a.id=p.actor_id WHERE p.account_id=? ORDER BY p.id DESC`)
+  const outOfDate=()=>new Unconfirmed('הלוח השתנה מאז שההצעה הוצגה, ולכן שום דבר לא נשמר. אפשר לפתוח שוב את החריגה ולבחור מהרשימה המעודכנת.')
+  // Changes exactly these places and nothing else. The people in them stay as a manual choice.
+  function movePeople(actor,action,moves) {
+    const schedule=shifts.plan(),pin=db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
+      ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`)
+    const roster=new Map(workspace.roster({role:'owner'}).map(person=>[person.id,person]))
+    for(const {shift,out,in:other} of moves){
+      const planned=schedule.find(item=>slotKey(item)===slotKey(shift))
+      if(!planned||out&&!planned.people.some(({id})=>id===out.id)||!out&&!planned.missing)throw outOfDate()
+      planned.people=[...planned.people.filter(({id})=>id!==out?.id),...other?[roster.get(other.id)]:[]]
+      planned.pinned=planned.people.map(({id})=>id)
+      planned.missing=planned.required-planned.people.length
+      pin.run(shift.task.id,shift.start,shift.stop,JSON.stringify(planned.pinned))
+      // Planning later must not put someone back into a shift that the commander took them off.
+      if(!other)db.prepare('INSERT OR IGNORE INTO shift_refusals(account_id,task_id,starts,stops,actor_id) VALUES (?,?,?,?,?)').run(out.id,shift.task.id,shift.start,shift.stop,actor)
+    }
+    shifts.sync(actor,action,schedule)
+    // If the check before saving had to plan anything else, this is no longer what the commander saw.
+    const saved=new Map(workspace.savedShifts({role:'owner'}).map(shift=>[slotKey(shift),shift.people.map(({id})=>id).sort().join()]))
+    if(schedule.some(shift=>saved.get(slotKey(shift))!==shift.people.map(({id})=>id).sort().join()))throw outOfDate()
+  }
   // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
   function replacementPreview(event,movable){
     db.exec('SAVEPOINT replacement')
@@ -775,11 +798,13 @@ export function accountWorkspace(db,clock=Date.now) {
         const people=[...new Set(data.getAll('person'))]
         if(saved.locked)return clear?'המשבצת כבר התחילה ולכן השיבוץ שלה נעול.':shifts.correct(actor,context,saved,people)
         const same=row=>row.task_id===taskId&&row.starts===starts&&row.stops===stops
+        // Choosing someone by hand replaces an earlier decision to take them off this shift.
+        if(!clear)for(const id of people)db.prepare('DELETE FROM shift_refusals WHERE account_id=? AND task_id=? AND starts=? AND stops=?').run(id,taskId,starts,stops)
         const others=this.shiftOverrides({role:'owner'}).filter(row=>!same(row))
         const proposed={task_id:taskId,starts,stops,people}
         const schedule=shifts.plan(clear?others:[...others,proposed],clear?`${taskId}:${starts}:${stops}`:null)
         const planned=schedule.find(matches)
-        if(!planned)return 'המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.'
+        if(!planned)throw new Unconfirmed('המשבצת השתנתה או אינה זמינה לעריכה. רעננו את הלוח.')
         const {clashes}=restRules(this.tasks({role:'owner'}).filter(task=>task.team_id===saved.task.team_id))
         // A choice made for hours that no longer exist does not hold anyone.
         const current=new Set(schedule.map(shift=>`${shift.task.id}:${shift.start}:${shift.stop}`))
@@ -790,7 +815,7 @@ export function accountWorkspace(db,clock=Date.now) {
           return diary
         }
         if(!clear&&(planned.pinned.length!==people.length||people.some(id=>clashes(chosenFor(id),{task:{id:taskId},start:starts,stop:stops}))))
-          return 'אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.'
+          throw new Unconfirmed('אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.')
         if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)
         else db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
           ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`).run(taskId,starts,stops,JSON.stringify(people))
@@ -812,29 +837,52 @@ export function accountWorkspace(db,clock=Date.now) {
     solutions(actor,context,exception) {
       return context.rights.includes('staff')?solveException(this,{id:actor},context,exception):null
     },
-    // Makes the changes of one solution, exactly as they were shown. The people in them stay as a manual choice.
+    // Makes the changes of one solution, exactly as they were shown.
     applySolution(actor,context,data) {
       if(!rights.read(actor).includes('staff'))return 'אין הרשאה לערוך כוח אדם.'
       return atomic(()=>{
-        const changed=new Unconfirmed('הלוח השתנה מאז שההצעה הוצגה, ולכן שום דבר לא נשמר. אפשר לפתוח שוב את הפתרונות ולבחור מהרשימה המעודכנת.')
         const option=this.solutions(actor,context,{kind:data.get('kind'),personId:data.get('person'),start:Number(data.get('start'))||0})
           ?.options.find(option=>option.token===data.get('token'))
-        if(!option)throw changed
-        const schedule=shifts.plan(),pin=db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
-          ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`)
-        const roster=new Map(this.roster({role:'owner'}).map(person=>[person.id,person]))
-        for(const {shift,out,in:other} of option.moves){
-          const planned=schedule.find(item=>slotKey(item)===slotKey(shift))
-          if(!planned?.people.some(({id})=>id===out.id))throw changed
-          planned.people=[...planned.people.filter(({id})=>id!==out.id),...other?[roster.get(other.id)]:[]]
-          planned.pinned=planned.people.map(({id})=>id)
-          planned.missing=planned.required-planned.people.length
-          pin.run(shift.task.id,shift.start,shift.stop,JSON.stringify(planned.pinned))
-        }
-        shifts.sync(actor,'staffing',schedule)
-        // If the check before saving had to plan anything else, this is no longer what the commander saw.
-        const saved=new Map(this.savedShifts({role:'owner'}).map(shift=>[slotKey(shift),shift.people.map(({id})=>id).sort().join()]))
-        if(schedule.some(shift=>saved.get(slotKey(shift))!==shift.people.map(({id})=>id).sort().join()))throw changed
+        if(!option)throw outOfDate()
+        movePeople(actor,option.opens?'refusal':'staffing',option.moves)
+      })
+    },
+    // The approval that covers a passed limit, or null. It covers the same hours only as long as they do not get worse.
+    approvalOf({kind,person,start,stop,length}) {
+      return approvals.all(person.id).find(row=>row.kind===kind&&row.starts<=stop&&row.stops>=start&&(kind==='rest'?length>=row.length:length<=row.length))||null
+    },
+    // The schedule stays as it was planned, and the commander is not asked about this again.
+    approveException(actor,context,data) {
+      if(!rights.read(actor).includes('staff'))return 'אין הרשאה להחליט על חריגה.'
+      return atomic(()=>{
+        const personId=data.get('person'),item=limitBreaks(this,context).find(item=>item.kind===data.get('kind')&&item.person.id===personId&&
+          item.start===Number(data.get('start'))&&item.length===Number(data.get('length')))
+        if(!item)throw outOfDate()
+        const known=this.approvalOf(item)
+        if(data.get('undo')==='1'){if(known)db.prepare('DELETE FROM exception_approvals WHERE id=?').run(known.id)}
+        else if(!known)db.prepare('INSERT INTO exception_approvals(account_id,kind,starts,stops,length,actor_id) VALUES (?,?,?,?,?,?)').run(personId,item.kind,item.start,item.stop,item.length,actor)
+      })
+    },
+    // Hours in which someone was taken off a shift. For planning they are not available then.
+    refusals() {
+      return db.prepare(`SELECT r.*,trim(a.first_name||' '||a.last_name) AS name FROM shift_refusals r JOIN accounts a ON a.id=r.account_id`).all()
+        .map(row=>({...row,refused:true,start_date:new Date(row.starts).toISOString().slice(0,10),end_date:new Date(row.stops-1).toISOString().slice(0,10)}))
+    },
+    // Places that are open because a commander took someone off, soonest first.
+    placesToFill(context,team=null) {
+      const now=Date.parse(moment()+'Z'),refused=Map.groupBy(this.refusals().filter(row=>row.starts>now),row=>`${row.task_id}:${row.starts}:${row.stops}`)
+      if(!refused.size)return []
+      return this.savedShifts(context,{team,from:moment().slice(0,10)}).filter(shift=>shift.missing&&!shift.locked&&refused.has(slotKey(shift)))
+        .map(shift=>({shift,names:refused.get(slotKey(shift)).map(row=>row.name)}))
+    },
+    freeFor(actor,context,shift) {return context.rights.includes('staff')?freeFor(this,{id:actor},context,shift):[]},
+    fillPlace(actor,context,data) {
+      if(!rights.read(actor).includes('staff'))return 'אין הרשאה לערוך כוח אדם.'
+      return atomic(()=>{
+        const place=this.placesToFill(context).find(({shift})=>slotKey(shift)===data.get('place'))
+        const person=place&&this.freeFor(actor,context,place.shift).find(person=>person.id===data.get('person'))
+        if(!person)throw outOfDate()
+        movePeople(actor,'staffing',[{shift:place.shift,out:null,in:person}])
       })
     },
     cancelTask(context,data) {
