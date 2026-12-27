@@ -1,6 +1,6 @@
 // Runs the real server inside a worker of the visitor's browser, on a database that exists only there.
 import './older.mjs'
-import { given } from './given.mjs'
+import { given, listen } from './given.mjs'
 import { send } from './node/http.mjs'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { addDemoData } from '../src/demo-data.mjs'
@@ -70,7 +70,7 @@ async function withPhotos(html) {
   return html
 }
 
-globalThis.addEventListener('message',async({data:{id,enter:key,request}})=>{
+listen(async({id,enter:key,request})=>{
   try{
     if(key)await enter(key)
     postMessage({id,answer:await open(request)})

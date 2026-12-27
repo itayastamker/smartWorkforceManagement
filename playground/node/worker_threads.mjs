@@ -1,4 +1,4 @@
-import { given } from '../given.mjs'
+import { given, listen } from '../given.mjs'
 import { bytesOf, placeFile } from './sqlite.mjs'
 
 const {wasm,checks}=await given
@@ -22,8 +22,7 @@ export class Worker {
 // In that worker.
 export const parentPort={
   on(event,listener) {
-    globalThis.addEventListener('message',({data:{file,...message}})=>{
-      if(!file)return
+    listen(({file,...message})=>{
       placeFile(message.path,file)
       listener(message)
     })
