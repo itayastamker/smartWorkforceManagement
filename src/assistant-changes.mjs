@@ -85,9 +85,12 @@ export function assistantChanges(db,workspace,attempt) {
     get,list,pending,attempt,
     waiting:actor=>db.prepare("SELECT count(*) AS count FROM assistant_changes WHERE account_id=? AND state='pending' AND expires_at>?").get(actor,Date.now()).count,
     async prepare(actor,action,title,fields) {
-      if(this.waiting(actor)>=mostPending)return {error:`כבר מחכות ${mostPending} הצעות לאישור. צריך לאשר או לדחות חלק מהן באתר.`}
+      const full=()=>this.waiting(actor)>=mostPending&&{error:`כבר מחכות ${mostPending} הצעות לאישור. צריך לאשר או לדחות חלק מהן באתר.`}
+      if(full())return full()
       const tried=await attempt({action,actor,fields})
       if(tried.error)return tried
+      // Others may have been prepared while this one was tried.
+      if(full())return full()
       const {id}=db.prepare('INSERT INTO assistant_changes(account_id,action,fields,title,effect,digest,expires_at) VALUES (?,?,?,?,?,?,?) RETURNING id')
         .get(actor,action,JSON.stringify(tried.fields),title,JSON.stringify(tried.effect),tried.digest,Date.now()+lifetime)
       return get(actor,id)

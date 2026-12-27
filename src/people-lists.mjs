@@ -56,3 +56,6 @@ export function offerRows(rows,text){
 }
 
 export const findOptions=(options,text)=>options.filter(item=>matchesName({first_name:item.name,last_name:''},text)).slice(0,pageSize).map(({id,name})=>({id,name}))
+
+// Names of teams often end with a number, and team 2 comes before team 10.
+export const teamOrder=new Intl.Collator('he',{numeric:true}).compare
