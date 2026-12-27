@@ -11,6 +11,7 @@ import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
 import { checkLeaves } from '../src/leave-check.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
+import { planShifts } from '../src/shift-optimizer.mjs'
 
 const password='under-pressure',hour=3600000
 const data=values=>{
@@ -97,6 +98,20 @@ test('a shift that started stays as it was when the clock goes back an hour',t=>
   clock=Date.parse('2026-10-25T00:00:00Z')
   assert.equal(w.moment(),'2026-10-25T02:00')
   assert.ok(crew.includes(started.people[0].id))
+})
+
+test('a busy computer makes the same plan, so an approval matches its warning',t=>{
+  // Too few people for these tasks, so the planner compares many shift lengths.
+  const tasks=[1,2].map(id=>({id,team_id:1,title:'Task '+id,start_date:'2090-04-02',end_date:'2090-04-06',start_time:'00:00',end_time:'22:00',headcount:id,ceiling_minutes:480}))
+  const people=Array.from({length:7},(_,n)=>({id:'crew'+n,role:'employee',team_id:1}))
+  const away=['crew3','crew4'].map(account_id=>({account_id,start_date:'2090-04-03',end_date:'2090-04-05'}))
+  const plan=()=>planShifts(tasks,people,away,'2090-04-06').map(shift=>[shift.task.id,shift.start,shift.stop,shift.people.map(({id})=>id).join()].join(':'))
+  const quiet=plan()
+  // Every look at the clock finds that another ten seconds have passed.
+  let now=performance.now()
+  const clock=t.mock.method(performance,'now',()=>now+=10000),busy=plan()
+  clock.mock.restore()
+  assert.deepEqual(busy,quiet)
 })
 
 // A site on a database in a file, with people signed in.
