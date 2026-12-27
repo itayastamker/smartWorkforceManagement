@@ -668,7 +668,7 @@ test('a single permission save replaces all choices and restricts subdelegation'
     return w.setPermissions(actor,fields)
   }
   const manager=w.context('manager')
-  assert.equal(manager.rights.length,10)
+  assert.equal(manager.rights.length,11)
   assert.ok(!manager.rights.includes('approve'))
   w.appointDeputy('owner',data({team:1,accountId:'employee'}))
   assert.ok(save('manager','manager',[]))

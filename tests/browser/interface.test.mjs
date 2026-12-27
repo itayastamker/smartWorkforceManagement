@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import { createRequire } from 'node:module'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
-const pages=['/overview','/calendar','/calendar?mode=day','/calendar?mode=month','/calendar?mode=range','/tasks','/tasks?new=1','/requests','/people','/workload','/events','/notifications','/account']
+const pages=['/overview','/calendar','/calendar?mode=day','/calendar?mode=month','/calendar?mode=range','/tasks','/tasks?new=1','/requests','/people','/workload','/events','/notifications','/account','/assistant']
 
 test('pages fit every screen, phone navigation opens and the chosen theme is kept',{timeout:120000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workforce-interface-'))

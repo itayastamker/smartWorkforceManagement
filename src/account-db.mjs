@@ -154,6 +154,27 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       starts INTEGER NOT NULL, stops INTEGER NOT NULL, actor_id TEXT REFERENCES accounts(id),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(task_id,starts,stops,account_id)
     );
+    -- Someone who suddenly cannot come, registered by a commander. For planning it is the same as an approved leave.
+    CREATE TABLE IF NOT EXISTS urgent_absences (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      leaves_at TEXT NOT NULL, returns_at TEXT NOT NULL, actor_id TEXT REFERENCES accounts(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, cancelled_at TEXT, CHECK(leaves_at<returns_at)
+    );
+    CREATE INDEX IF NOT EXISTS urgent_absences_person ON urgent_absences(account_id,returns_at);
+    -- Keys that connect an AI assistant to one account. Only their hashes are kept.
+    CREATE TABLE IF NOT EXISTS assistant_keys (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, token_hash TEXT UNIQUE NOT NULL,
+      label TEXT NOT NULL, may_prepare INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_used_at TEXT
+    );
+    -- Changes that an assistant prepared. Nothing happens until the same person approves them on the site.
+    CREATE TABLE IF NOT EXISTS assistant_changes (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      action TEXT NOT NULL, fields TEXT NOT NULL, title TEXT NOT NULL, effect TEXT NOT NULL, digest TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected','withdrawn')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, expires_at INTEGER NOT NULL, decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS assistant_changes_person ON assistant_changes(account_id,state);
     CREATE TABLE IF NOT EXISTS account_task_intervals (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK(start_at<end_at)

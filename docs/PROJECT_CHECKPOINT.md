@@ -16,7 +16,7 @@ The owner can send a staffing request to a team manager or staff an event direct
 
 ## Appointments and delegated leave approval
 
-People offers manager appointment and replacement inside each team, including unassigned accounts. The permissions dialog saves one checklist per person. Team managers default to all 11 team rights. Deputies default to none except previously granted direct approval. The owner controls manager rights and can edit deputy access. A manager can delegate only team rights they hold and only when delegation is enabled. Removing an action from the manager also removes it from the deputy. Forwarding requests remains available for escalation. Appointments and transfers remain owner-only.
+People offers manager appointment and replacement inside each team, including unassigned accounts. The permissions dialog saves one checklist per person. Team managers default to all 12 team rights. Deputies default to none except previously granted direct approval. The owner controls manager rights and can edit deputy access. A manager can delegate only team rights they hold and only when delegation is enabled. Removing an action from the manager also removes it from the deputy. Forwarding requests remains available for escalation. Appointments and transfers remain owner-only.
 
 ## Event notifications and replies
 
@@ -55,3 +55,12 @@ Code that changes the roster, tasks, leave or events outside `accountWorkspace` 
 - A new plan for a rotation tries the same ways to fill its places as a known plan, and then passes shifts on between people to leave fewer stretches over the usual limit. "Plan again" moves people only for a real gain: fewer open places, then fewer such stretches, then a clearly more even division (`worthMoving`). Otherwise the schedule stays as it is.
 - Every action that needs a plan runs in `perform` (`src/account-server.mjs`): the plan is made by a worker on a copy of the database, and the action then runs here with it. If the schedule changed on the way the plan is made again, and after three tries it is made on the main thread.
 - "Plan again" runs in the background, once at a time for each team. The page shows that it is running and then the result. If the team's schedule changed meanwhile, nothing is saved and the page says so.
+
+## AI assistant and urgent absences
+
+- An assistant only reads and prepares. `assistant_changes` holds each proposal with its effect and a digest of the shifts it changes. The commander approves on the site, and the change is saved only if it does exactly what the digest says. It is marked as approved in the same transaction, so it cannot be made twice. A proposal expires after 12 hours.
+- Titles of proposals are written by the site, so the assistant cannot describe a change as something else.
+- Reasons of leave requests, contact details and identity numbers never reach the assistant. Real data waits for approval of the organization.
+- `assistant_keys` holds only hashes. Up to five for an account, for 90 days, for questions only or for preparing as well. The main manager cannot create one while looking at another account.
+- The right `away` lets a commander mark someone as unavailable for up to three days without a leave request (`urgent_absences`). Planning treats it as an approved leave. Managers whose rights were never changed have it. A manager with a chosen list of rights gets it only when the main manager ticks it.
+- A shift that has started does not change by itself when someone in it is marked as unavailable.

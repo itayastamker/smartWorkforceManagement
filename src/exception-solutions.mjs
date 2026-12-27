@@ -15,8 +15,12 @@ const weights={night:2,active:1,total:0.5}
 const priceOf=(shift,now)=>30+(shift.start-now<day?120:0)
 const keyOf=shift=>`${shift.task.id}:${shift.start}:${shift.stop}`
 
+// A deputy who may change shifts needs the hours of the whole team, as its manager does.
+const teamView=context=>context.role==='employee'?{...context,role:'manager'}:context
+
 // Everything about one team that decides who can take a shift.
-function teamDesk(workspace,account,context,team) {
+function teamDesk(workspace,account,given,team) {
+  const context=teamView(given)
   const now=Date.parse(workspace.moment()+'Z')
 
   const tasks=workspace.tasks(context).filter(task=>task.team_id===team),{clashes,resting,limits}=restRules(tasks)
@@ -80,7 +84,7 @@ export function solveException(workspace,account,context,{kind,personId,start}) 
   const person=workspace.roster(context).find(person=>person.id===personId)
   if(!person)return null
   const team=person.team_id
-  const exception=kind==='load'?loadOutliers(workspace,account,context,{id:team}).found.find(item=>item.person.id===personId):
+  const exception=kind==='load'?loadOutliers(workspace,account,teamView(context),{id:team}).found.find(item=>item.person.id===personId):
     limitBreaks(workspace,context,team).find(item=>item.kind===kind&&item.person.id===personId&&item.start===start)
   if(!exception)return null
   const {now,loads,members,usual,extra,from,to,booked,limits,away,upcoming,possible,sizeOf,measures,change,gainOf,tooMuch,breaksOf,passed}=teamDesk(workspace,account,context,team)
