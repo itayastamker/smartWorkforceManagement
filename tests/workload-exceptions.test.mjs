@@ -352,3 +352,20 @@ test('a choice by hand that makes an exception is shown before it is saved',t=>{
   form.set('confirmed',asked.token)
   assert.equal(w.setShiftStaffing('manager',manager,form),undefined)
 })
+
+test('a new plan passes the usual limit no more often than the plan people know',t=>{
+  const {db,w,create}=fixture(t,14),manager=w.context('manager')
+  const patrol={title:'Patrol',mode:'continuous',start:'2090-04-08',end:'2090-04-17',fromTime:'07:00',toTime:'07:00',shiftHours:4,headcount:3}
+  create(patrol)
+  create({...patrol,title:'Standby A',headcount:4,standby:1,sleep:1,follows:1})
+  create({...patrol,title:'Standby B',headcount:4,standby:1,sleep:1,follows:2})
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
+  assert.equal(w.submitRequest('crew00',w.context('crew00'),data({start:'2090-04-10',fromTime:'08:00',end:'2090-04-10',toTime:'20:00',reason:'Course'})),undefined)
+  const [request]=w.requests('manager',manager),effect=w.leaveEffect('manager',manager,request)
+  assert.equal(w.decide('manager',manager,data({requestId:request.id,decision:'approve',confirmed:effect.token})),undefined)
+  const long=()=>limitBreaks(w,{role:'owner'}).filter(({kind})=>kind==='stretch').length,before=long(),open=missing(w)
+  assert.ok(before)
+  assert.equal(typeof w.replan('manager',manager,data({team:1})),'number')
+  assert.ok(missing(w)<=open)
+  assert.ok(long()<=before,`${before} before, ${long()} after`)
+})

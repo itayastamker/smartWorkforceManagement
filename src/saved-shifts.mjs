@@ -84,6 +84,22 @@ export function savedShifts(db,workspace,clock) {
     return [...changed.length?planOnce(digests,changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
+  // A new plan for a team, unless keeping what people know leaves no more places open and passes the usual limit less often.
+  function replanned(team) {
+    const fresh=plan(undefined,null,team),limits=stretchLimits(workspace.tasks(everything).filter(task=>task.team_id===team))
+    if(!limits)return fresh
+    const started=db.prepare('SELECT * FROM saved_shifts WHERE starts<=? AND stops>?').all(now(),now()-2*dayMs).map(parse)
+    const passed=shifts=>{
+      const mine=new Map(),book=(id,item)=>mine.set(id,[...mine.get(id)||[],item])
+      for(const row of started)for(const id of row.people)book(id,{start:row.starts,stop:row.stops})
+      for(const shift of shifts)if(shift.task.team_id===team)for(const {id} of shift.people)book(id,shift)
+      return [...mine.values()].flatMap(items=>stretchesOf(items,limits.least)).filter(({start,stop})=>stop-start>limits.longest).length
+    }
+    const open=shifts=>openCost(shifts.filter(shift=>shift.task.team_id===team))
+    if(!passed(fresh))return fresh
+    const known=plan(undefined,null,null,team)
+    return open(known)<=open(fresh)+1e-6&&passed(known)<passed(fresh)?known:fresh
+  }
   // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
   const prepared=new Map()
   let latest=null
@@ -388,5 +404,5 @@ export function savedShifts(db,workspace,clock) {
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
   // A database from before this was kept in its present form: its saved plan counts as made from what is there now.
   const inputsKnown=()=>Boolean(db.prepare("SELECT 1 FROM team_plan_inputs WHERE digest LIKE '%:%' LIMIT 1").get())
-  return {prepared,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {prepared,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }

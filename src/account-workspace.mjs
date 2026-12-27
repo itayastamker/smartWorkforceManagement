@@ -848,7 +848,7 @@ export function accountWorkspace(db,clock=Date.now) {
       const team=Number(data.get('team'))
       if(!rights.read(actor).includes('staff')||context.role!=='owner'&&context.team?.team_id!==team||!activeTeam.get(team))return 'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.'
       return atomic(()=>{
-        const planned=shifts.plan(undefined,null,team),changed=shifts.compare(planned).length
+        const planned=shifts.replanned(team),changed=shifts.compare(planned).length
         shifts.sync(actor,'replan',planned)
         return changed
       })

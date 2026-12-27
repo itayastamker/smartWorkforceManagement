@@ -235,6 +235,29 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     left=budget
   }
 
+  // Takes a shift out of a stretch that passes the usual limit and passes it on, while that leaves fewer such stretches and
+  // no open place. A plan that nobody knows yet may also move sideways, which often opens the way.
+  function shortenByChain() {
+    const budget=left,saved=effort.left,was=new Map(ids.map(id=>[id,passed(id)]))
+    left=Infinity
+    effort.left=shortenEffort
+    while(effort.left>0){
+      const over=ids.filter(id=>was.get(id))
+      if(!over.length)break
+      effort.left--
+      const id=pick(over),long=pick(stretchesOf([...booked.get(id)],limits.least).filter(({start,stop})=>stop-start>limits.longest))
+      const own=[...booked.get(id)].filter(item=>item.people&&movable(item)&&item.start>=long.start&&item.stop<=long.stop)
+      if(!own.length)continue
+      const shift=pick(own),done=[[remove,id,[shift]]]
+      remove(id,[shift])
+      const open=passOn([shift],undoLength,shift.start,done),price=open.length?Infinity:priceOf(done,was)
+      if(price<0||!price&&!known.size)for(const [,one] of done)was.set(one,passed(one))
+      else takeBack(done)
+    }
+    left=budget
+    effort.left=saved
+  }
+
   let chainsLeft=chainTurns
   const openPlaces=shift=>shift.required-shift.people.length
   const byImportance=[...shifts].sort((a,b)=>Boolean(a.task.standby)-Boolean(b.task.standby)||a.start-b.start)
@@ -271,6 +294,7 @@ function improve({shifts,candidates,normalPool,reservations,rules,isAbsent,loadO
     left=Math.max(left,0)+steps
     fillPlaces()
     undoByChain()
+    if(relax>limits.longest)shortenByChain()
     longest=limits.longest
   }
 
@@ -357,7 +381,7 @@ const clearGain=3
 // How many changed assignments one stretch over the limit is worth.
 const longerStretch=8
 // How far and how often an open place is passed on between people.
-const passOnDays=1.5,chainEffort=60000,patience=5000,oneEffort=12000,lastEffort=70000,aroundDays=[1.5,2.5],fewPlaces=6,chainTurns=20,chainMisses=7,chainSteps=2500,chainLengths=[12,60,300,1500],undoRounds=1200,undoLength=15
+const passOnDays=1.5,chainEffort=60000,patience=5000,oneEffort=12000,lastEffort=70000,aroundDays=[1.5,2.5],fewPlaces=6,chainTurns=20,chainMisses=7,chainSteps=2500,chainLengths=[12,60,300,1500],undoRounds=1200,undoLength=15,shortenEffort=20000
 
 function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{quick,settled,soon,retasked,fixed}) {
   // Chains of people are searched up to this many steps in one plan, and then the best plan so far is used.
@@ -403,7 +427,11 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
 
   // A plan that nobody has seen yet.
   function begin() {
-    if(limits)return chooseRotation()
+    if(limits){
+      // A new plan gets every way to fill its places that a known one gets.
+      const chosen=chooseRotation()
+      return chosen.missing&&!quick?coverRotation(chosen,chosen.lengths,false):chosen
+    }
     return quick?run({budget:steps/8}):search(searchDays(run({})))
   }
 
@@ -598,6 +626,8 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
       // Another mix of chains often fills the last place.
       for(let again=0;again<3&&few();again++)attempt(best(),lastResort)
       for(const plan of [...wide])if(few())attempt(plan,lastResort)
+      // With the places settled, other mixes look for fewer long stretches.
+      for(let again=0;again<3&&rank(best())[1]&&!late();again++)attempt(best(),lastResort)
     }
     // Whoever is on standby covers an active place first, if that is all there is.
     const chosen=best()

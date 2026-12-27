@@ -52,3 +52,4 @@ Code that changes the roster, tasks, leave or events outside `accountWorkspace` 
 - One approval covers one exception. Another one of the same person that touches the same hours has to be decided on.
 - A shift with a manual choice keeps its hours, with the rest of that task's day, whatever is planned again. Places that a manual choice leaves empty do not make the planner look for other hours or move other people.
 - A manual choice in the schedule that causes a new exception, or an open place in another shift, is shown first and saved only after a confirmation.
+- A new plan for a rotation tries the same ways to fill its places as a known plan, and then passes shifts on between people to leave fewer stretches over the usual limit. "Plan again" keeps the known plan when that leaves no more places open and has fewer such stretches.
