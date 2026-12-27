@@ -303,6 +303,20 @@ test('a large team is sent one page at a time and people are found by name', {ti
   for(const query of [{kind:'deputy',team:1},{kind:'manager',team:1},{kind:'preview'},{kind:'replacement',event:1}])
     assert.equal((await find(query,managerCookie)).status,400)
   assert.equal((await find({kind:'deputy',team:1},'')).status,400)
+  // The search boxes offer matches from all the teams that the viewer sees, from the second letter, and say how many more there are.
+  const offers=async(query,cookie)=>(await find(query,cookie)).json()
+  assert.deepEqual(await offers({kind:'person',q:'p'}),[])
+  const many=await offers({kind:'person',q:'pe'})
+  assert.equal(many.length,9)
+  assert.match(many[8].name,/992/)
+  const [exact]=await offers({kind:'person',q:'person 0999'})
+  assert.equal(exact.href,'/profile?id=W-0000000000000999')
+  assert.ok(exact.note)
+  assert.match((await offers({kind:'load',q:'person 0999',mode:'daily'}))[0].href,/^\/workload\?mode=daily&open=1&member=/)
+  assert.equal((await offers({kind:'person',q:'small'})).length,9)
+  assert.deepEqual(await offers({kind:'person',q:'small'},managerCookie),[])
+  assert.deepEqual(await offers({kind:'load',q:'small',team:2},managerCookie),[])
+  assert.equal((await find({kind:'person',q:'small'},'')).status,400)
 })
 
 test('leave requests are divided by team, with the nearest departure first', {timeout: 60000}, async t=>{
@@ -339,9 +353,14 @@ test('leave requests are divided by team, with the nearest departure first', {ti
 
   const teams=await page('/requests')
   assert.deepEqual([...teams.matchAll(/id="request-team-(\d)"/g)].map(match=>match[1]),['2','1'])
-  assert.deepEqual(order(teams),[4,7,8,9,10,11,12,13,14,15,5,3,2,1,6])
-  assert.match(teams,/ועוד 16, לכל הבקשות של הצוות/)
-  assert.match(teams,/26 בקשות מחכות לך/)
+  assert.deepEqual(order(teams),[4,7,8,9,10,11,3,2,1,5,6])
+  assert.match(teams,/ועוד 20 בקשות שמחכות, לכל הבקשות של הצוות/)
+  // Everything that waits is counted on top and in the menu, and what is already approved is folded apart from it.
+  assert.match(teams,/<strong>29<\/strong><div><h2>בקשות מחכות לאישור שלך/)
+  assert.match(teams,/Beta · 26</)
+  assert.match(teams,/<span[^>]*>בקשות ואישורים<\/span> <em>29<\/em>/)
+  assert.match(teams,/<details class="panel request-past"><summary>מאושרות, עוד לא הסתיימו · 1</)
+  assert.match(await page('/requests?filter=approved'),/<strong>29<\/strong>[\s\S]*<details class="panel request-past" open><summary>מאושרות/)
   // The recommendation shows in the row, before anything is opened.
   const summary=id=>teams.split(`id="request-${id}"`)[1].split('</summary>')[0]
   assert.match(summary(4),/request-advice".*מומלץ לאשר<\/strong> <span>Manager Synthetic/)

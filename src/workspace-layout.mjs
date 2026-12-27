@@ -15,9 +15,10 @@ const moreLinks=[['people','כוח אדם'],['workload','חלוקת עומסים
 export const previewOptions=account=>[{id:'',name:`${account.ownerName} · מנהל ראשי`,selected:!account.preview},
   ...account.switchable.map(person=>({id:person.id,name:`${person.first_name} ${person.last_name}`,selected:person.id===account.id}))]
 
-export function renderWorkspaceLayout({view,title,content,account,context,accountAvatar,unread,unreadRequests}) {
-  const badges={requests:unreadRequests,notifications:unread}
-  const link=([id,label,short])=>`<a href="/${id}"${view===id||id==='people'&&view==='profile'?' aria-current="page"':''}>${icon(id)}<span${short?` data-short="${short}"`:''}>${label}</span>${badges[id]?` <em>${badges[id]}</em>`:''}</a>`
+export function renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar,unread,requestBadge}) {
+  // Whoever decides sees how many requests wait, until they are decided. An employee sees how many changed since the last visit.
+  const badges={requests:requestBadge,notifications:unread}
+  const link=([id,label,short])=>`<a href="/${id}"${view===id||id==='people'&&['profile','invite'].includes(view)?' aria-current="page"':''}>${icon(id)}<span${short?` data-short="${short}"`:''}>${label}</span>${badges[id]?` <em>${badges[id]}</em>`:''}</a>`
   const name=`${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}`
   const role=`<small>${displayRole(context)}${context.team?' · '+escapeHtml(context.team.team_name):''}</small>`
   const person=`<span class="workspace-account-name">${accountAvatar}<span><b>${name}${account.preview?' · בדיקה':''}</b>${role}</span></span>`
@@ -31,5 +32,5 @@ export function renderWorkspaceLayout({view,title,content,account,context,accoun
       <nav aria-label="ניווט ראשי">${mainLinks.map(link).join('')}
         <button type="button" class="nav-more" popovertarget="nav-more">${icon('more')}<span>עוד</span></button>
         <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>(id!=='events'||hasEvents(context))&&(id!=='assistant'||isCommander(context))).map(link).join('')}</div></nav>
-    </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1></div>${content}</main></div>`
+    </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1>${note?`<p class="today-line">${note}</p>`:''}</div>${content}</main></div>`
 }

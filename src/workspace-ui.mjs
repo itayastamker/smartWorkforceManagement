@@ -33,6 +33,18 @@ export function dateSpan(start,end=start) {
   return dayMonthYear.formatRange(noon(start),noon(end))
 }
 
+// Dates in numbers for a short note. Days in a row become one range: 29–30.12, 2.1.
+export function shortDays(dates) {
+  const ranges=[]
+  for(const date of [...new Set(dates)].sort()){
+    const last=ranges.at(-1)
+    if(last&&Date.parse(date)-Date.parse(last[1])===86400000)last[1]=date
+    else ranges.push([date,date])
+  }
+  const text=date=>`${+date.slice(8)}.${+date.slice(5,7)}`
+  return ranges.map(([start,end])=>start===end?text(start):`${start.slice(0,7)===end.slice(0,7)?+start.slice(8):text(start)}–${text(end)}`).join(', ')
+}
+
 export function timeSpan(startAt,endAt) {
   const [day,from]=startAt.split('T'),[lastDay,to]=endAt.split('T')
   return day===lastDay?`${weekdayDate.format(noon(day))} · <bdi dir="ltr">${from}–${to}</bdi>`:
@@ -51,15 +63,6 @@ export function absenceSpan(request) {
     return `<span class="absence-point">${label}: ${weekdayDate.format(noon(day))} ${day.slice(0,4)}, <bdi>${time}</bdi></span>`
   }
   return point('יציאה',request.leaves_at)+' '+point('חזרה',request.returns_at)
-}
-
-// The same in short, for the calendar.
-export function absenceTimes({leaves_at,returns_at}) {
-  const point=(label,stamp)=>{
-    const [day,time]=clockStamp(stamp).split('T'),[,month,date]=day.split('-')
-    return `<span class="absence-time">${label} <bdi>${+date}.${+month}</bdi> <bdi>${time}</bdi></span>`
-  }
-  return point('יציאה',leaves_at)+' '+point('חזרה',returns_at)
 }
 
 // A stored time in short. "now" is the local moment.

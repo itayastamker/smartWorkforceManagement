@@ -20,10 +20,12 @@ import { addDemoData } from '../src/demo-data.mjs'
 const root=fileURLToPath(new URL('..',import.meta.url)),hour=3600000
 const at=ms=>new Date(ms).toISOString().slice(0,16)
 
-async function startServer(t,env,directory) {
+async function startServer(t,env,directory,close=()=>{}) {
   const server=spawn(process.execPath,['src/account-server.mjs'],{cwd:root,env:{...process.env,ACCOUNT_PORT:'0',ACCOUNT_PUBLIC_ORIGIN:'',RAILWAY_ENVIRONMENT_ID:'',...env},stdio:['ignore','pipe','inherit']})
   const exited=once(server,'exit')
   t.after(async()=>{
+    // Windows cannot remove a file that is still open.
+    close()
     server.kill()
     await exited
     await rm(directory,{recursive:true,force:true})
@@ -53,10 +55,10 @@ async function fixture(t) {
   addDemoData(source)
   source.prepare('VACUUM INTO ?').run(database)
   source.close()
-  const site=await startServer(t,{ACCOUNT_DB:database,ACCOUNT_PILOT_DIR:''},directory),cookies={}
+  let db
+  const site=await startServer(t,{ACCOUNT_DB:database,ACCOUNT_PILOT_DIR:''},directory,()=>db?.close()),cookies={}
   for(const {key,email,password} of demoAccounts)cookies[key]=(await site.request('/login','',{identifier:email,password})).cookie
-  const db=openAccountDatabase(database)
-  t.after(()=>db.close())
+  db=openAccountDatabase(database)
   const shifts=()=>JSON.stringify(db.prepare('SELECT task_id,starts,stops,people,missing FROM saved_shifts ORDER BY task_id,starts').all())
   const approve=async(cookie,id)=>{
     const digest=new RegExp(`name="change" value="${id}"><input type="hidden" name="digest" value="(\\w+)"`).exec((await site.request('/assistant',cookie)).html)?.[1]

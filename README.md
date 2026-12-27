@@ -36,8 +36,8 @@ Every start builds a new database around today's date, so you can change anythin
 
 ## A five minute tour
 
-1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them.
-2. **"בקשות ואישורים" (requests).** Each team shows the requests that wait for a decision. Hila's was recommended by the team manager, but the page warns that three evening shifts would stay open. Approving it anyway takes a second confirmation.
+1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them. A small dot marks approved leave in that team at that time, and says who, when and why.
+2. **"בקשות ואישורים" (requests).** The page counts the requests that wait for a decision and shows each as a card, by team. Approved ones are folded below. Hila's was recommended by the team manager, but the page warns that three evening shifts would stay open. Approving it anyway takes a second confirmation.
 3. **"חלוקת עומסים" (workload).** Average, lowest and highest hours in each team. Open a team to see each person.
 4. **Sign out, then team manager, "בקשות ואישורים".** Tamar asks for leave. The page works out what would happen to the schedule and names the replacements. Recommend it, and it moves to the main manager.
 5. **Soldier, on a phone-sized window.** The next shifts, an invitation that waits for an answer, and a form for a new request.
@@ -57,7 +57,7 @@ A commander can connect the Claude desktop app to the site and ask, in Hebrew, w
 - **The assistant never changes the schedule.** It prepares a change, tried on a copy of the data. The commander sees the whole effect under "עוזר AI" and approves or rejects it there. If the schedule moved on meanwhile, nothing is saved and the effect is worked out again.
 - **It sees and prepares only what its commander may.** A key belongs to one account, can be limited to questions, expires after 90 days and can be cut off at any time.
 - **Use it only with made-up data for now.** Names, teams and shifts pass through the AI company. Reasons of leave requests, identity numbers and email are not sent.
-- To connect: sign in as a manager, open "עוזר AI", create a key, download the extension and open it in Claude on the same computer.
+- To connect: sign in as a manager and open "עוזר AI". The page leads through three steps: open the extension in Claude on the same computer, create a key and paste it there, and ask a first question. The conversation is in the Claude app. The site only shows what waits for approval.
 
 ## How the scheduling works
 

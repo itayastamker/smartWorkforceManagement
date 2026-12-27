@@ -135,6 +135,100 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
+// On a phone every task takes a line for each shift. A day with many tasks opens as a list of tasks.
+const foldRowsFrom=7
+for(const day of document.querySelectorAll('.day-line')){
+  const rows=[...day.querySelectorAll('.line-row:not(.line-extra)')]
+  if(rows.length<foldRowsFrom)continue
+  for(const row of rows){
+    const lane=row.querySelector('.line-lane'),shifts=lane.querySelectorAll(':scope>li:not(.line-now-mark)').length
+    const gaps=lane.querySelectorAll('.has-gap').length,toggle=document.createElement('button')
+    toggle.type='button'
+    toggle.className='line-toggle'
+    toggle.textContent=(shifts===1?'משמרת אחת':`${shifts} משמרות`)+(gaps?` · ${gaps} עם חוסר`:'')
+    toggle.classList.toggle('has-gaps',gaps>0)
+    toggle.setAttribute('aria-label',row.querySelector('.line-task strong').textContent+', '+toggle.textContent)
+    toggle.setAttribute('aria-expanded','false')
+    toggle.addEventListener('click',()=>toggle.setAttribute('aria-expanded',String(!row.classList.toggle('is-folded'))))
+    row.querySelector('.line-task').append(toggle)
+    row.classList.add('is-folded')
+  }
+}
+// The note of who is away opens beside its dot: while the mouse is on it, or until the next click or tap.
+const awayMarks='[popovertarget^="away-"]',awayBlocks='.week-bars [data-away]'
+if(document.querySelector(awayMarks)){
+  let opened=null,pinned=false,timer
+  const close=()=>{
+    clearTimeout(timer)
+    if(!opened)return
+    opened.mark.classList.remove('is-open')
+    if(opened.note.matches(':popover-open'))opened.note.hidePopover()
+    opened=null
+    pinned=false
+  }
+  const show=mark=>{
+    if(opened?.mark===mark)return
+    close()
+    const note=document.getElementById(mark.dataset.away||mark.getAttribute('popovertarget'))
+    note.showPopover()
+    const at=mark.getBoundingClientRect(),{width,height}=note.getBoundingClientRect(),gap=4,edge=8
+    const left=Math.min(Math.max(edge,at.left+at.width/2-width/2),document.documentElement.clientWidth-width-edge)
+    const below=at.bottom+gap
+    Object.assign(note.style,{inset:'auto',margin:'0',left:left+'px',top:(below+height+edge>innerHeight&&at.top-gap-height>=edge?at.top-gap-height:below)+'px'})
+    mark.classList.add('is-open')
+    opened={mark,note}
+  }
+  // The mouse may cross from the dot to the note, to follow the link in it.
+  document.addEventListener('pointerover',event=>{
+    if(event.pointerType!=='mouse')return
+    const mark=event.target.closest?.(awayMarks+','+awayBlocks)
+    if(mark){
+      clearTimeout(timer)
+      if(!pinned&&opened?.mark!==mark)timer=setTimeout(()=>show(mark),90)
+    }else if(opened?.note.contains(event.target))clearTimeout(timer)
+    else if(!pinned){
+      clearTimeout(timer)
+      if(opened)timer=setTimeout(close,180)
+    }
+  })
+  document.addEventListener('click',event=>{
+    const mark=event.target.closest(awayMarks)
+    if(!mark)return
+    event.preventDefault()
+    if(opened?.mark===mark&&pinned)return close()
+    show(mark)
+    pinned=true
+  })
+  // Escape or a click elsewhere closes the note itself.
+  document.addEventListener('toggle',event=>{if(event.newState==='closed'&&opened?.note===event.target)close()},true)
+  window.addEventListener('scroll',close,{passive:true,capture:true})
+}
+// The home page speaks of this moment, so a page that stays open is brought up to date.
+const home=document.querySelector('[data-home]')
+if(home){
+  const refreshHome=async()=>{
+    if(document.hidden)return
+    try{
+      const response=await fetch('/overview',{cache:'no-store'})
+      if(!response.ok)return
+      const page=new DOMParser().parseFromString(await response.text(),'text/html'),next=page.querySelector('[data-home]')
+      if(!next)return
+      const label=fold=>fold.querySelector('summary strong')?.textContent||fold.className
+      const open=new Set([...home.querySelectorAll('details[open]')].map(label))
+      for(const fold of next.querySelectorAll('details'))fold.open=open.has(label(fold))
+      // Whoever is on a link or a fold stays on it.
+      const place=element=>element.matches('summary')?label(element.parentElement):element.getAttribute('href'),spots='a,summary'
+      const focused=home.contains(document.activeElement)&&document.activeElement.matches(spots)?place(document.activeElement):null
+      home.innerHTML=next.innerHTML
+      if(focused)[...home.querySelectorAll(spots)].find(element=>place(element)===focused)?.focus({preventScroll:true})
+      const line=document.querySelector('.today-line'),now=page.querySelector('.today-line')
+      if(line&&now)line.innerHTML=now.innerHTML
+    }catch{ /* The last numbers stay until the connection is back. */ }
+  }
+  setInterval(refreshHome,60000)
+  document.addEventListener('visibilitychange',refreshHome)
+  window.addEventListener('pageshow',event=>{if(event.persisted)refreshHome()})
+}
 // The week board already holds every day, so choosing one needs no page load.
 const weekBoard=document.querySelector('[data-week-board]')
 weekBoard?.querySelector('.week-overview').addEventListener('click',event=>{
@@ -205,13 +299,14 @@ document.addEventListener('submit',event=>{if(event.target.matches('.list-filter
 
 // A field that finds one person among many. The form is sent only with a name chosen from the list.
 function setUpPersonPicker(field){
-  const input=field.querySelector('[role=combobox]'),value=field.querySelector('[type=hidden]'),list=field.querySelector('[role=listbox]')
+  const goes=field.matches('.is-search'),input=field.querySelector('[role=combobox]'),value=field.querySelector('[type=hidden]'),list=field.querySelector('[role=listbox]')
   list.id='person-options-'+Math.random().toString(36).slice(2)
   input.setAttribute('aria-controls',list.id)
   let version=0,timer,chosen=input.value,active=-1
   const items=()=>[...list.querySelectorAll('[role=option]')]
   const close=()=>{list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1}
   function choose(item){
+    if(goes)return window.location.assign(item.dataset.href)
     value.value=item.dataset.id
     input.value=chosen=item.textContent
     input.setCustomValidity('')
@@ -227,28 +322,33 @@ function setUpPersonPicker(field){
   }
   async function search(text){
     const seq=++version
-    const query=new URLSearchParams({kind:field.dataset.personPicker,team:field.dataset.team,event:field.dataset.event,q:text})
+    // A search box waits for the second letter. The other filters of its form, such as the dates, go along.
+    if(goes&&text.trim().length<2)return close()
+    const query=new URLSearchParams(goes?[...input.form.querySelectorAll('[type=hidden]')].map(item=>[item.name,item.value]):[])
+    for(const [key,item] of Object.entries({kind:field.dataset.personPicker,team:field.dataset.team,event:field.dataset.event,q:text}))query.set(key,item)
     let found=null
     try{const response=await fetch('/people/find?'+query);if(response.ok)found=await response.json()}catch{}
     if(seq!==version||document.activeElement!==input)return
     list.replaceChildren(...(found?.length?found:[null]).map((person,index)=>{
       const item=document.createElement('li')
       item.textContent=person?person.name:found?'לא נמצאו אנשים בשם הזה':'החיפוש נכשל. נסו שוב.'
-      if(person){item.setAttribute('role','option');item.id=list.id+'-'+index;item.dataset.id=person.id}
+      if(person?.note)item.append(Object.assign(document.createElement('small'),{textContent:person.note}))
+      if(person&&!person.more){item.setAttribute('role','option');item.id=list.id+'-'+index;item.dataset.id=person.id;if(person.href)item.dataset.href=person.href}
       return item
     }))
     list.hidden=false
     active=-1
     input.setAttribute('aria-expanded','true')
   }
-  input.addEventListener('focus',()=>{input.select();search('')})
+  input.addEventListener('focus',()=>{if(goes)return search(input.value);input.select();search('')})
   input.addEventListener('input',()=>{
-    input.setCustomValidity(input.value===chosen?'':'יש לבחור שם מהרשימה.')
+    if(!goes)input.setCustomValidity(input.value===chosen?'':'יש לבחור שם מהרשימה.')
     clearTimeout(timer)
     timer=setTimeout(()=>search(input.value),180)
   })
   input.addEventListener('keydown',event=>{
     if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();mark(active+(event.key==='ArrowDown'?1:active<0?0:-1))}
+    else if(event.key==='Enter'&&goes&&active<0){version++;clearTimeout(timer);close()}
     else if(event.key==='Enter'&&!list.hidden){event.preventDefault();if(active>=0)choose(items()[active])}
     else if(event.key==='Escape'&&!list.hidden){event.preventDefault();event.stopPropagation();close()}
   })
@@ -544,14 +644,16 @@ const actionAlerts=document.getElementById('action-alerts')
 const codeField=document.querySelector('[data-invite-code]')
 const copyCode=document.querySelector('[data-copy-code]')
 if(codeField&&copyCode){
+  // Refreshing the page must not send the form again, because a new code would cancel this one.
+  history.replaceState(null,'','/invite')
   copyCode.hidden=false
   copyCode.onclick=async()=>{
     codeField.select()
     try{
       await navigator.clipboard.writeText(codeField.value)
-      copyCode.textContent='הקוד הועתק'
+      copyCode.textContent='הועתק'
     }catch{
-      copyCode.textContent='הקוד מסומן להעתקה ידנית'
+      copyCode.textContent='מסומן להעתקה ידנית'
     }
   }
 }

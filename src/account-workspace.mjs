@@ -1,6 +1,6 @@
 import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
-import { Diary, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
+import { Diary, nameInTeam, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
 import { limitBreaks, newBreaks, sameBreaks } from './workload-exceptions.mjs'
 import { freeFor, solveException } from './exception-solutions.mjs'
 import { rankStaff } from './event-ranking.mjs'
@@ -352,6 +352,7 @@ export function accountWorkspace(db,clock=Date.now) {
       const [old,now]=[before,after].map(list=>dutyOf(list,from,until,limits?.least??8*hourMs))
       const longest=(limits?.longest??12*hourMs)/hourMs
       const tired=[...now].filter(([id,{stretch}])=>stretch>longest&&stretch>(old.get(id)?.stretch||0)).sort(([,a],[,b])=>b.stretch-a.stretch)
+      const names=new Map(workspace.roster({role:'owner'}).map(person=>[person.id,nameInTeam(person)]))
       if(tired.length)worse.push(`פחות מנוחה: ${tired.slice(0,3).map(([id,{stretch}])=>`${nameOf(id)} ${inHours(stretch)} שעות ברצף`).join(', ')}${tired.length>3?` ועוד ${tired.length-3}`:''}. הרצף הרגיל בצוות הוא עד ${inHours(longest)} שעות.`)
       // Uneven work is a warning only when the difference grows by more than one shift.
       const present=workspace.roster({role:'owner'}).filter(person=>person.team_id===team&&person.role==='employee'&&person.id!==request.account_id)
@@ -365,21 +366,23 @@ export function accountWorkspace(db,clock=Date.now) {
       const same=(a,b)=>a.people.length===b.people.length&&a.people.every(({id})=>b.people.some(person=>person.id===id))
       const changed=after.filter(shift=>!kept.has(slotKey(shift))||!same(shift,kept.get(slotKey(shift)))).length
       const token=gaps.length||worse.length?createHash('sha256').update(JSON.stringify([gaps,worse])).digest('hex').slice(0,32):''
-      return {gaps,worse,changed,token,replacements:replacementsFor(mine,request)}
+      return {gaps,worse,changed,token,...replacementsFor(mine,request),
+        tired:tired.map(([id,{stretch}])=>({name:names.get(id)||nameOf(id),hours:stretch})),longest,uneven:present.length>1&&is-was>step?[is,was]:null}
     }
   }
   // Who took over the shifts that a person had during a leave, in words for a notice.
   function replacementsFor(before,{leaves_at,returns_at}) {
     const starts=Date.parse(leaves_at+'Z'),stops=Date.parse(returns_at+'Z')
     const affected=before.filter(shift=>shift.start<stops&&shift.stop>starts)
-    if(!affected.length)return 'לא היו משמרות בזמן הזה, ולכן אין צורך במחליפים.'
+    if(!affected.length)return {replacements:'לא היו משמרות בזמן הזה, ולכן אין צורך במחליפים.',swaps:[]}
     const now=new Map(workspace.savedShifts({role:'owner'},{from:affected[0].date,end:affected.at(-1).date}).map(shift=>[slotKey(shift),shift]))
-    const rows=affected.slice(0,6).map(shift=>{
+    const swaps=affected.map(shift=>{
       const after=now.get(slotKey(shift)),had=new Set(shift.people.map(({id})=>id))
-      const names=after?.people.filter(({id})=>!had.has(id)).map(({id})=>nameOf(id))||[]
-      return `${shift.task.title} ${readableStamp(new Date(shift.start).toISOString().slice(0,16))}: ${names.join(', ')||(after?.missing>shift.missing?'נשאר מקום פנוי':'השעות חולקו מחדש')}`
+      const found=after?.people.filter(({id})=>!had.has(id))||[],other=after?.missing>shift.missing?'נשאר מקום פנוי':'השעות חולקו מחדש'
+      return {title:shift.task.title,starts:shift.start,stops:shift.stop,who:found.map(nameInTeam).join(', ')||other,full:found.map(({id})=>nameOf(id)).join(', ')||other}
     })
-    return 'מחליפים: '+rows.join('; ')+(affected.length>6?`; ועוד ${affected.length-6} משמרות`:'')+'.'
+    const rows=swaps.slice(0,6).map(({title,starts,full})=>`${title} ${readableStamp(new Date(starts).toISOString().slice(0,16))}: ${full}`)
+    return {swaps,replacements:'מחליפים: '+rows.join('; ')+(affected.length>6?`; ועוד ${affected.length-6} משמרות`:'')+'.'}
   }
   // Someone on approved leave cannot take part, so whoever sent the invitation learns about it now.
   function declineInvites({account_id,leaves_at,returns_at}){
@@ -408,6 +411,10 @@ export function accountWorkspace(db,clock=Date.now) {
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
+    takenShifts:list=>shifts.taken(list),
+    // When each person came to the team they are in now, in local time.
+    joinedTeams:()=>new Map(db.prepare(`SELECT account_id,to_team,max(created_at) AS at FROM account_membership_history
+      WHERE to_team IS NOT from_team GROUP BY account_id`).all().map(row=>[row.account_id,{team:row.to_team,at:localNow(Date.parse(row.at.replace(' ','T')+'Z'))}])),
     openPlaces:()=>shifts.openPlaces(),
     explainGaps:team=>shifts.explainGaps(team),
     // How long people are on duty without a real break, for the teams that this person can see.
@@ -428,6 +435,8 @@ export function accountWorkspace(db,clock=Date.now) {
       finally{watching=null}
     },
     syncShifts:(actor,action)=>shifts.sync(actor,action),
+    // Gives shifts to people who joined with a code. They are already in the team.
+    planJoined:actor=>reschedule(actor,'roster',()=>{}),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
       atomic(()=>{
@@ -664,14 +673,14 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     approvedAbsences(id,context,start,end) {
       return db.prepare(`
-        SELECT r.start_date,r.end_date,${leavesAt} AS leaves_at,${returnsAt} AS returns_at,r.account_id,t.id AS team_id,a.first_name,a.last_name,t.name AS team_name
+        SELECT r.start_date,r.end_date,${leavesAt} AS leaves_at,${returnsAt} AS returns_at,r.account_id,t.id AS team_id,a.first_name,a.last_name,t.name AS team_name,r.id
         FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id JOIN accounts a ON a.id=r.account_id
         LEFT JOIN account_memberships current ON current.account_id=r.account_id
         JOIN account_teams t ON t.id=COALESCE(current.team_id,r.team_id)
         WHERE r.status='approved' AND r.start_date<=? AND r.end_date>=?
           AND NOT EXISTS(SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id)
           AND (r.account_id=? OR (?='manager' AND current.team_id=?) OR ?='owner')
-        UNION ALL SELECT substr(u.leaves_at,1,10),substr(u.returns_at,1,10),u.leaves_at,u.returns_at,u.account_id,t.id,a.first_name,a.last_name,t.name
+        UNION ALL SELECT substr(u.leaves_at,1,10),substr(u.returns_at,1,10),u.leaves_at,u.returns_at,u.account_id,t.id,a.first_name,a.last_name,t.name,'urgent-'||u.id
         FROM urgent_absences u JOIN accounts a ON a.id=u.account_id JOIN account_memberships m ON m.account_id=u.account_id JOIN account_teams t ON t.id=m.team_id
         WHERE u.cancelled_at IS NULL AND substr(u.leaves_at,1,10)<=? AND substr(u.returns_at,1,10)>=?
           AND (u.account_id=? OR (?='manager' AND m.team_id=?) OR ?='owner')

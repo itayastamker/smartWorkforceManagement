@@ -43,4 +43,16 @@ export function personField({label,name,options,kind,team='',event='',required=f
     <input type="hidden" name="${name}" value="${esc(chosen.id)}"><ul role="listbox" aria-label="${label}" hidden></ul></div>`
 }
 
+// A search box that offers people under it while someone types. Choosing one opens that person.
+export const searchBox=({label,name,value='',kind,team='',placeholder='לפי שם'})=>`<div class="person-picker is-search" data-person-picker="${kind}" data-team="${esc(team)}" data-event="">
+    <label>${label}<input type="search" name="${name}" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off" maxlength="100" value="${esc(value)}" placeholder="${placeholder}"></label><ul role="listbox" aria-label="${label}" hidden></ul></div>`
+
+// Names that start with the text come first. The last row says how many more there are.
+const offered=8
+export function offerRows(rows,text){
+  const start=text.trim().toLocaleLowerCase('he-IL'),first=row=>row.name.toLocaleLowerCase('he-IL').startsWith(start)?0:1
+  const found=rows.filter(row=>matchesName({first_name:row.name,last_name:''},text)).sort((a,b)=>first(a)-first(b)),more=found.length-offered
+  return [...found.slice(0,offered),...more>0?[{more:true,name:more===1?'ועוד תוצאה אחת. אפשר להמשיך להקליד.':`ועוד ${count.format(more)} תוצאות. אפשר להמשיך להקליד.`}]:[]]
+}
+
 export const findOptions=(options,text)=>options.filter(item=>matchesName({first_name:item.name,last_name:''},text)).slice(0,pageSize).map(({id,name})=>({id,name}))

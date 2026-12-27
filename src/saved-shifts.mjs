@@ -439,9 +439,29 @@ export function savedShifts(db,workspace,clock) {
       }))
   }
 
+  // Who holds a shift because one other person left it, by the last change that brought them in. A change of several
+  // people at once does not say who replaced whom, so it is left out.
+  function taken(list) {
+    if(!list.length)return []
+    const bySlot=new Map(list.map(shift=>[`${shift.task.id}:${shift.start}:${shift.stop}`,shift])),found=new Map()
+    const names=new Map(db.prepare('SELECT id,first_name,last_name FROM accounts').all().map(person=>[person.id,person]))
+    const starts=list.map(shift=>shift.start),first=starts.reduce((a,b)=>Math.min(a,b)),last=starts.reduce((a,b)=>Math.max(a,b))
+    for(const row of db.prepare('SELECT * FROM shift_changes WHERE starts>=? AND starts<=? ORDER BY id').all(first,last)){
+      const shift=bySlot.get(keyOf(row))
+      if(!shift)continue
+      const before=JSON.parse(row.before),after=JSON.parse(row.after||'[]')
+      const came=after.filter(id=>!before.includes(id)),left=before.filter(id=>!after.includes(id))
+      for(const id of came)found.set(keyOf(row)+':'+id,came.length===1&&left.length===1?{shift,from:names.get(left[0])}:null)
+    }
+    return list.flatMap(shift=>shift.people.flatMap(person=>{
+      const change=found.get(`${shift.task.id}:${shift.start}:${shift.stop}:${person.id}`)
+      return change?.from?[{person,...change}]:[]
+    }))
+  }
+
   // Databases from before shifts were saved have nothing to read until the first plan is stored.
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
   // A database from before this was kept in its present form: its saved plan counts as made from what is there now.
   const inputsKnown=()=>Boolean(db.prepare("SELECT 1 FROM team_plan_inputs WHERE digest LIKE '%:%' LIMIT 1").get())
-  return {prepared,collectPlans,withPlans,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {prepared,collectPlans,withPlans,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,taken,needsImport}
 }
