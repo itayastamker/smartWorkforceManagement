@@ -122,7 +122,10 @@ export function savedShifts(db,workspace,clock) {
     const teams=new Set(tasks.map(task=>task.team_id)),members=new Set(people.filter(person=>teams.has(person.team_id)).map(person=>person.id))
     const mine=rows=>rows.filter(row=>teams.has(row.team_id)||row.people.some(id=>members.has(id)))
       .map(({task_id,starts,stops,people,missing,manual})=>[task_id,starts,stops,people,missing,manual])
-    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),end,settled,mine(locked),mine(previous),[...fixed]])).digest('hex')
+    // Only what concerns these teams, so that a change in another team leaves the plan good.
+    const own=new Set(tasks.map(task=>String(task.id))),hours=[...fixed].filter(([key])=>own.has(key.split(':')[0]))
+    const last=tasks.reduce((latest,task)=>task.end_date>latest?task.end_date:latest,''),until=last<end?last:end
+    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),until,settled,mine(locked),mine(previous),hours])).digest('hex')
     const known=[...ready||[],...prepared.values()].find(plan=>plan.key===key)
     if(known){
       const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))

@@ -1118,14 +1118,14 @@ function startReplan(account,data) {
   replans.set(team,job)
   job.done=(async()=>{
     if(!db.location())return make()
-    const state=workspace.teamState(team),args=[account.id,workspace.context(account.id),data]
-    const plans=await plansAhead(db.location(),{name:'replan',args},Date.now())
-    if(workspace.teamState(team)!==state)return null
-    try{return workspace.withPlans(plans,make)}
-    catch(error){
-      if(error instanceof PlanMissing)return null
-      throw error
+    const state=workspace.teamState(team)
+    for(let round=0;round<2;round++){
+      const plans=await plansAhead(db.location(),{name:'replan',args:[account.id,workspace.context(account.id),data]},Date.now())
+      if(workspace.teamState(team)!==state)return null
+      try{return workspace.withPlans(plans,make)}
+      catch(error){if(!(error instanceof PlanMissing))throw error}
     }
+    return null
   })().then(result=>{job.result=result},error=>{
     console.error('Replan failed',error.message)
     job.failed=true

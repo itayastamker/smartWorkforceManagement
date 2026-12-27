@@ -16,9 +16,10 @@ const password='planning-ahead'
 const day=ahead=>new Date(Date.now()+ahead*86400000).toISOString().slice(0,10)
 
 // A rotation with few people to spare, in a file that a worker can copy.
-function fixture(t) {
+function fixture(t,before=[]) {
   const folder=mkdtempSync(join(tmpdir(),'planning-ahead-')),path=join(folder,'accounts.sqlite'),db=openAccountDatabase(path)
-  t.after(()=>{db.close();rmSync(folder,{recursive:true,force:true})})
+  // Windows removes the folder only after everyone has let go of the database.
+  t.after(async()=>{for(const stop of before)await stop();db.close();rmSync(folder,{recursive:true,force:true,maxRetries:20,retryDelay:100})})
   const verifier=scryptSync(password,'aa',64).toString('hex')
   const add=id=>db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,`${id}@example.test`,id,'Sample','aa',verifier)
   for(const id of ['owner','manager','other','spare'])add(id)
@@ -64,11 +65,34 @@ test('a change that needs a plan waits for one that was made on a copy, and then
   assert.ok(db.prepare("SELECT 1 FROM account_memberships WHERE account_id='spare'").get())
 })
 
+test('a plan stays good when only another team changes, and not when this team does',async t=>{
+  const {w,path,task}=fixture(t),owner=()=>w.context('owner'),args=()=>['owner',owner(),data({team:1})]
+  assert.equal(w.changeMembership('owner',data({accountId:'spare',team:2,role:'employee'})),undefined)
+  // The other team's work goes on longer, and has a manual choice.
+  const kitchen={...task,team:2,title:'Kitchen',mode:'daily',fromTime:'08:00',toTime:'16:00',shiftHours:8,headcount:1,end:day(12)}
+  assert.equal(w.createTask('owner',owner(),data(kitchen)),undefined)
+  const other=()=>w.savedShifts(owner()).filter(shift=>shift.task.team_id===2)
+  const state=w.teamState(1),plans=await plansAhead(path,{name:'replan',args:args()},Date.now())
+  const [shift]=other(),id=other().at(-1).task.id
+  assert.equal(w.setShiftStaffing('owner',owner(),data({staff:id,starts:shift.start,stops:shift.stop,shiftDate:shift.date})),undefined)
+  assert.equal(w.editTask('owner',owner(),data({...kitchen,taskId:id,end:day(14)})),undefined)
+  assert.equal(w.teamState(1),state)
+  const old=new Map(w.savedShifts(owner()).map(shift=>[[shift.task.id,shift.start,shift.stop].join(':'),shift.people.map(({id})=>id).sort().join()]))
+  const count=w.withPlans(plans,()=>w.replan(...args()))
+  // The number that the page shows is of the shifts that people knew.
+  const now=new Map(w.savedShifts(owner()).map(shift=>[[shift.task.id,shift.start,shift.stop].join(':'),shift.people.map(({id})=>id).sort().join()]))
+  assert.equal(count,[...old].filter(([key,people])=>now.get(key)!==people).length)
+  const again=await plansAhead(path,{name:'replan',args:args()},Date.now()),before=w.teamState(1)
+  assert.equal(w.changeMembership('owner',data({accountId:'spare',team:1,role:'employee',previousTeam:2,previousRole:'employee'}),true),undefined)
+  assert.notEqual(w.teamState(1),before)
+  assert.throws(()=>w.withPlans(again,()=>w.replan(...args())),PlanMissing)
+})
+
 test('planning a team again leaves the pages open, runs once and saves nothing over a change made meanwhile',async t=>{
-  const {db,w,path}=fixture(t),port=20000+Math.floor(Math.random()*20000),origin=`http://127.0.0.1:${port}`
+  const before=[],{db,w,path}=fixture(t,before),port=20000+Math.floor(Math.random()*20000),origin=`http://127.0.0.1:${port}`
   w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
   const server=spawn(process.execPath,['src/account-server.mjs'],{env:{...process.env,ACCOUNT_DB:path,ACCOUNT_PORT:String(port)},stdio:['ignore','pipe','pipe']})
-  t.after(async()=>{const end=once(server,'exit');server.kill();await end})
+  before.push(async()=>{const end=once(server,'exit');server.kill();await end})
   let errors=''
   server.stderr.on('data',text=>errors+=text)
   for(let tries=0;;tries++){
@@ -110,7 +134,7 @@ test('planning a team again leaves the pages open, runs once and saves nothing o
   while(!(await get('/workload')).includes('רץ עכשיו'))await new Promise(resolve=>setTimeout(resolve,10))
   const shift=db.prepare('SELECT * FROM saved_shifts WHERE starts>? ORDER BY starts LIMIT 1').get(Date.now()+86400000)
   db.prepare('UPDATE saved_shifts SET people=?,missing=required WHERE task_id=? AND starts=?').run('[]',shift.task_id,shift.starts)
-  const before=schedule(w),page=await finish((await press).headers.get('location'))
+  const saved=schedule(w),page=await finish((await press).headers.get('location'))
   assert.match(page,/הלוח השתנה בזמן התכנון/)
-  assert.deepEqual(schedule(w),before)
+  assert.deepEqual(schedule(w),saved)
 })
