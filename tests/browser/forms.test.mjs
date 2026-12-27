@@ -46,7 +46,8 @@ test('sign-up, invitation, leave approval and notices work through real browser 
     await owner.click('.authority-bar a[href="/invite"]')
     await owner.click('#invite button.primary')
     const code=await owner.inputValue('[data-invite-code]')
-    // Refreshing the page keeps the code.
+    // Refreshing the page keeps the code, once the page has taken an address of its own.
+    await owner.waitForURL(origin+'/invite')
     await owner.reload()
     await owner.locator('.invite-code',{hasText:'קוד פעיל לצוות שלם'}).waitFor()
     return visitor('/join',{code,username})
