@@ -644,6 +644,29 @@ dd{margin:0;overflow-wrap:anywhere}
 .photo-form p{margin:0}
 .back{margin-top:0}
 
+/* Changes that an assistant prepared, and its connection */
+.assistant-changes,.change-rows,.change-facts,.assistant-keys{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.assistant-changes{gap:14px}
+[aria-labelledby=assistant-waiting]{margin-block:20px}
+#connect{margin-top:28px}
+#connect h3{margin-block:20px 10px}
+.assistant-change{margin:0;display:grid;gap:12px;overflow-wrap:anywhere;scroll-margin-top:80px}
+.assistant-change:target{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.assistant-change>p{margin:0}
+.workspace-main section>h2{margin-bottom:12px}
+.change-facts{display:flex;flex-wrap:wrap;gap:8px}
+.change-facts li{padding:5px 12px;border-radius:var(--radius-s);background:var(--sunken)}
+.change-facts li.is-worse{background:var(--bad-soft);color:var(--bad-ink)}
+.change-rows li{padding-inline-start:12px;border-inline-start:3px solid var(--line-strong)}
+.assistant-change details .change-rows{margin-top:10px}
+.assistant-steps{display:grid;gap:16px;margin:12px 0;padding-inline-start:22px}
+.assistant-key-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:8px}
+.assistant-steps [data-invite-code]{font-family:ui-monospace,monospace}
+.assistant-steps [role=status]{margin-top:12px}
+.assistant-keys li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding-block:10px;border-top:1px solid var(--line)}
+.assistant-keys small{display:block}
+#connect h3{margin-top:18px}
+
 /* Workload report */
 .wl-report{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);font-variant-numeric:tabular-nums}
 .wl-report .view-filters{margin:0}

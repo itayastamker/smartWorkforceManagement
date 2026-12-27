@@ -50,6 +50,15 @@ The main manager can also switch to any other person from the account menu at th
 
 <img src="docs/images/phone.png" width="260" alt="A soldier's next shifts on a phone">
 
+## An AI assistant for commanders
+
+A commander can connect the Claude desktop app to the site and ask, in Hebrew, what needs attention, who can replace someone, or what happens if a soldier falls ill. The connection uses the [Model Context Protocol](https://modelcontextprotocol.io).
+
+- **The assistant never changes the schedule.** It prepares a change, tried on a copy of the data. The commander sees the whole effect under "עוזר AI" and approves or rejects it there. If the schedule moved on meanwhile, nothing is saved and the effect is worked out again.
+- **It sees and prepares only what its commander may.** A key belongs to one account, can be limited to questions, expires after 90 days and can be cut off at any time.
+- **Use it only with made-up data for now.** Names, teams and shifts pass through the AI company. Reasons of leave requests, identity numbers and email are not sent.
+- To connect: sign in as a manager, open "עוזר AI", create a key, download the extension and open it in Claude on the same computer.
+
 ## How the scheduling works
 
 - A manager describes a task: dates, hours, how many people at a time, and how long a shift may be. The planner splits it into shifts and assigns people.
@@ -70,6 +79,7 @@ Node.js with its built-in HTTP server and SQLite, HTML rendered on the server, a
 | [`permissions.mjs`](src/permissions.mjs) | What each role may do, and delegation |
 | [`shift-optimizer.mjs`](src/shift-optimizer.mjs), [`schedule-balance.mjs`](src/schedule-balance.mjs) | The planner |
 | [`saved-shifts.mjs`](src/saved-shifts.mjs) | Saves plans, locks past shifts and records changes |
+| [`assistant-tools.mjs`](src/assistant-tools.mjs), [`assistant-changes.mjs`](src/assistant-changes.mjs) | What the AI assistant can ask, and the changes it prepares for approval |
 
 Passwords are hashed with scrypt, session tokens are stored hashed, permissions are checked on the server, and forms are accepted only from the site itself.
 
@@ -87,7 +97,7 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 - Not in use by a real organization, and there is no public hosted version.
 - Hebrew only, and all times are in the Israel time zone.
 - No password recovery and no email. Notices appear only inside the site.
-- Two levels of approval, team manager and main manager. The [requirements](docs/requirements/SRS_EN.md) describe a deeper hierarchy, attachments, templates and an AI assistant, which are not built.
+- Two levels of approval, team manager and main manager. The [requirements](docs/requirements/SRS_EN.md) describe a deeper hierarchy, attachments and templates, which are not built.
 - One server process with one SQLite file. That suits one organization, not many servers.
 
 <div dir="rtl">
@@ -99,5 +109,6 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 - **בלי להתקין כלום:** לוחצים על כפתור Codespaces למעלה ומאשרים. צריך חשבון GitHub חינמי. האתר נפתח אחרי דקה או שתיים.
 - **על המחשב:** מתקינים Node.js 24, מורידים את הפרויקט ומריצים `node demo.mjs`. האתר נפתח בכתובת `http://localhost:3020/login`.
 - **כניסה:** במסך ההתחברות יש כפתור למנהל ראשי, למנהל צוות ולחייל. כל הנתונים בדויים ונבנים מחדש בכל הפעלה.
+- **עוזר AI:** מפקד יכול לחבר את Claude, לשאול על הלוח ולבקש ממנו להכין שינוי. רק אישור של המפקד באתר מבצע אותו.
 
 </div>

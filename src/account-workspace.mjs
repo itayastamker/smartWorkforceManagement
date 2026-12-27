@@ -57,6 +57,13 @@ export function requestAdvice(status,history) {
 }
 
 const hourMs=3600000,dayMs=24*hourMs
+// How long a commander may mark someone as unavailable without a leave request.
+export const urgentDays=3
+// A date and time as a form or an assistant sends it, or null.
+const stampOf=value=>{
+  const [day,time]=String(value||'').trim().split('T'),date=parseDateInput(day),clock=parseTimeInput(time)
+  return date&&clock?date+'T'+clock:null
+}
 const slotKey=shift=>shift.task.id+':'+shift.start+':'+shift.stop
 // Stops an approval whose warning the manager has not confirmed. Nothing of it is saved.
 class Unconfirmed extends Error {}
@@ -160,10 +167,18 @@ export function accountWorkspace(db,clock=Date.now) {
       WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
     db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE m.account_id NOT IN (SELECT account_id FROM workspace_owner) AND p.event_id=? AND (COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND m.team_id=?)").run(event.id,message,event.id,event.team_id)
   }
+  // While a change that someone approved in advance is made, this compares it with what they were shown.
+  let watching=null
+  const shiftRows=()=>db.prepare('SELECT team_id,task_id,title,starts,stops,missing,people FROM saved_shifts ORDER BY starts,task_id,stops').all()
+    .map(row=>({...row,people:JSON.parse(row.people)}))
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
     try {
-      const before=limitBreaks(workspace,{role:'owner'}),result=callback()
+      const rows=watching&&shiftRows(),before=limitBreaks(workspace,{role:'owner'}),result=callback()
+      if(watching&&typeof result!=='string'){
+        const refused=watching(rows,shiftRows())
+        if(refused)throw new Unconfirmed(refused)
+      }
       warnOfBreaks(newsSince(before))
       db.exec('COMMIT')
       return result
@@ -403,6 +418,15 @@ export function accountWorkspace(db,clock=Date.now) {
     plansFor:(name,args)=>shifts.collectPlans(()=>workspace[name](...args)),
     withPlans:(plans,change)=>shifts.withPlans(plans,change),
     teamState:team=>shifts.stateOf(team),
+    // Every saved shift with the ids of its people, to compare the schedule before and after a change.
+    shiftRows,
+    // Makes a change only if "check" accepts what it did to the shifts. It gets the rows before and after, inside the
+    // transaction, and a text that it returns undoes everything.
+    withCheck(check,change) {
+      watching=check
+      try{return change()}
+      finally{watching=null}
+    },
     syncShifts:(actor,action)=>shifts.sync(actor,action),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
@@ -647,8 +671,12 @@ export function accountWorkspace(db,clock=Date.now) {
         WHERE r.status='approved' AND r.start_date<=? AND r.end_date>=?
           AND NOT EXISTS(SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id)
           AND (r.account_id=? OR (?='manager' AND current.team_id=?) OR ?='owner')
-        ORDER BY r.start_date,a.first_name,a.last_name
-      `).all(end,start,id,context.role,context.team?.team_id??null,context.role)
+        UNION ALL SELECT substr(u.leaves_at,1,10),substr(u.returns_at,1,10),u.leaves_at,u.returns_at,u.account_id,t.id,a.first_name,a.last_name,t.name
+        FROM urgent_absences u JOIN accounts a ON a.id=u.account_id JOIN account_memberships m ON m.account_id=u.account_id JOIN account_teams t ON t.id=m.team_id
+        WHERE u.cancelled_at IS NULL AND substr(u.leaves_at,1,10)<=? AND substr(u.returns_at,1,10)>=?
+          AND (u.account_id=? OR (?='manager' AND m.team_id=?) OR ?='owner')
+        ORDER BY 1,7,8
+      `).all(...[1,2].flatMap(()=>[end,start,id,context.role,context.team?.team_id??null,context.role]))
         .map(row=>({...row,starts:Date.parse(row.leaves_at+'Z'),stops:Date.parse(row.returns_at+'Z')}))
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
@@ -891,6 +919,48 @@ export function accountWorkspace(db,clock=Date.now) {
         // An older approval of the same hours must not take the place of the one that is undone.
         if(data.get('undo')==='1')for(let row=known();row;row=known())db.prepare('DELETE FROM exception_approvals WHERE id=?').run(row.id)
         else if(!known())db.prepare('INSERT INTO exception_approvals(account_id,kind,starts,stops,length,actor_id) VALUES (?,?,?,?,?,?)').run(personId,item.kind,item.start,item.stop,item.length,actor)
+      })
+    },
+    // People of these teams who were marked as unavailable and are not back yet.
+    urgentAbsences(context) {
+      return db.prepare(`SELECT u.id,u.account_id,u.leaves_at,u.returns_at,u.created_at,a.first_name,a.last_name,t.name AS team_name,m.team_id
+        FROM urgent_absences u JOIN accounts a ON a.id=u.account_id JOIN account_memberships m ON m.account_id=u.account_id JOIN account_teams t ON t.id=m.team_id
+        WHERE u.cancelled_at IS NULL AND u.returns_at>? AND (?='owner' OR m.team_id=?) ORDER BY u.leaves_at,u.id`)
+        .all(moment(),context.role,context.team?.team_id??null)
+    },
+    // Someone fell ill or cannot come. It is planned like an approved leave, for a short time and without a request.
+    markAway(actor,context,data) {
+      if(!rights.read(actor).includes('away'))return 'אין הרשאה לסמן חייל כלא זמין.'
+      const id=data.get('person'),person=this.roster(context).find(person=>person.id===id&&person.team_id!==null)
+      if(!person||id===actor)return 'יש לבחור אדם מהצוות שלך.'
+      const now=moment(),[leaves,returns]=['from','until'].map(name=>stampOf(data.get(name)))
+      if(!leaves||!returns)return 'יש להזין מתי אי־הזמינות מתחילה ומתי היא מסתיימת.'
+      const from=leaves<now?now:leaves
+      if(returns<=from)return 'הסיום צריך להיות אחרי ההתחלה, ואחרי השעה הנוכחית.'
+      if(Date.parse(returns+'Z')-Date.parse(from+'Z')>urgentDays*dayMs)return `אפשר לסמן עד ${urgentDays} ימים. להיעדרות ארוכה יותר צריך בקשת יציאה.`
+      return reschedule(actor,'leave',()=>{
+        const row={account_id:id,leaves_at:from,returns_at:closing(returns)}
+        if(this.approvedAbsences(id,{role:'employee'},from.slice(0,10),row.returns_at.slice(0,10)).some(other=>other.leaves_at<row.returns_at&&other.returns_at>from))
+          return `${nameOf(id)} כבר בהיעדרות בחלק מהזמן הזה.`
+        const blocked=activityDuring(row)
+        if(blocked)return blocked
+        db.prepare('INSERT INTO urgent_absences(account_id,leaves_at,returns_at,actor_id) VALUES (?,?,?,?)').run(id,from,row.returns_at,actor)
+        declineInvites(row)
+        const by=nameOf(actor),when=timesOf(from,row.returns_at)
+        alert.run(id,person.team_id,`סומנת כלא זמין על ידי ${by} · ${when}`)
+        for(const other of new Set([managerFor.get(person.team_id)?.account_id,owner.get()?.account_id]))
+          if(other&&other!==actor&&other!==id)alert.run(other,person.team_id,`${nameOf(id)} סומן כלא זמין על ידי ${by} · ${when}`)
+      })
+    },
+    // Ends it now, or takes it back when it has not started. The hours that passed stay on record.
+    endAway(actor,context,data) {
+      if(!rights.read(actor).includes('away'))return 'אין הרשאה לעדכן את הזמינות.'
+      return reschedule(actor,'leave',()=>{
+        const row=this.urgentAbsences(context).find(row=>row.id===Number(data.get('absence'))),now=moment()
+        if(!row)return 'הסימון כבר הסתיים.'
+        if(row.leaves_at<now)db.prepare('UPDATE urgent_absences SET returns_at=? WHERE id=?').run(closing(now),row.id)
+        else db.prepare('UPDATE urgent_absences SET cancelled_at=CURRENT_TIMESTAMP WHERE id=?').run(row.id)
+        alert.run(row.account_id,row.team_id,`סומנת שוב כזמין על ידי ${nameOf(actor)}`)
       })
     },
     // Hours in which someone was taken off a shift. For planning they are not available then.
