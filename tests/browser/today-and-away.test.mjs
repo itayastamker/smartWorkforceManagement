@@ -90,6 +90,17 @@ test('the home page counts who is away today and a dot in the calendar tells who
   await page.locator('h1').click()
   await note.waitFor({state:'hidden'})
 
+  // The week table marks the same shifts as the days below it, with the same notes.
+  await page.goto(origin+'/calendar')
+  const blocks=page.locator('.week-bars [data-away]')
+  assert.ok(await blocks.count()>0)
+  assert.equal(await blocks.count(),await page.locator('.away-dot').count())
+  await blocks.first().hover()
+  await note.waitFor()
+  assert.match(await note.innerText(),/סיבה לדוגמה 1/)
+  await page.mouse.move(2,2)
+  await note.waitFor({state:'hidden'})
+
   // A shift of one hour is too short for names, so it says how many people are in it.
   await page.evaluate(async fields=>{await fetch('/tasks',{method:'POST',body:new URLSearchParams(fields)})},
     {title:'קצרה',team:1,mode:'daily',start:day(1),end:day(1),fromTime:'10:00',toTime:'11:00',headcount:2,durationMode:'automatic'})
@@ -112,5 +123,23 @@ test('the home page counts who is away today and a dot in the calendar tells who
     }))
     assert.deepEqual(cut,[],`cut at ${width}px`)
   }
+
+  // The assistant is connected one step at a time, and the settings fold away once it has asked something.
+  await page.goto(origin+'/assistant')
+  const current=page.locator('.assistant-steps [aria-current]')
+  assert.match(await current.innerText(),/התקנה/)
+  await page.getByRole('link',{name:'התקנתי, אפשר להמשיך'}).click()
+  await page.getByRole('button',{name:'יצירת מפתח'}).click()
+  await page.getByRole('button',{name:'העתקת המפתח'}).waitFor()
+  const key=await page.locator('[data-invite-code]').inputValue()
+  await page.getByRole('link',{name:'הדבקתי, אפשר להמשיך'}).click()
+  assert.match(await current.innerText(),/שאלה ראשונה/)
+  const answer=await fetch(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',authorization:'Bearer '+key},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})})
+  assert.equal(answer.status,200)
+  await page.getByRole('link',{name:'שאלתי, לבדוק שוב'}).click()
+  await page.getByText('אין הצעות שמחכות לך').waitFor()
+  assert.equal(await page.locator('.assistant-steps').count(),0)
+  assert.equal(await page.locator('#connect').getAttribute('open'),null)
   assert.deepEqual(problems,[])
 })

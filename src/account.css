@@ -342,6 +342,13 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .week-bars i{position:absolute;inset-block:0;inset-inline-start:var(--from);width:calc(var(--span) - 1px);border-radius:3px;background:color-mix(in srgb,var(--tone) 38%,var(--surface));container-type:inline-size;font-style:normal}
 .week-bars .is-open{border:1px dashed var(--tone);background:none}
 .week-bars .has-gap{background:var(--bad)}
+/* The same dot as in the day below, on the shifts of a team that has someone away. */
+.week-bars [data-away]::after{content:"";position:absolute;inset:0;margin:auto;width:min(5px,70cqw);aspect-ratio:1;border-radius:50%;background:var(--ink);opacity:.75}
+.week-bars .has-gap[data-away]::after{inset:1px auto auto 1px;margin:0;width:min(4px,70cqw);background:#fff;opacity:1}
+/* The number moves a little, so that the dot does not touch it. */
+.week-bars .has-gap[data-away] b{padding-left:4px}
+[data-theme=dark] .week-bars .has-gap[data-away]::after{background:#3a0b13}
+.week-bars [data-away].is-open::after{display:none}
 .week-bars b{display:none;color:#fff;font-size:.7rem;font-weight:600;line-height:15px;text-align:center}
 [data-theme=dark] .week-bars b{color:#3a0b13}
 @container (min-width:10px){.week-bars b{display:block}}
@@ -730,7 +737,6 @@ dd{margin:0;overflow-wrap:anywhere}
 .assistant-changes,.change-rows,.change-facts,.assistant-keys{display:grid;gap:10px;margin:0;padding:0;list-style:none}
 .assistant-changes{gap:14px}
 [aria-labelledby=assistant-waiting]{margin-block:20px}
-#connect{margin-top:28px}
 #connect h3{margin-block:20px 10px}
 .assistant-change{margin:0;display:grid;gap:12px;overflow-wrap:anywhere;scroll-margin-top:80px}
 .assistant-change:target{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
@@ -739,15 +745,49 @@ dd{margin:0;overflow-wrap:anywhere}
 .assistant-change .controls .muted{margin-inline-start:auto}
 .workspace-main .assistant-change>details>summary{padding-inline:0;border:0;background:none;color:var(--accent)}
 .workspace-main section>h2{margin-bottom:12px}
+/* Several suggestions: the buttons stand beside each one, so that more of them fit on the screen. */
+@media(min-width:1000px){
+  .assistant-change.is-short{grid-template-columns:minmax(0,1fr) auto;gap:10px 24px}
+  .is-short>:not(.controls){grid-column:1}
+  .is-short>.controls{grid-column:2;grid-row:1/span 3;align-self:center;max-width:210px;margin:0}
+  .is-short>.controls .muted{flex-basis:100%;margin:0;font-size:.88rem}
+}
+/* The page itself starts with the suggestions, so the alert about them is not repeated above. */
+body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
 .change-facts{display:flex;flex-wrap:wrap;gap:8px}
 .change-facts li{padding:5px 12px;border-radius:var(--radius-s);background:var(--sunken)}
 .change-facts li.is-worse{background:var(--bad-soft);color:var(--bad-ink)}
 .change-rows li{padding-inline-start:12px;border-inline-start:3px solid var(--line-strong)}
 .assistant-change details .change-rows{margin-top:10px}
-.assistant-steps{display:grid;gap:16px;margin:12px 0;padding-inline-start:22px}
-.assistant-key-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:8px}
-.assistant-steps [data-invite-code]{font-family:ui-monospace,monospace}
-.assistant-steps [role=status]{margin-top:12px}
+.assistant-intro{max-width:84ch;margin:0 0 18px;font-size:1.05rem}
+.assistant-privacy{margin:18px 4px 0;color:var(--muted);font-size:.88rem}
+.assistant-examples{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0;padding:0;list-style:none}
+.assistant-examples li{padding:6px 14px;border-radius:18px;background:var(--accent-soft);color:var(--accent-ink)}
+.workspace-main .assistant-start{padding:22px 24px}
+/* The steps are a line of names. Only the current one is open below it. */
+.assistant-steps{display:flex;gap:10px;margin:0;padding:0;list-style:none;counter-reset:step}
+.assistant-steps li{flex:1;display:flex;align-items:center;gap:9px;padding-top:11px;border-top:3px solid var(--line);color:var(--muted);counter-increment:step}
+.assistant-steps li::before{content:counter(step);display:grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;background:var(--sunken);font-size:.88rem;font-weight:600}
+.assistant-steps [aria-current]{border-color:var(--accent);color:var(--ink);font-weight:600}
+.assistant-steps [aria-current]::before{background:var(--accent);color:var(--on-accent)}
+.assistant-steps .is-done{border-color:var(--good)}
+.assistant-steps .is-done::before{content:"✓";background:var(--good-soft);color:var(--good-ink)}
+.assistant-step{display:grid;gap:14px;justify-items:start;padding:22px 0 4px}
+#connect .assistant-step h3{margin:0;font-size:1.15rem}
+.assistant-actions{display:grid;gap:8px;max-width:68ch;margin:0;padding-inline-start:22px}
+.assistant-actions li::marker{color:var(--accent);font-weight:600}
+.assistant-step p{max-width:64ch;margin:0}
+.assistant-step .controls,.assistant-settings .controls{margin:0}
+.workspace-main :is(.assistant-step,.assistant-more,.assistant-settings,.assistant-key-form) details>summary,.workspace-main .assistant-more>summary{padding-inline:0;border:0;background:none;color:var(--accent);font-weight:500}
+.assistant-more{margin-top:14px;padding-top:8px;border-top:1px solid var(--line)}
+.workspace-main .assistant-settings{padding:0 20px}
+.workspace-main .assistant-settings>summary{justify-content:flex-start;width:100%;padding:14px 0;border:0;background:none}
+.assistant-settings[open]{padding-bottom:16px!important}
+.assistant-key-form{display:grid;justify-items:start;gap:8px;margin:0}
+.assistant-key-form details>div{display:flex;flex-wrap:wrap;gap:12px}
+.assistant-key{display:grid;justify-items:start;gap:10px;width:100%;max-width:560px;padding:14px 16px;border-radius:var(--radius-s);background:var(--accent-soft)}
+.assistant-key label{width:100%}
+.assistant-key [data-invite-code]{width:100%;text-align:left;font-family:ui-monospace,monospace}
 .assistant-keys li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding-block:10px;border-top:1px solid var(--line)}
 .assistant-keys small{display:block}
 #connect h3{margin-top:18px}

@@ -57,7 +57,7 @@ A commander can connect the Claude desktop app to the site and ask, in Hebrew, w
 - **The assistant never changes the schedule.** It prepares a change, tried on a copy of the data. The commander sees the whole effect under "עוזר AI" and approves or rejects it there. If the schedule moved on meanwhile, nothing is saved and the effect is worked out again.
 - **It sees and prepares only what its commander may.** A key belongs to one account, can be limited to questions, expires after 90 days and can be cut off at any time.
 - **Use it only with made-up data for now.** Names, teams and shifts pass through the AI company. Reasons of leave requests, identity numbers and email are not sent.
-- To connect: sign in as a manager, open "עוזר AI", create a key, download the extension and open it in Claude on the same computer.
+- To connect: sign in as a manager and open "עוזר AI". The page leads through three steps: open the extension in Claude on the same computer, create a key and paste it there, and ask a first question. The conversation is in the Claude app. The site only shows what waits for approval.
 
 ## How the scheduling works
 

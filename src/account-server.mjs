@@ -1074,7 +1074,7 @@ function renderWorkspace(view,account,context,params) {
   if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
   if(view==='assistant')return renderAssistant({changes:changes.list(account.id),keys:assistantKey.list(account.id),away:workspace.urgentAbsences(context),now:workspace.moment(),
-    mayMark:context.rights.includes('away'),issued:account.assistantKey,preview:account.preview,site:account.site,done:params?.get('done')})
+    mayMark:context.rights.includes('away'),issued:account.assistantKey,preview:account.preview,site:account.site,done:params?.get('done'),step:Number(params?.get('step')),failed:account.assistantFailed})
   if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)
   if(view==='profile'){
@@ -1479,6 +1479,7 @@ async function handle(req,res,url,sessionHash,session) {
         if(path==='/assistant/keys/revoke')return redirect(res,'/assistant'+(assistantKey.revoke(account.id,data.get('key'))?'?done=revoked#connect':''))
         const made=assistantKey.create(account.id,data.get('label')||'',data.get('scope')==='prepare',account.space||null)
         account.assistantKey=made.token
+        account.assistantFailed=Boolean(made.error)
         return respond(res,made.error?400:200,view,made.error||'',account)
       }
       if(path==='/workload/replan'){

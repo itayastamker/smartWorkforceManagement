@@ -155,7 +155,7 @@ for(const day of document.querySelectorAll('.day-line')){
   }
 }
 // The note of who is away opens beside its dot: while the mouse is on it, or until the next click or tap.
-const awayMarks='[popovertarget^="away-"]'
+const awayMarks='[popovertarget^="away-"]',awayBlocks='.week-bars [data-away]'
 if(document.querySelector(awayMarks)){
   let opened=null,pinned=false,timer
   const close=()=>{
@@ -169,7 +169,7 @@ if(document.querySelector(awayMarks)){
   const show=mark=>{
     if(opened?.mark===mark)return
     close()
-    const note=document.getElementById(mark.getAttribute('popovertarget'))
+    const note=document.getElementById(mark.dataset.away||mark.getAttribute('popovertarget'))
     note.showPopover()
     const at=mark.getBoundingClientRect(),{width,height}=note.getBoundingClientRect(),gap=4,edge=8
     const left=Math.min(Math.max(edge,at.left+at.width/2-width/2),document.documentElement.clientWidth-width-edge)
@@ -181,7 +181,7 @@ if(document.querySelector(awayMarks)){
   // The mouse may cross from the dot to the note, to follow the link in it.
   document.addEventListener('pointerover',event=>{
     if(event.pointerType!=='mouse')return
-    const mark=event.target.closest?.(awayMarks)
+    const mark=event.target.closest?.(awayMarks+','+awayBlocks)
     if(mark){
       clearTimeout(timer)
       if(!pinned&&opened?.mark!==mark)timer=setTimeout(()=>show(mark),90)
@@ -643,9 +643,9 @@ if(codeField&&copyCode){
     codeField.select()
     try{
       await navigator.clipboard.writeText(codeField.value)
-      copyCode.textContent='הקוד הועתק'
+      copyCode.textContent='הועתק'
     }catch{
-      copyCode.textContent='הקוד מסומן להעתקה ידנית'
+      copyCode.textContent='מסומן להעתקה ידנית'
     }
   }
 }
