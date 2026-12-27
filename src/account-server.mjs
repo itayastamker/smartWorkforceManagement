@@ -58,6 +58,10 @@ function rateLimited(key) {
   return count > 12
 }
 
+// Saving takes a while on a slow disk. When a whole team joins together, pages of other people open between one save and the next.
+let saves=Promise.resolve()
+const turnToSave=()=>saves=saves.then(()=>new Promise(resolve=>setImmediate(resolve)))
+
 // The Codespaces proxy may pass on its public address or replace it with localhost, separately in Host and in Origin.
 const fromForwarded=req=>Boolean(forwarded)&&['https://'+forwarded,`http://localhost:${port}`].includes(req.headers.origin)
 
@@ -1598,12 +1602,14 @@ async function handle(req,res,url,sessionHash,session) {
     if(pilot&&(path==='/register'||path==='/join')){
       if(password.length<12||password.length>128)return respond(res,400,view,'הסיסמה צריכה לכלול 12 עד 128 תווים.',null,retry)
       const salt=randomBytes(16).toString('hex'),verifier=(await derive(password,salt,64)).toString('hex')
+      await turnToSave()
       const result=pilot.register({username:key,salt,verifier,teamName:data.get('teamName')?.trim(),
         code:path==='/join'?data.get('code')||'':null,samples:data.has('samples'),
         today:calendarPeriod().current.toISOString().slice(0,10)})
       if(result.error)return respond(res,400,view,result.error,null,retry)
       // A short plan is ready at once. A longer one goes on while the new member looks around.
       if(result.joined)await Promise.race([handlerFor(result.joined).planJoined(),new Promise(resolve=>setTimeout(resolve,700))])
+      await turnToSave()
       return createSession(res,result.id)
     }
     if(path==='/register'){
