@@ -36,8 +36,8 @@ Every start builds a new database around today's date, so you can change anythin
 
 ## A five minute tour
 
-1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them.
-2. **"בקשות ואישורים" (requests).** Each team shows the requests that wait for a decision. Hila's was recommended by the team manager, but the page warns that three evening shifts would stay open. Approving it anyway takes a second confirmation.
+1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them. A small dot marks approved leave in that team at that time, and says who, when and why.
+2. **"בקשות ואישורים" (requests).** The page counts the requests that wait for a decision and shows each as a card, by team. Approved ones are folded below. Hila's was recommended by the team manager, but the page warns that three evening shifts would stay open. Approving it anyway takes a second confirmation.
 3. **"חלוקת עומסים" (workload).** Average, lowest and highest hours in each team. Open a team to see each person.
 4. **Sign out, then team manager, "בקשות ואישורים".** Tamar asks for leave. The page works out what would happen to the schedule and names the replacements. Recommend it, and it moves to the main manager.
 5. **Soldier, on a phone-sized window.** The next shifts, an invitation that waits for an answer, and a form for a new request.
