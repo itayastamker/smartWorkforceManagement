@@ -353,9 +353,14 @@ test('leave requests are divided by team, with the nearest departure first', {ti
 
   const teams=await page('/requests')
   assert.deepEqual([...teams.matchAll(/id="request-team-(\d)"/g)].map(match=>match[1]),['2','1'])
-  assert.deepEqual(order(teams),[4,7,8,9,10,11,5,3,2,1,6])
-  assert.match(teams,/ועוד 20, לכל הבקשות של הצוות/)
-  assert.match(teams,/26 בקשות מחכות לך/)
+  assert.deepEqual(order(teams),[4,7,8,9,10,11,3,2,1,5,6])
+  assert.match(teams,/ועוד 20 בקשות שמחכות, לכל הבקשות של הצוות/)
+  // Everything that waits is counted on top and in the menu, and what is already approved is folded apart from it.
+  assert.match(teams,/<strong>29<\/strong><div><h2>בקשות מחכות לאישור שלך/)
+  assert.match(teams,/Beta · 26</)
+  assert.match(teams,/<span[^>]*>בקשות ואישורים<\/span> <em>29<\/em>/)
+  assert.match(teams,/<details class="panel request-past"><summary>מאושרות, עוד לא הסתיימו · 1</)
+  assert.match(await page('/requests?filter=approved'),/<strong>29<\/strong>[\s\S]*<details class="panel request-past" open><summary>מאושרות/)
   // The recommendation shows in the row, before anything is opened.
   const summary=id=>teams.split(`id="request-${id}"`)[1].split('</summary>')[0]
   assert.match(summary(4),/request-advice".*מומלץ לאשר<\/strong> <span>Manager Synthetic/)
