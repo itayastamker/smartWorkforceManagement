@@ -38,3 +38,20 @@ Code that changes the roster, tasks, leave or events outside `accountWorkspace` 
 - The role stays `owner`, so access to all other teams is unchanged. The roster leaves the owner out, so the planner never assigns them.
 - Requests in that team need one decision, by the owner or by a deputy with the right. Other teams keep both steps.
 - Handing the team over or archiving it ends the membership. The owner never becomes an employee.
+
+## Exceptions in the workload
+
+- `src/workload-exceptions.mjs` finds what the top of the workload page shows. Only people who stand out are listed.
+- Passed limits, from now on: a stretch over the usual limit of the team, standby included, and less than 8 hours of rest between active shifts.
+- Far above the team, over one week back and two ahead: at least 1.5 times the middle of the team in active or active night hours, more than one whole shift above it, and at least 4 hours above it for every week the team has shifts in. Standby with sleep is not active work here. People are compared only inside their own team.
+- When a change makes someone pass a limit, the team manager gets a notice once. In a team without a manager it goes to the main manager.
+- `src/exception-solutions.mjs` offers ways out to whoever may change shifts: hand a shift over, trade shifts, or keep the limit and leave a place open. An answer never makes another person an exception. The commander sees the effect first, and the change is saved only if it is still the one that was shown. It stays as a manual choice.
+- A passed limit waits for the decision of whoever may change shifts. Without a decision the schedule stays as planned. People far above their team are information only.
+- Approving (`exception_approvals`) changes nothing in the schedule. It covers the same person and hours until the stretch gets longer or the rest gets shorter, and it can be undone.
+- Not approving takes the person off as few shifts as possible and leaves the places empty. `shift_refusals` keeps automatic planning from putting them back in those hours, without treating them as on leave. Choosing them by hand for that shift removes the refusal. The empty places are listed first on the workload page, with people who can take them without a new exception.
+- One approval covers one exception. Another one of the same person that touches the same hours has to be decided on.
+- A shift with a manual choice keeps its hours, with the rest of that task's day, whatever is planned again. Places that a manual choice leaves empty do not make the planner look for other hours or move other people.
+- A manual choice in the schedule that causes a new exception, or an open place in another shift, is shown first and saved only after a confirmation.
+- A new plan for a rotation tries the same ways to fill its places as a known plan, and then passes shifts on between people to leave fewer stretches over the usual limit. "Plan again" moves people only for a real gain: fewer open places, then fewer such stretches, then a clearly more even division (`worthMoving`). Otherwise the schedule stays as it is.
+- Every action that needs a plan runs in `perform` (`src/account-server.mjs`): the plan is made by a worker on a copy of the database, and the action then runs here with it. If the schedule changed on the way the plan is made again, and after three tries it is made on the main thread.
+- "Plan again" runs in the background, once at a time for each team. The page shows that it is running and then the result. If the team's schedule changed meanwhile, nothing is saved and the page says so.

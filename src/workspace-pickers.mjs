@@ -282,7 +282,7 @@ document.querySelectorAll('[data-filter-list]').forEach(list=>{
   input.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault()})
   filter()
 })
-const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps')
+const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps, #solutions')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
   if(error)(workspaceDialog.querySelector('.shift-edit-options, form')||workspaceDialog.firstElementChild).before(error)
@@ -617,4 +617,38 @@ if(askedRequest&&location.pathname==='/requests'){
     for(let part=card.querySelector('.request-card');part;part=part.parentElement?.closest('details'))part.open=true
     card.scrollIntoView({block:'center'})
   }else if(!new URLSearchParams(location.search).has('open'))location.replace('/requests?open='+askedRequest+location.hash)
+}
+
+// A press is one action, also when saving takes a while.
+document.addEventListener('submit',event=>{
+  const form=event.target
+  if(event.defaultPrevented||form.method!=='post')return
+  if(form.dataset.sent)return event.preventDefault()
+  form.dataset.sent='1'
+  setTimeout(()=>{
+    if(!form.dataset.sent)return
+    const wait=document.createElement('p')
+    wait.className='form-wait'
+    wait.setAttribute('role','status')
+    wait.textContent='שומרים. אם צריך לתכנן משמרות, זה יכול לקחת כמה שניות.'
+    form.append(wait)
+  },1000)
+})
+window.addEventListener('pageshow',()=>{
+  for(const form of document.querySelectorAll('form[data-sent]')){
+    delete form.dataset.sent
+    form.querySelector('.form-wait')?.remove()
+  }
+})
+
+const replanning=document.querySelector('[data-replanning]')
+if(replanning){
+  const ask=async()=>{
+    try{
+      const answer=await fetch('/workload/replanning?id='+encodeURIComponent(replanning.dataset.replanning))
+      if(answer.ok&&!(await answer.json()).running)return window.location.reload()
+    }catch{}
+    setTimeout(ask,1000)
+  }
+  setTimeout(ask,1000)
 }

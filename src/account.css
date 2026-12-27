@@ -652,6 +652,27 @@ dd{margin:0;overflow-wrap:anywhere}
 .wl-stats>div+div{border-inline-start:1px solid var(--line)}
 .wl-stats dd{font-size:1.7rem;font-weight:600;line-height:1.3}
 .wl-stats dd small{color:var(--muted);font-size:.88rem;font-weight:400}
+.workload-exceptions{margin:0;padding:16px 20px}
+.exceptions-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.workload-exceptions h3{margin:14px 0 6px;font-size:.94rem}
+.workload-exceptions h3.bad{color:var(--bad-ink)}
+.workload-exceptions h3.warn{color:var(--warn-ink)}
+.workload-exceptions ul{display:grid;gap:8px;margin:0 0 8px;padding:0;list-style:none}
+.workload-exceptions li{display:grid;grid-template-columns:11rem minmax(0,1fr) auto;align-items:center;gap:6px 18px;padding:11px 14px;border-radius:var(--radius-s)}
+.workload-exceptions li.bad{background:var(--bad-soft)}
+.workload-exceptions li.warn{background:var(--warn-soft)}
+.workload-exceptions li.approved{background:var(--sunken)}
+.workload-exceptions li.open-place{border:2px dashed var(--bad)}
+.workload-exceptions h3.open-place{color:var(--bad-ink)}
+.workload-exceptions details{margin-top:12px}
+.workload-exceptions details>:not(summary){margin-inline:12px;margin-bottom:12px}
+.exception-who{display:grid;justify-items:start;gap:3px;overflow-wrap:anywhere}
+.exception-what{display:grid}
+.exception-actions{display:flex;flex-wrap:wrap;gap:8px}
+.solution-list,.solution-list ul{display:grid;gap:12px;margin:0;padding:0;list-style:none}
+.solution-list>li{padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius-s)}
+.solution-list ul{gap:8px;margin:8px 0}
+.solution-list table{margin:8px 0}
 .wl-results{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
 .wl-heading{justify-content:space-between}
 .wl-empty{color:var(--muted)}
@@ -870,6 +891,8 @@ dd{margin:0;overflow-wrap:anywhere}
   .shift-dialog,.task-editor-dialog,#access-dialog{padding-inline:16px}
   .shift-dialog-heading,.task-editor-heading,.access-heading,.dialog-actions{margin-inline:-16px;padding-inline:16px}
   .dialog-actions .primary{flex:1}
+  .workload-exceptions li{grid-template-columns:minmax(0,1fr)}
+  .exception-who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
   .wl-stats>div{padding:11px 12px}
   .wl-stats dt{font-size:.82rem}
   .wl-stats dd{font-size:1.25rem}
@@ -897,3 +920,9 @@ dd{margin:0;overflow-wrap:anywhere}
   .authority-bar span{font-size:.84rem}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.shift-edit-options .warn{background:var(--warn-soft);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px}
+.shift-edit-options .warn p{margin:0 0 12px;color:var(--ink)}
+.planning{display:inline-block;width:14px;height:14px;margin-inline-end:10px;vertical-align:-2px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:planning 1s linear infinite}
+@keyframes planning{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.planning{animation:none}}
+.form-wait{flex-basis:100%;margin:8px 0 0;color:var(--muted)}

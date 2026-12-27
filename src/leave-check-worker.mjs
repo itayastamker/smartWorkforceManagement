@@ -19,11 +19,17 @@ function copyOf(path) {
   return db
 }
 
-parentPort.on('message',({path,ids,now})=>{
+// Runs a change on the copy, for the plans it needs. Its own answer comes when it is made on the real database.
+function plansFor(workspace,{name,args}) {
+  return workspace.plansFor(name,args.map(value=>value?.form===undefined?value:new URLSearchParams(value.form)))
+}
+
+parentPort.on('message',({path,ids,change,now})=>{
   let db
   try{
     db=copyOf(path)
-    parentPort.postMessage({answer:accountWorkspace(db,()=>now).checkLeaves(ids)})
+    const workspace=accountWorkspace(db,()=>now)
+    parentPort.postMessage({answer:change?plansFor(workspace,change):workspace.checkLeaves(ids)})
   }catch(error){
     parentPort.postMessage({error:error.message})
   }finally{db?.close()}

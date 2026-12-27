@@ -6,7 +6,7 @@ const most=Math.max(1,Math.min(3,availableParallelism()-1))
 const idle=[],queue=[],busy=new Map()
 let threads=0
 function assign() {
-  while(queue.length&&(idle.length||threads<most)){
+  while(queue.length&&(idle.length||threads<most+(queue[0].message.change?1:0))){
     const thread=idle.pop()||start()
     thread.job=queue.shift()
     busy.set(thread.job,thread)
@@ -40,10 +40,9 @@ function start() {
   worker.on('exit',()=>stopped(Error('The leave check stopped')))
   return thread
 }
-// What approving these requests together would do, worked out on a copy of the database in memory.
-export function checkLeaves(path,ids,now,{first=false,signal}={}) {
+function send(message,{first=false,signal}={}) {
   return new Promise((resolve,reject)=>{
-    const job={message:{path,ids,now},resolve,reject}
+    const job={message,resolve,reject}
     queue[first?'unshift':'push'](job)
     signal?.addEventListener('abort',()=>{
       if(queue.includes(job))queue.splice(queue.indexOf(job),1)
@@ -53,6 +52,11 @@ export function checkLeaves(path,ids,now,{first=false,signal}={}) {
     assign()
   })
 }
+// What approving these requests together would do, worked out on a copy of the database in memory.
+export const checkLeaves=(path,ids,now,options)=>send({path,ids,now},options)
+// The plans that a change needs. "name" is the workspace method that makes it. Someone waits for these, so they have a
+// thread to themselves when the leave checks use all the others.
+export const plansAhead=(path,{name,args},now)=>send({path,now,change:{name,args:args.map(value=>value instanceof URLSearchParams?{form:String(value)}:value)}},{first:true})
 
 // Keeps the answers of a workspace ready.
 export function leaveChecks(db,workspace) {

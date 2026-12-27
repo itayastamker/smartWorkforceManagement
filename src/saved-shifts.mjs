@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { stretchesOf } from './duty-stretch.mjs'
-import { checkPlan, PlanRefused } from './plan-check.mjs'
-import { openCost, planShifts } from './shift-optimizer.mjs'
+import { checkPlan, PlanMissing, PlanRefused } from './plan-check.mjs'
+import { openCost, planShifts, ratePlan, worthMoving } from './shift-optimizer.mjs'
 import { absenceSpan, allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool, stretchLimits } from './workspace-calendar.mjs'
 
 // Schedule times are local wall-clock values stored as if they were UTC.
@@ -70,36 +70,82 @@ export function savedShifts(db,workspace,clock) {
   // Shifts that have started keep their recorded people. Only later shifts are planned.
   // They keep the people they have now unless a rule, an open place or a real difference in load needs a change.
   // With "fresh", the shifts of that team are planned as if nobody had seen them yet. "again" plans a team around the
-  // shifts people know, also when nothing it depends on has changed.
-  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null,again=null) {
+  // shifts people know, also when nothing it depends on has changed. "kept" leaves a team exactly as it is saved.
+  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null,again=null,kept=null) {
     const inputs=planInputs(overrides,released,fresh)
     if(!inputs)return []
     // A team whose tasks, people, leave, activities and manual choices are the same keeps its saved shifts exactly.
     const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
-    const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&team!==again&&saved.get(team)===digest).map(([team])=>team))
+    const same=new Set([...digests].filter(([team,digest])=>team===kept||team!==fresh&&team!==again&&saved.get(team)===digest).map(([team])=>team))
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
     // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
     const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
     const settings={...rest.pop(),retasked}
-    return [...changed.length?planOnce(digests,changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
+    return [...changed.length?planOnce(changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+  }
+  // Planning a team again. People keep the schedule they know unless another plan is worth moving them for: first a plan
+  // around the shifts they have, then one from the start.
+  function replanned(team) {
+    const inputs=planInputs(workspace.shiftOverrides(everything)),of=rows=>rows.filter(row=>row.team_id===team)
+    if(!inputs)return []
+    const tasks=of(inputs[0]),ids=new Set(tasks.map(task=>task.id)),limits=stretchLimits(tasks)
+    const locked=inputs[6].filter(row=>ids.has(row.task_id)),recent=inputs[6].filter(row=>row.team_id===team&&row.stops>now()-2*dayMs)
+    const passed=shifts=>{
+      if(!limits)return 0
+      const mine=new Map(),book=(id,item)=>mine.set(id,[...mine.get(id)||[],item])
+      for(const row of recent)for(const id of row.people)book(id,{start:row.starts,stop:row.stops})
+      for(const shift of shifts)for(const {id} of shift.people)book(id,shift)
+      return [...mine.values()].flatMap(items=>stretchesOf(items,limits.least)).filter(({start,stop})=>stop-start>limits.longest).length
+    }
+    const rate=plan=>{
+      const own=plan.filter(shift=>shift.task.team_id===team)
+      return ratePlan(own,passed(own),{tasks,people:of(inputs[1]),absences:inputs[2],locked})
+    }
+    let best=plan(),rating=rate(best)
+    for(const make of [()=>plan(undefined,null,null,team),()=>plan(undefined,null,team)]){
+      // Nothing could be better enough.
+      if(!worthMoving({open:0,passed:0,uneven:0},rating))break
+      const other=make(),found=rate(other)
+      if(worthMoving(found,rating)){best=other;rating=found}
+    }
+    return best
   }
   // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
   const prepared=new Map()
-  let latest=null
-  function planOnce(digests,tasks,people,rest) {
-    const [,end,,,locked,previous,{settled,retasked}]=rest
+  let latest=null,made=null,ready=null
+  // Runs a change and returns the plans it needed, for "withPlans" on the real database.
+  function collectPlans(change) {
+    made=[]
+    try{change();return made}
+    finally{made=null}
+  }
+  // Runs a change with plans made in advance. If it needs any other plan it stops with PlanMissing.
+  function withPlans(plans,change) {
+    ready=plans
+    try{return change()}
+    finally{ready=null}
+  }
+  function planOnce(tasks,people,rest) {
+    const [absences,end,overrides,events,locked,previous,{settled,retasked,fixed}]=rest
+    // The moment someone joined is rounded, because the same change on a copy of the database is made some seconds earlier.
+    const digests=digestsOf([tasks,people.map(person=>({...person,joined:person.joined&&Math.floor(person.joined/600000)})),absences,end,overrides,events])
     const teams=new Set(tasks.map(task=>task.team_id)),members=new Set(people.filter(person=>teams.has(person.team_id)).map(person=>person.id))
     const mine=rows=>rows.filter(row=>teams.has(row.team_id)||row.people.some(id=>members.has(id)))
       .map(({task_id,starts,stops,people,missing,manual})=>[task_id,starts,stops,people,missing,manual])
-    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),end,settled,mine(locked),mine(previous)])).digest('hex')
-    const known=[...prepared.values()].find(plan=>plan.key===key)
+    // Only what concerns these teams, so that a change in another team leaves the plan good.
+    const own=new Set(tasks.map(task=>String(task.id))),hours=[...fixed].filter(([key])=>own.has(key.split(':')[0]))
+    const last=tasks.reduce((latest,task)=>task.end_date>latest?task.end_date:latest,''),until=last<end?last:end
+    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),until,settled,mine(locked),mine(previous),hours])).digest('hex')
+    const known=[...ready||[],...prepared.values()].find(plan=>plan.key===key)
     if(known){
       const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
       return known.shifts.map(shift=>({...shift,task:byTask.get(shift.task),people:shift.people.map(id=>byId.get(id))}))
     }
+    if(ready)throw new PlanMissing('A plan is missing')
     const planned=planShifts(tasks,people,...rest)
     latest={key,shifts:planned.map(shift=>({...shift,task:shift.task.id,people:shift.people.map(person=>person.id)}))}
+    made?.push(latest)
     return planned
   }
   // The schedule of a team and everything it was planned from. As long as this is the same, so is any plan made from it.
@@ -149,9 +195,32 @@ export function savedShifts(db,workspace,clock) {
       .all().map(row=>[row.account_id,localNow(Date.parse(row.at.replace(' ','T')+'Z'))]))
     const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
       .filter(row=>keyOf(row)!==released&&row.team_id!==fresh)
+    const fixed=fixedHours(tasks,[...overrides.map(keyOf),...released?[released]:[]])
     return [tasks,workspace.roster(everything).map(person=>({...person,joined:joined.get(person.id)})),
-      workspace.approvedAbsences(null,everything,first,last),last,overrides,
-      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment),soon:moment+dayMs}]
+      [...workspace.approvedAbsences(null,everything,first,last),...workspace.refusals()],last,overrides,
+      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment),soon:moment+dayMs,fixed}]
+  }
+  // A manual choice belongs to one shift, so the task keeps its hours on that day whatever else is planned again.
+  // Tasks that hand people on to each other keep them together.
+  function fixedHours(tasks,chosen) {
+    const byId=new Map(tasks.map(task=>[task.id,task])),links=rotationLinks(tasks),hours=new Map(),days=new Set(),keys=new Set(chosen)
+    const head=id=>{
+      const path=[id]
+      while(links.has(path.at(-1))&&!path.includes(links.get(path.at(-1))))path.push(links.get(path.at(-1)))
+      return path.at(-1)
+    }
+    const rows=db.prepare('SELECT task_id,date,starts,stops FROM saved_shifts WHERE starts>? ORDER BY starts').all(now()).filter(row=>byId.has(row.task_id))
+    for(const row of rows)if(keys.has(keyOf(row)))days.add(head(row.task_id)+':'+row.date)
+    for(const row of rows){
+      const first=byId.get(head(row.task_id)),key=row.task_id+':'+row.date
+      // Hours that the commander set for the task come before the ones that were saved.
+      if(first.max_shift_minutes||!days.has(first.id+':'+row.date))continue
+      if(!hours.has(key))hours.set(key,[])
+      hours.get(key).push([row.starts,row.stops])
+    }
+    const tooLong=[...hours].filter(([key,slots])=>slots.some(([start,stop])=>stop-start>(byId.get(head(Number(key.split(':')[0]))).ceiling_minutes||defaultCeilingMinutes)*60000))
+    for(const [key] of tooLong)hours.delete(key)
+    return hours
   }
 
   // Open places in shifts that have not started, by team.
@@ -163,13 +232,13 @@ export function savedShifts(db,workspace,clock) {
   function explainGaps(team) {
     const gap=db.prepare('SELECT * FROM saved_shifts WHERE starts>? AND missing>0 AND team_id=? ORDER BY starts,task_id').all(now(),team).map(parse)[0]
     if(!gap)return null
-    const [allTasks,allPeople,absences,last,overrides,events,locked]=planInputs(workspace.shiftOverrides(everything))
+    const [allTasks,allPeople,absences,last,overrides,events,locked,,{fixed}]=planInputs(workspace.shiftOverrides(everything))
     const horizon=new Date(gap.starts+13*86400000).toISOString().slice(0,10),end=last<horizon?last:horizon
     const tasks=allTasks.filter(task=>task.team_id===team&&task.start_date<=end)
     const people=allPeople.filter(person=>person.team_id===team)
     const attempt=(changed,extra=0)=>{
       const added=Array.from({length:extra},(_,i)=>({id:`+${i}`,first_name:'',last_name:'',role:'employee',team_id:team}))
-      const shifts=planShifts(changed,[...people,...added],absences,end,overrides,events,locked,[],{quick:true})
+      const shifts=planShifts(changed,[...people,...added],absences,end,overrides,events,locked,[],{quick:true,fixed})
       return {cost:openCost(shifts),places:shifts.reduce((sum,shift)=>sum+shift.missing,0)}
     }
     const current=attempt(tasks)
@@ -215,7 +284,8 @@ export function savedShifts(db,workspace,clock) {
     for(const {id} of pool){
       const own=near.filter(row=>row.people.includes(id))
       const activity=events.some(event=>event.id===id&&Date.parse(event.start_at+'Z')<gap.stops+rest&&Date.parse(event.end_at+'Z')>gap.starts-rest)
-      if(absences.some(row=>row.account_id===id&&absenceSpan(row).starts<gap.stops&&absenceSpan(row).stops>gap.starts))why.absent++
+      if(absences.some(row=>row.refused&&row.account_id===id&&row.starts<gap.stops&&row.stops>gap.starts))why.timeOff++
+      else if(absences.some(row=>row.account_id===id&&absenceSpan(row).starts<gap.stops&&absenceSpan(row).stops>gap.starts))why.absent++
       else if(own.some(row=>row.starts<gap.stops&&row.stops>gap.starts))why.busy++
       else if(activity)why.activity++
       else if(!sleeping.has(gap.task_id)&&own.some(row=>!sleeping.has(row.task_id)))why.resting++
@@ -364,5 +434,5 @@ export function savedShifts(db,workspace,clock) {
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
   // A database from before this was kept in its present form: its saved plan counts as made from what is there now.
   const inputsKnown=()=>Boolean(db.prepare("SELECT 1 FROM team_plan_inputs WHERE digest LIKE '%:%' LIMIT 1").get())
-  return {prepared,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
+  return {prepared,collectPlans,withPlans,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,needsImport}
 }
