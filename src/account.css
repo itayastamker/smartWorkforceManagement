@@ -777,12 +777,12 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
 .workspace-main .assistant-start{padding:22px 24px}
 /* The steps are a line of names. Only the current one is open below it. */
 .assistant-steps{display:flex;gap:10px;margin:0;padding:0;list-style:none;counter-reset:step}
-.assistant-steps li{flex:1;display:flex;align-items:center;gap:9px;padding-top:11px;border-top:3px solid var(--line);color:var(--muted);counter-increment:step}
-.assistant-steps li::before{content:counter(step);display:grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;background:var(--sunken);font-size:.88rem;font-weight:600}
+.assistant-steps li{flex:1;counter-increment:step}
+.assistant-steps a{display:flex;align-items:center;gap:9px;min-height:44px;padding-top:8px;border-top:3px solid var(--line);color:var(--muted);text-decoration:none}
+.assistant-steps a::before{content:counter(step);display:grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;background:var(--sunken);font-size:.88rem;font-weight:600}
+.assistant-steps a:hover{border-color:var(--accent);color:var(--accent)}
 .assistant-steps [aria-current]{border-color:var(--accent);color:var(--ink);font-weight:600}
 .assistant-steps [aria-current]::before{background:var(--accent);color:var(--on-accent)}
-.assistant-steps .is-done{border-color:var(--good)}
-.assistant-steps .is-done::before{content:"✓";background:var(--good-soft);color:var(--good-ink)}
 .assistant-step{display:grid;gap:14px;justify-items:start;padding:22px 0 4px}
 #connect .assistant-step h3{margin:0;font-size:1.15rem}
 .assistant-actions{display:grid;gap:8px;max-width:68ch;margin:0;padding-inline-start:22px}

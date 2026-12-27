@@ -167,6 +167,12 @@ test('the home page counts who is away today and a dot in the calendar tells who
   const key=await page.locator('[data-invite-code]').inputValue()
   await page.getByRole('link',{name:'הדבקתי, אפשר להמשיך'}).click()
   assert.match(await current.innerText(),/שאלה ראשונה/)
+  // A key that was never used proves nothing, so the page starts again from the first step, and every step can be opened.
+  await page.goto(origin+'/assistant')
+  assert.match(await current.innerText(),/התקנה/)
+  await page.locator('.assistant-steps a',{hasText:'מפתח'}).click()
+  await page.getByText('כבר יש לך מפתח').waitFor()
+  await page.locator('.assistant-steps a',{hasText:'שאלה ראשונה'}).click()
   const answer=await fetch(origin+'/mcp',{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',authorization:'Bearer '+key},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})})
   assert.equal(answer.status,200)

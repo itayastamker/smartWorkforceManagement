@@ -45,7 +45,8 @@ const otherApp=site=>`<details><summary>חיבור מתוכנה אחרת במח�
 const keyList=(keys,now)=>`<ul class="assistant-keys">${keys.map(key=>`<li><span><strong>${esc(key.label)}</strong> · ${key.may_prepare?'שואל ומכין שינויים':'רק שואל'}<small>${key.last_used_at?`בשימוש לאחרונה ${recentStamp(key.last_used_at,now)}`:'עוד לא היה בשימוש'} · בתוקף עד <bdi>${new Date(key.expires_at).toISOString().slice(0,10).split('-').reverse().join('.')}</bdi></small></span>
       <form method="post" action="/assistant/keys/revoke"><input type="hidden" name="key" value="${key.id}"><button class="danger">ניתוק</button></form></li>`).join('')}</ul>`
 
-// The first connection, one step on the screen at a time. The extension comes first, because Claude asks for the key when it opens it.
+// The first connection, one step on the screen at a time. The site cannot see what happens in Claude, so no step is
+// marked as done, and all of this gives way once a key has been used. The extension comes first, because Claude asks for the key when it opens it.
 const stepNames=['התקנה ב־Claude','מפתח','שאלה ראשונה']
 function firstConnection({step,keys,issued,now,site}) {
   const link=(to,text,main=false)=>`<a class="btn${main?' primary':''}" href="/assistant?step=${to}#connect">${text}</a>`
@@ -55,14 +56,14 @@ function firstConnection({step,keys,issued,now,site}) {
       <div class="controls">${download}${link(2,'התקנתי, אפשר להמשיך')}</div>${downloadHelp}`:
     step===2?`<h3>נותנים ל־Claude מפתח לחשבון שלך</h3>
       ${issued?`<ol class="assistant-actions"><li>מעתיקים את המפתח.</li><li>חוזרים ל־Claude ומדביקים אותו בשדה ״מפתח חיבור״. את כתובת האתר משאירים כמו שהיא.</li><li>שומרים, ומוודאים שההרחבה מופעלת.</li></ol>${shownKey(issued)}<div class="controls">${link(3,'הדבקתי, אפשר להמשיך')}</div>`:
-        `<p>המפתח מאפשר לעוזר לענות על שאלות ולהכין הצעות. שינוי בלוח נשמר רק אחרי אישור שלך באתר.</p>${keyForm}<div class="controls">${link(1,'חזרה')}</div>`}`:
+        `<p>המפתח מאפשר לעוזר לענות על שאלות ולהכין הצעות. שינוי בלוח נשמר רק אחרי אישור שלך באתר.</p>${keys.length?'<p>כבר יש לך מפתח שעוד לא היה בשימוש. אי אפשר להציג אותו שוב, ולכן אם הוא לא הודבק ב־Claude, יוצרים חדש.</p>':''}${keyForm}<div class="controls">${link(1,'חזרה')}</div>`}`:
     `<h3>שואלים את השאלה הראשונה</h3><ol class="assistant-actions"><li>פותחים שיחה חדשה ב־Claude וכותבים שאלה בעברית רגילה. אפשר להתחיל באחת מאלה:${asking}</li>
         <li>אם Claude מבקש רשות להשתמש ב״מערכת ניהול כוח אדם״, מאשרים.</li><li>אחרי בקשה לשינוי חוזרים לעמוד הזה ומאשרים או דוחים את ההצעה.</li></ol>
       <p class="muted" role="status">Claude עוד לא פנה לאתר. אחרי החיבור העמוד הזה יציג רק את ההצעות שמחכות לך.</p>
-      <div class="controls"><a class="btn" href="/assistant">שאלתי, לבדוק שוב</a></div>
+      <div class="controls"><a class="btn" href="/assistant?step=3">שאלתי, לבדוק שוב</a></div>
       <details><summary>זה לא עובד?</summary><p>אפשר <a href="/assistant?step=2#connect">ליצור מפתח חדש</a> ולהדביק אותו בהגדרות ההרחבה ב־Claude, או <a href="/assistant?step=1#connect">להתקין שוב</a>. האתר צריך להיות פתוח במחשב הזה.</p></details>`
   return `<section class="panel assistant-start" id="connect"><h2>חיבור ראשון, שלושה צעדים</h2>
-    <ol class="assistant-steps">${stepNames.map((name,index)=>`<li${index+1===step?' aria-current="step"':index+1<step?' class="is-done"':''}>${name}</li>`).join('')}</ol>
+    <ol class="assistant-steps">${stepNames.map((name,index)=>`<li><a href="/assistant?step=${index+1}#connect"${index+1===step?' aria-current="step"':''}>${name}</a></li>`).join('')}</ol>
     <div class="assistant-step">${body}</div>
     ${keys.length||step===2?`<details class="assistant-more"><summary>הגדרות נוספות</summary>${keys.length?`<h3>מפתחות שנוצרו</h3>${keyList(keys,now)}`:''}${otherApp(site)}</details>`:''}</section>`
 }
@@ -70,7 +71,7 @@ function firstConnection({step,keys,issued,now,site}) {
 export function renderAssistant({changes,keys,away,now,mayMark,issued,preview,site,done,step,failed}) {
   const waiting=changes.filter(change=>change.state==='pending').reverse(),past=changes.filter(change=>change.state!=='pending').slice(0,15)
   const connected=keys.some(key=>key.last_used_at)
-  const stage=issued||failed?2:[1,2,3].includes(step)?step:keys.length?3:1
+  const stage=issued||failed?2:[1,2,3].includes(step)?step:1
   const intro=`<p class="assistant-intro">עוזר שעונה על שאלות על הלוח ומכין הצעות לשינוי. <strong>השיחה איתו היא באפליקציית Claude במחשב הזה, ובאתר מאשרים או דוחים את מה שהכין.</strong> בלי אישור שלך שום דבר לא משתנה.</p>`
   const list=waiting.length?`<section aria-labelledby="assistant-waiting"><h2 id="assistant-waiting">מחכות לאישור שלך · ${waiting.length}</h2>
       <ul class="assistant-changes">${waiting.map(change=>card(change,now,waiting.length>=foldFrom)).join('')}</ul></section>`:
