@@ -74,6 +74,10 @@ export function openPilot(directory, limit = 50) {
       const user = db.prepare('SELECT id,first_name,last_name FROM accounts WHERE id=?').get(row.account_id)
       if (user) return {db, space:row.space, user}
     },
+    // The database of a workspace that someone has a login in, for a key that names it.
+    space(id) {
+      return catalog.prepare('SELECT 1 FROM logins WHERE space=? LIMIT 1').get(id) ? open(id) : null
+    },
     startSession(hash, id, expires) {
       catalog.prepare('DELETE FROM sessions WHERE expires_at<=?').run(time())
       catalog.prepare('INSERT INTO sessions VALUES (?,?,?)').run(hash,id,expires)

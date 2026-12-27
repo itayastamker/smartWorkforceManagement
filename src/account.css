@@ -319,6 +319,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .schedule-board{--label:132px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:clip}
 .schedule-board+.schedule-board{margin-top:14px}
 .week-overview{max-height:320px;overflow:auto}
+.schedule-board:not([data-week-board]) .week-overview{max-height:none}
 .week-overview table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0}
 .week-overview thead td{width:var(--label)}
 .week-overview thead>tr>*{position:sticky;top:0;z-index:2;padding:0;background:var(--surface);border-bottom:1px solid var(--line)}
@@ -382,8 +383,10 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .away-dot::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink);opacity:.6;transition:transform .12s}
 .away-dot:is(:hover,:focus-visible,.is-open)::before{opacity:1;transform:scale(1.45)}
 .has-away .line-head{padding-inline-end:14px}
+.workspace-main .line-toggle{display:none}
 .workspace-main .away-chip{display:inline-flex;align-items:center;gap:7px;min-height:28px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-weight:400;box-shadow:none;cursor:help}
-.away-chip::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink);opacity:.6}
+.workspace-calendar-month .away-chip{width:100%;min-height:24px;padding:1px 7px;border-radius:6px;font-size:.8rem;text-align:start}
+.away-chip::before{flex:none;content:"";width:6px;height:6px;border-radius:50%;background:var(--ink);opacity:.6}
 .away-note{position:fixed;width:max-content;max-width:min(300px,calc(100vw - 24px));padding:12px 14px;border:1px solid var(--line-strong);border-radius:var(--radius-s);background:var(--surface);color:var(--ink);box-shadow:0 8px 28px rgb(0 0 0/.22);font-size:.9rem;line-height:1.45}
 .away-note h4{margin:0 0 6px;color:var(--muted);font-size:.82rem;font-weight:600}
 .away-note ul{display:grid;gap:10px;margin:0;padding:0;list-style:none}
@@ -500,6 +503,14 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .task-list{display:grid;gap:10px}
 .task-list .panel{margin:0}
 .task-record{scroll-margin-top:80px}
+.workspace-main .task-team{padding:0;border-inline-start:4px solid var(--tone);overflow:hidden}
+.workspace-main .task-team>summary{justify-content:space-between;gap:14px;width:100%;padding:14px 18px;border:0;border-radius:0;background:none;color:inherit}
+.workspace-main .task-team>summary:hover{background:var(--sunken)}
+.task-team-head{min-width:0;text-align:start}
+.task-team-head>*{display:block}
+.task-team-head small{color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+.workspace-main .task-team>.task-card{padding:12px 18px;border:0;border-top:1px solid var(--line);border-radius:0;box-shadow:none}
+.task-team .team-chip{display:none}
 .task-card{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px 24px}
 .record-main{flex:1 1 22rem;min-width:0}
 .record-main p{margin:7px 0 0}
@@ -551,6 +562,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 :is(.request-group,.request-past) .list-count{margin-inline:18px}
 :is(.request-group,.request-past) .list-pager{padding-block:12px;border-top:1px solid var(--line)}
 .workspace-main .request-past{padding:0}
+.workspace-main .request-fold>summary{justify-content:flex-start;width:100%;padding:12px 18px;border:0;border-top:1px solid var(--line);border-radius:0;background:none;color:var(--accent)}
+.request-fold[open]>summary{border-bottom:1px solid var(--line)}
 .workspace-main .request-past>summary{justify-content:flex-start;width:100%;padding:14px 18px;border:0;background:none}
 .request-list{container-type:inline-size}
 .workspace-main .request .request-row{display:grid;grid-template-columns:15.5rem minmax(0,1fr) 22.5rem 10px;align-items:center;gap:6px 20px;width:100%;min-height:76px;padding:10px 18px;border:0;border-radius:0;background:none;color:inherit;font-size:1rem;font-weight:400;text-align:start;cursor:pointer}
@@ -572,7 +585,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .request-advice.is-missing{background:none;color:var(--muted)}
 .request-advice.is-missing strong{font-weight:500}
 .request-effect{color:var(--muted);font-weight:500}
-.request-effect:is(.is-warning,.is-caution,.is-fine)::before{content:"";flex:none;width:8px;height:8px;margin-inline:5px 3px;border-radius:50%;background:currentColor}
+.request-basis>.request-effect:is(.is-warning,.is-caution,.is-fine){display:block;position:relative;padding-inline-start:33px}
+.request-effect:is(.is-warning,.is-caution,.is-fine)::before{content:"";position:absolute;inset-inline-start:15px;top:calc(3px + .5lh - 4px);width:8px;height:8px;border-radius:50%;background:currentColor}
 .request-effect.is-warning{color:var(--bad-ink);font-weight:600}
 .request-effect.is-caution{color:var(--warn-ink);font-weight:600}
 .request-effect.is-fine{color:var(--good-ink)}
@@ -698,6 +712,29 @@ dd{margin:0;overflow-wrap:anywhere}
 .account-form .photo-form{margin:4px 0 18px;max-width:none}
 .photo-form p{margin:0}
 .back{margin-top:0}
+
+/* Changes that an assistant prepared, and its connection */
+.assistant-changes,.change-rows,.change-facts,.assistant-keys{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.assistant-changes{gap:14px}
+[aria-labelledby=assistant-waiting]{margin-block:20px}
+#connect{margin-top:28px}
+#connect h3{margin-block:20px 10px}
+.assistant-change{margin:0;display:grid;gap:12px;overflow-wrap:anywhere;scroll-margin-top:80px}
+.assistant-change:target{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.assistant-change>p{margin:0}
+.workspace-main section>h2{margin-bottom:12px}
+.change-facts{display:flex;flex-wrap:wrap;gap:8px}
+.change-facts li{padding:5px 12px;border-radius:var(--radius-s);background:var(--sunken)}
+.change-facts li.is-worse{background:var(--bad-soft);color:var(--bad-ink)}
+.change-rows li{padding-inline-start:12px;border-inline-start:3px solid var(--line-strong)}
+.assistant-change details .change-rows{margin-top:10px}
+.assistant-steps{display:grid;gap:16px;margin:12px 0;padding-inline-start:22px}
+.assistant-key-form{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:8px}
+.assistant-steps [data-invite-code]{font-family:ui-monospace,monospace}
+.assistant-steps [role=status]{margin-top:12px}
+.assistant-keys li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding-block:10px;border-top:1px solid var(--line)}
+.assistant-keys small{display:block}
+#connect h3{margin-top:18px}
 
 /* Workload report */
 .wl-report{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);font-variant-numeric:tabular-nums}
@@ -910,10 +947,17 @@ dd{margin:0;overflow-wrap:anywhere}
   .line-axis,.line-now-mark{display:none}
   .line-row{grid-template-columns:minmax(0,1fr);padding:0}
   .line-task{display:flex;align-items:baseline;gap:8px;padding:7px 12px 3px}
+  .line-task strong{overflow-wrap:break-word}
+  .line-task .line-toggle{flex:none;white-space:nowrap}
   .line-lane{height:auto;padding:0 12px 8px!important;background:none;border-inline-start:4px solid var(--tone)}
   .line-lane>li:not(.line-now-mark){position:static;width:auto;padding:0;container-type:normal}
   .line-lane>li+li{margin-top:3px!important}
   .line-lane>li>.workspace-shift-link{display:grid;grid-template-columns:84px minmax(0,1fr);column-gap:10px;align-items:center;min-height:30px;height:auto;padding:4px 9px}
+  .line-row.is-folded .line-lane{display:none}
+  .workspace-main .line-toggle{display:inline-flex;align-items:center;gap:8px;position:static;margin-inline-start:auto;min-height:36px;padding:0 6px;border:0;background:none;color:var(--accent);font-weight:500;box-shadow:none}
+  .line-toggle::after{content:"";width:7px;height:7px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
+  .line-toggle[aria-expanded=true]::after{transform:rotate(225deg)}
+  .workspace-main .line-toggle.has-gaps{color:var(--bad-ink)}
   .line-lane>li.has-away{position:relative;inset:auto}
   .line-lane>li.has-away>.workspace-shift-link{padding-inline-end:28px}
   .workspace-main .away-dot{top:3px}

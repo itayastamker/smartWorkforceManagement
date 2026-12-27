@@ -38,3 +38,10 @@ Run `node scripts/pilot-load.mjs` separately for the synthetic read benchmark. I
 ## Interface
 
 All styles are in `src/account.css`. Colours are named roles at the top of the file, with a light theme by default and a dark theme that each browser can switch to from the menu. Shared icons, team colours and date formats are in `src/workspace-ui.mjs`. The typeface is IBM Plex Sans Hebrew, served from `src/fonts` under its included licence.
+
+## AI assistant
+
+- `POST /mcp` answers one JSON message at a time and keeps nothing between requests (`src/assistant-protocol.mjs`). It needs a key from the "עוזר AI" page and refuses every request that carries an `Origin`, so no web page can use it.
+- `src/assistant-bridge.mjs` is what the desktop app starts. It passes messages between the app and the site. `src/assistant-package.mjs` puts it in the `.mcpb` file that the page offers.
+- To add something the assistant can do, add a tool to `src/assistant-tools.mjs`, and a workspace method to the list in `src/assistant-changes.mjs` if it changes data. Permissions belong in the workspace method, as for a form.
+- Run `node --test tests/assistant.test.mjs` after a change there.

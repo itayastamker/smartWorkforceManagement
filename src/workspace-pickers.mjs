@@ -135,6 +135,25 @@ document.querySelectorAll('[data-auto-submit]').forEach(form=>{
   if(!form.querySelector('[data-picker]'))button.hidden=true
   form.addEventListener('change',event=>{if(event.target.matches('select'))form.requestSubmit()})
 })
+// On a phone every task takes a line for each shift. A day with many tasks opens as a list of tasks.
+const foldRowsFrom=7
+for(const day of document.querySelectorAll('.day-line')){
+  const rows=[...day.querySelectorAll('.line-row:not(.line-extra)')]
+  if(rows.length<foldRowsFrom)continue
+  for(const row of rows){
+    const lane=row.querySelector('.line-lane'),shifts=lane.querySelectorAll(':scope>li:not(.line-now-mark)').length
+    const gaps=lane.querySelectorAll('.has-gap').length,toggle=document.createElement('button')
+    toggle.type='button'
+    toggle.className='line-toggle'
+    toggle.textContent=(shifts===1?'משמרת אחת':`${shifts} משמרות`)+(gaps?` · ${gaps} עם חוסר`:'')
+    toggle.classList.toggle('has-gaps',gaps>0)
+    toggle.setAttribute('aria-label',row.querySelector('.line-task strong').textContent+', '+toggle.textContent)
+    toggle.setAttribute('aria-expanded','false')
+    toggle.addEventListener('click',()=>toggle.setAttribute('aria-expanded',String(!row.classList.toggle('is-folded'))))
+    row.querySelector('.line-task').append(toggle)
+    row.classList.add('is-folded')
+  }
+}
 // The note of who is away opens beside its dot: while the mouse is on it, or until the next click or tap.
 const awayMarks='[popovertarget^="away-"]'
 if(document.querySelector(awayMarks)){

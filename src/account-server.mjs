@@ -1,4 +1,4 @@
-import { groups,keys,hasEvents } from './permissions.mjs'
+import { groups,keys,hasEvents,isCommander } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import http from 'node:http'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
@@ -8,7 +8,7 @@ import { openAccountDatabase } from './account-db.mjs'
 import { lastResortHours } from './duty-settings.mjs'
 import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
 import { PlanMissing } from './plan-check.mjs'
-import { leaveChecks, plansAhead } from './leave-check.mjs'
+import { askCopy, attemptOnCopy, leaveChecks, plansAhead } from './leave-check.mjs'
 import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps, roughGaps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
@@ -21,6 +21,12 @@ import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 import { openPilot } from './pilot.mjs'
 import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
 
+import { assistantChanges, outOfDate } from './assistant-changes.mjs'
+import { assistantKeys, readKey } from './assistant-keys.mjs'
+import { assistantPackage } from './assistant-package.mjs'
+import { answerMessage } from './assistant-protocol.mjs'
+import { assistantTools, instructions } from './assistant-tools.mjs'
+import { renderAssistant } from './assistant-views.mjs'
 import { accountConfig } from './account-config.mjs'
 import { demoAccounts } from './demo-accounts.mjs'
 
@@ -65,6 +71,16 @@ if(workspace){
   checks.refresh()
   setInterval(checks.refresh,60000).unref()
 }
+// What an AI assistant reads slowly, or tries out, runs on a copy of the database. One attempt at a time for each account.
+const tries=new Map()
+const tryOnCopy=given=>{
+  if(!db.location())throw Error('The assistant needs a database file')
+  const turn=(tries.get(given.actor)||Promise.resolve()).then(()=>attemptOnCopy(db.location(),given,Date.now()))
+  tries.set(given.actor,turn.then(()=>{},()=>{}))
+  return turn
+}
+const changes=workspace&&assistantChanges(db,workspace,tryOnCopy),assistantKey=workspace&&assistantKeys(db)
+const assistant=workspace&&assistantTools({db,workspace,changes,ask:(name,args)=>askCopy(db.location(),name,args,Date.now())})
 const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
 const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
 const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts
@@ -85,14 +101,16 @@ function actionAlerts(account,context){
   // Limits that wait for this commander. The main manager gets the ones of teams that have nobody else to decide.
   const led=context.role==='owner'?new Set(workspace.roster(context).filter(person=>person.role==='manager').map(person=>person.team_id)):null
   const breaks=['manager','owner'].includes(context.role)&&context.rights.includes('staff')?undecided(context).filter(item=>!led?.has(item.person.team_id)):[]
-  return (queue.length?`<a class="action-alert" href="/events?draft=${queue[0].id}"><span>ממתינות לשיבוץ · ${queue.length} · ${esc(queue[0].title)}</span></a>`:'')+
+  const prepared=isCommander(context)?changes.waiting(account.id):0
+  return (prepared?`<a class="action-alert" href="/assistant"><span>${prepared===1?'שינוי אחד שהעוזר הכין מחכה':`${prepared} שינויים שהעוזר הכין מחכים`} לאישור שלך</span></a>`:'')+
+    (queue.length?`<a class="action-alert" href="/events?draft=${queue[0].id}"><span>ממתינות לשיבוץ · ${queue.length} · ${esc(queue[0].title)}</span></a>`:'')+
     (breaks.length?`<a class="action-alert" href="/workload#exceptions"><span>${breaks.length===1?'חריגה אחת בעומס מחכה':`${breaks.length} חריגות בעומס מחכות`} להחלטה שלך</span></a>`:'')+
     (invites.length?`<a class="action-alert" href="/notifications"><span>זימונים שממתינים לתשובתך · ${invites.length}</span></a>`:'')
 }
 function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
   const context = account && workspace.context(account.id)
-  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים'}[view] || 'החשבון שלי') :
+  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים',assistant:'עוזר AI'}[view] || 'החשבון שלי') :
     view==='join'?'הצטרפות לצוות':signup?(pilot?'פתיחת סביבת ניסיון':'יצירת חשבון'):'התחברות'
   const form = account ? renderWorkspace(view,account,context,params) : pilot ? pilotForm(view,params) :
     `<form method="post" action="/${view}">
@@ -120,6 +138,14 @@ const demoSignIn=()=>`<section class="demo-accounts" aria-labelledby="demo-title
 const authBoard=`<div class="auth-board" aria-hidden="true">${['12304','1x304','02341','4230x'].flatMap(row=>[...row])
   .map(cell=>`<i class="${cell==='0'?'free':cell==='x'?'away':'tone-'+cell}"></i>`).join('')}</div>`
 
+// A long list of several teams opens as one line for each team.
+const foldTasksFrom=9
+function renderTasks(tasks,rights,confirmId) {
+  const teams=[...Map.groupBy(tasks,task=>task.team_id)].sort(([a],[b])=>a-b)
+  if(tasks.length<foldTasksFrom||teams.length<2)return renderTaskRows(tasks,rights,confirmId)
+  return teams.map(([id,own])=>`<details class="panel task-team ${teamTone(id)}"${own.some(task=>String(task.id)===confirmId)?' open':''}>
+    <summary><span class="task-team-head"><strong>${esc(own[0].team_name)}</strong><small>${own.length===1?'משימה אחת':`${own.length} משימות`}: ${own.slice(0,6).map(task=>esc(task.title)).join(', ')}${own.length>6?` ועוד ${own.length-6}`:''}</small></span></summary>${renderTaskRows(own,rights,confirmId)}</details>`).join('')
+}
 function renderTaskRows(tasks,rights,confirmId) {
   return tasks.map(task=>{
     const timing=task.start_at?`טווח רציף · ${timeSpan(task.start_at,task.end_at)}`:
@@ -405,7 +431,7 @@ function renderOverview(account,context){
   }
   const away=awayOn(today),here=away.filter(r=>r.starts<=now&&r.stops>now).length,next=awayOn(dayAfter).length
   const note=[away.length&&here!==away.length?`עכשיו: ${here}`:'',next?`מחר: ${next}`:''].filter(Boolean).join(' · ')
-  return page([['neutral','כלל האנשים',people.length],['green','זמינים כל היום',people.length-away.length],['blue','נעדרים היום באישור',away.length,note],['amber','בקשות לטיפול',awaiting]],
+  return page([['neutral','כלל האנשים',people.length],['green','זמינים כל היום',people.length-away.length],['blue','נעדרים היום',away.length,note],['amber','בקשות לטיפול',awaiting]],
     renderUpcoming(account,context,today,awaiting,away))
 }
 
@@ -931,7 +957,7 @@ function untilLeave(r,now){
 }
 
 const requestFilters=[['all','הכל'],['pending','ממתינות'],['approved','מאושרות'],['rejected','נדחו'],['cancelled','בוטלו']]
-const teamPreview=10
+const teamPreview=6
 
 function renderRequests(account,context,params){
   const submit=context.role==='employee'&&context.team?`<details class="panel compose" ${(params?.get('new')||params?.has('reason'))?'open':''}><summary>בקשה חדשה</summary><form method="post" action="/requests">
@@ -1018,7 +1044,10 @@ function renderRequests(account,context,params){
       const waiting=own.mine.length
       return `<section class="panel request-team ${teamTone(id)}" aria-labelledby="request-team-${id}"><div class="request-team-head"><h2 id="request-team-${id}">${esc(teamNames.get(String(id)))}</h2>
         <span class="${waiting?'status review':'muted'}">${waiting===1?'בקשה אחת מחכה לך':waiting?`${waiting} בקשות מחכות לך`:'אין בקשות שמחכות לך'}</span></div>
-        ${kinds.filter(kind=>own[kind].length).map(kind=>`${kind==='mine'?'':`<h3>${titles[kind]}</h3>`}${nearest(own[kind],id)}`).join('')}</section>`
+        ${kinds.filter(kind=>own[kind].length).map(kind=>kind==='ahead'&&selected==='all'&&own.ahead.length>2?
+          // What is already approved needs nothing, so it waits behind one line.
+          `<details class="request-fold"${own.ahead.some(r=>r.id===openId)?' open':''}><summary>${titles.ahead} · ${own.ahead.length}</summary>${nearest(own.ahead,id)}</details>`:
+          `${kind==='mine'?'':`<h3>${titles[kind]}</h3>`}${nearest(own[kind],id)}`).join('')}</section>`
     }).join('')
   }
   const showTeam=isOwner&&!team
@@ -1038,6 +1067,8 @@ function renderWorkspace(view,account,context,params) {
   if(view==='overview')return renderOverview(account,context)
   if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
+  if(view==='assistant')return renderAssistant({changes:changes.list(account.id),keys:assistantKey.list(account.id),away:workspace.urgentAbsences(context),now:workspace.moment(),
+    mayMark:context.rights.includes('away'),issued:account.assistantKey,preview:account.preview,site:account.site,done:params?.get('done')})
   if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)
   if(view==='profile'){
@@ -1098,7 +1129,7 @@ function renderWorkspace(view,account,context,params) {
       <output class="task-demand-summary" aria-live="polite">הזינו תאריכים ושעות כדי לראות את משך הכיסוי ואת סך שעות העבודה הנדרשות.</output>
       <div class="dialog-actions"><button class="primary">${task?'שמירת שינויים':'יצירה ושיבוץ אוטומטי'}</button><a class="btn" href="${closeUrl}">ביטול</a></div></form></dialog>`:''
     const toolbar=context.rights.includes('createTask')&&teams.length?`<div class="task-list-toolbar"><a class="btn primary" href="/tasks?new=1#task-editor">יצירת משימה חדשה</a></div>`:''
-    return toolbar+(editId&&!task?'<p>המשימה אינה זמינה לעריכה.</p>':'')+form+`<div class="task-list">${renderTaskRows(tasks,context.rights,params?.get('confirm'))}</div>`
+    return toolbar+(editId&&!task?'<p>המשימה אינה זמינה לעריכה.</p>':'')+form+`<div class="task-list">${renderTasks(tasks,context.rights,params?.get('confirm'))}</div>`
   }
   if(view==='notifications'){
     const notices=workspace.notifications(account.id)
@@ -1240,7 +1271,26 @@ function replanNotice(id) {
   return `<p class="notice" role="status">התכנון מחדש הסתיים. ${job.result===0?'לא נמצא תכנון שטוב מהקיים במידה שמצדיקה להזיז אנשים, ולכן הלוח נשאר כמו שהוא.':job.result===1?'משמרת אחת השתנתה.':`${job.result} משמרות השתנו.`}</p>`
 }
 
+// Makes a change that the assistant prepared and this commander approved. Returns an error text, or nothing.
+async function approvePrepared(account,data) {
+  const id=Number(data.get('change'))||0,change=changes.get(account.id,id)
+  if(change?.state!=='pending')return change?.state==='expired'?'ההצעה ישנה מדי. אפשר לבקש מהעוזר להכין אותה שוב.':'ההצעה כבר טופלה.'
+  // The page may show an earlier version of the same proposal.
+  if(change.digest!==data.get('digest'))return outOfDate
+  let stale=false
+  const outcome=await perform({update:()=>{
+    const failed=changes.make(planner,account.id,change)
+    stale=Boolean(failed?.stale)
+    return failed?.error
+  }},account,new URLSearchParams(),isCommander)
+  if(outcome.refused)return 'אין לך כבר הרשאה לשינוי הזה.'
+  if(!outcome.error)return
+  if(!stale)return outcome.error
+  return await changes.refresh(account.id,change)||outcome.error
+}
 const workspacePosts={
+  '/assistant/approve':{view:'assistant'},'/assistant/reject':{view:'assistant'},'/assistant/keys':{view:'assistant'},'/assistant/keys/revoke':{view:'assistant'},
+  '/assistant/back':{view:'assistant',update:(account,context,data)=>planner.endAway(account.id,context,data)},
   ...(pilot?{
     '/people/invite':{view:'people',ownerOnly:true,update:(account,context,data)=>{
       const team=Number(data.get('team'))
@@ -1285,7 +1335,27 @@ const workspacePosts={
   '/events/cancel':{view:'events',update:(account,context,data)=>planner.cancelEvent(context,data)},
   '/notifications/reply':{view:'notifications',update:(account,context,data)=>planner.replyToInvite(account.id,data)}
 }
-return async function handle(req,res,url,sessionHash,session) {
+// One message from an assistant that holds a key of this workspace.
+const calls=new Map()
+async function serveAssistant(req,res,key) {
+  const holder=assistantKey?.use(key.hash)
+  if(!holder)return res.writeHead(401,{'WWW-Authenticate':'Bearer'}).end()
+  const minute=Math.floor(Date.now()/60000),used=calls.get(holder.id)
+  calls.set(holder.id,used?.minute===minute?{minute,count:used.count+1}:{minute,count:1})
+  if(calls.get(holder.id).count>120)return res.writeHead(429,{'Retry-After':'60'}).end()
+  const chunks=[]
+  let size=0
+  for await(const chunk of req){size+=chunk.length;if(size>64*1024)return res.writeHead(413).end();chunks.push(chunk)}
+  let message
+  try{message=JSON.parse(Buffer.concat(chunks).toString('utf8'))}
+  catch{message=null}
+  const site=`${origin?'https':'http'}://${req.headers.host}`,mayPrepare=holder.may_prepare===1
+  const {status,body}=await answerMessage(message,req.headers,{instructions,tools:{list:()=>assistant.list(mayPrepare),call:(name,args)=>assistant.call(holder.account_id,mayPrepare,site,name,args)}})
+  if(!body)return res.writeHead(status).end()
+  res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(body))
+}
+return Object.assign(handle,{serveAssistant})
+async function handle(req,res,url,sessionHash,session) {
   if(workspace&&req.method==='POST')res.once('close',checks.refresh)
   const path=url.pathname
   const signedIn = pilot ? session && {...session.user,space:session.space} : sessionHash && sessionFor.get(sessionHash,now())
@@ -1294,7 +1364,13 @@ return async function handle(req,res,url,sessionHash,session) {
   const switchable=canPreview?testAccounts.all(signedIn.id):null
   const target=switchable?.find(person=>person.id===previewId)
   const account=canPreview?{...(target||signedIn),preview:Boolean(target),switchable,ownerName:`${signedIn.first_name} ${signedIn.last_name}`}:signedIn
+  if(account)account.site=`${origin?'https':'http'}://${req.headers.host}`
+  if((path==='/assistant'||path.startsWith('/assistant/'))&&account&&!isCommander(workspace.context(account.id)))return req.method==='GET'?redirect(res,'/overview'):res.writeHead(403).end()
   if(req.method==='GET'){
+    if(path==='/assistant/workforce.mcpb'){
+      if(!account)return redirect(res,'/login')
+      return res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="workforce.mcpb"'}).end(assistantPackage(account.site))
+    }
     if(path==='/activity-alerts'){
       if(!account)return res.writeHead(401).end()
       return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Unread':workspace.unread(account.id)}).end(actionAlerts(account,workspace.context(account.id)))
@@ -1324,7 +1400,7 @@ return async function handle(req,res,url,sessionHash,session) {
       return res.writeHead(account?200:400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({running:Boolean(job?.running)}))
     }
     if(path==='/')return redirect(res,account?'/overview':'/login')
-    if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload'].includes(path)){
+    if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload','/assistant'].includes(path)){
       if(!account)return redirect(res,'/login')
       if(path==='/events'&&!hasEvents(workspace.context(account.id)))return redirect(res,'/calendar?scope=personal')
       if(path==='/profile'&&!workspace.visibleProfile(account.id,url.searchParams.get('id')||'',workspace.context(account.id)))return respond(res,404,'profile','הפרופיל אינו זמין.',account)
@@ -1386,6 +1462,19 @@ return async function handle(req,res,url,sessionHash,session) {
       }
       const fresh=workspace.context(account.id)
       if(operation.ownerOnly&&fresh.role!=='owner')return res.writeHead(403).end()
+      if(path==='/assistant/approve'){
+        const error=await approvePrepared(account,data)
+        return error?respond(res,409,view,error,account):redirect(res,'/assistant?done=approved')
+      }
+      if(path==='/assistant/reject')return redirect(res,'/assistant'+(changes.close(account.id,Number(data.get('change'))||0,'rejected')?'?done=rejected':''))
+      if(path.startsWith('/assistant/keys')){
+        // A key belongs to the person who signed in, not to an account that the main manager only looks at.
+        if(account.preview)return res.writeHead(403).end()
+        if(path==='/assistant/keys/revoke')return redirect(res,'/assistant'+(assistantKey.revoke(account.id,data.get('key'))?'?done=revoked#connect':''))
+        const made=assistantKey.create(account.id,data.get('label')||'',data.get('scope')==='prepare',account.space||null)
+        account.assistantKey=made.token
+        return respond(res,made.error?400:200,view,made.error||'',account)
+      }
       if(path==='/workload/replan'){
         const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))
         if(!workspace.mayReplan(account.id,fresh,Number(data.get('team'))))return respond(res,403,view,'אין הרשאה לתכנן מחדש את המשמרות של הצוות הזה.',account,query)
@@ -1409,6 +1498,7 @@ return async function handle(req,res,url,sessionHash,session) {
         query.set('solved',path==='/workload/approve'?data.get('undo')==='1'?'undone':'approved':'1')
         return redirect(res,'/workload?'+query+'#exceptions')
       }
+      if(!error&&path==='/assistant/back')return redirect(res,'/assistant?done=back')
       if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
       if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))
@@ -1510,6 +1600,15 @@ export const server=http.createServer(async(req,res)=>{
     if(!hosts.includes(req.headers.host))return res.writeHead(403).end()
     if(!req.url.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\'))return res.writeHead(400).end()
     const url=new URL(req.url,'http://localhost')
+    if(url.pathname==='/mcp'){
+      // Apps on this computer send no Origin. A web page does, and none may use this address.
+      if(req.headers.origin!==undefined)return res.writeHead(403).end()
+      if(req.method!=='POST')return res.writeHead(405,{Allow:'POST'}).end()
+      const key=readKey(req.headers.authorization),db=key&&(pilot?key.space&&pilot.space(key.space):!key.space&&localDatabase)
+      if(!db)return res.writeHead(401,{'WWW-Authenticate':'Bearer'}).end()
+      if(pilot&&!handlers.has(db))handlers.set(db,createHandler(db))
+      return await (pilot?handlers.get(db):defaultHandler).serveAssistant(req,res,key)
+    }
     const token=/(?:^|;\s*)workforce_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
     const hash=token&&tokenHash(token)
     const session=pilot?.session(hash)

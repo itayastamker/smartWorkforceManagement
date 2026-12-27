@@ -190,7 +190,7 @@ test('the directory links to profiles and only the owner can transfer a member i
   assert.equal((await request('/people/permissions',managerCookie,access)).status,400)
   assert.equal((await request('/people/permissions',ownerCookie,access)).status,303)
   const saved=await (await request('/people?panel=permissions',ownerCookie)).text()
-  assert.match(saved,/1 מתוך 11/)
+  assert.match(saved,/1 מתוך 12/)
   assert.match(saved,/name="right" value="workload" checked/)
   assert.doesNotMatch(await (await request('/tasks',managerCookie)).text(),/יצירת משימה חדשה|מחיקת משימה|עריכת משימה/)
   assert.equal((await request('/events',managerCookie,event)).status,403)
@@ -339,8 +339,8 @@ test('leave requests are divided by team, with the nearest departure first', {ti
 
   const teams=await page('/requests')
   assert.deepEqual([...teams.matchAll(/id="request-team-(\d)"/g)].map(match=>match[1]),['2','1'])
-  assert.deepEqual(order(teams),[4,7,8,9,10,11,12,13,14,15,5,3,2,1,6])
-  assert.match(teams,/ועוד 16, לכל הבקשות של הצוות/)
+  assert.deepEqual(order(teams),[4,7,8,9,10,11,5,3,2,1,6])
+  assert.match(teams,/ועוד 20, לכל הבקשות של הצוות/)
   assert.match(teams,/26 בקשות מחכות לך/)
   // The recommendation shows in the row, before anything is opened.
   const summary=id=>teams.split(`id="request-${id}"`)[1].split('</summary>')[0]

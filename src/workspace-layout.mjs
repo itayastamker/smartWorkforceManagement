@@ -1,4 +1,4 @@
-import { hasEvents } from './permissions.mjs'
+import { hasEvents, isCommander } from './permissions.mjs'
 import { icon } from './workspace-ui.mjs'
 import { personField } from './people-lists.mjs'
 export const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -10,7 +10,7 @@ export const brand='<strong class="brand"><span class="brand-mark" aria-hidden="
 
 // On phones the main links form a bottom bar and the rest open from the "more" button.
 const mainLinks=[['overview','תמונת מצב'],['calendar','לוח זמנים'],['tasks','משימות'],['requests','בקשות ואישורים','בקשות']]
-const moreLinks=[['people','כוח אדם'],['workload','חלוקת עומסים'],['events','פעילויות חד־פעמיות'],['notifications','התראות'],['account','החשבון שלי']]
+const moreLinks=[['people','כוח אדם'],['workload','חלוקת עומסים'],['events','פעילויות חד־פעמיות'],['assistant','עוזר AI'],['notifications','התראות'],['account','החשבון שלי']]
 
 export const previewOptions=account=>[{id:'',name:`${account.ownerName} · מנהל ראשי`,selected:!account.preview},
   ...account.switchable.map(person=>({id:person.id,name:`${person.first_name} ${person.last_name}`,selected:person.id===account.id}))]
@@ -30,6 +30,6 @@ export function renderWorkspaceLayout({view,title,note,content,account,context,a
     <div class="shell workspace-layout"><aside class="workspace-sidebar" id="appNavigation">
       <nav aria-label="ניווט ראשי">${mainLinks.map(link).join('')}
         <button type="button" class="nav-more" popovertarget="nav-more">${icon('more')}<span>עוד</span></button>
-        <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>id!=='events'||hasEvents(context)).map(link).join('')}</div></nav>
+        <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>(id!=='events'||hasEvents(context))&&(id!=='assistant'||isCommander(context))).map(link).join('')}</div></nav>
     </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1>${note?`<p class="today-line">${note}</p>`:''}</div>${content}</main></div>`
 }

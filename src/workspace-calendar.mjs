@@ -581,14 +581,14 @@ function awayNotes(absences,reasons){
         const [day,time]=clockStamp(stamp).split('T')
         return `<span>${label}: ${awayDay.format(asDate(day))}, <bdi>${time}</bdi></span>`
       }
-      notes.set(key,`<div class="away-note" id="${key}" popover role="note"><h4>${people.length===1?'ביציאה מאושרת':`${people.length} ביציאה מאושרת`}</h4><ul>${people.slice(0,6).map(item=>{
+      notes.set(key,`<div class="away-note" id="${key}" popover role="note"><h4>${people.length===1?'נעדר בזמן הזה':`${people.length} נעדרים בזמן הזה`}</h4><ul>${people.slice(0,8).map(item=>{
         const name=escape(fullName(item)),reason=reasons.get(item.id)
-        return `<li class="${teamTone(item.team_id)}"><strong>${reasons.has(item.id)?`<a href="/requests?open=${item.id}#request-${item.id}">${name}</a>`:name}</strong>${point('יציאה',item.leaves_at)}${point('חזרה',item.returns_at)}${reason?`<span class="away-reason">סיבה: ${escape(reason)}</span>`:''}</li>`
-      }).join('')}</ul>${people.length>6?`<p>ועוד ${people.length-6}</p>`:''}</div>`)
+        return `<li class="${teamTone(item.team_id)}"><strong>${reasons.has(item.id)?`<a href="/requests?open=${item.id}#request-${item.id}">${name}</a>`:name}</strong>${point('יציאה',item.leaves_at)}${point('חזרה',item.returns_at)}${String(item.id).startsWith('urgent-')?'<span>סומן כלא זמין, בלי בקשת יציאה</span>':''}${reason?`<span class="away-reason">סיבה: ${escape(reason)}</span>`:''}</li>`
+      }).join('')}</ul>${people.length>8?`<p>ועוד ${people.length-8}</p>`:''}</div>`)
     }
     return key
   }
-  const label=people=>people.length===1?`${escape(fullName(people[0]))} ביציאה מאושרת`:`${people.length} מהצוות ביציאה מאושרת`
+  const label=people=>people.length===1?`${escape(fullName(people[0]))} נעדר בזמן הזה`:`${people.length} מהצוות נעדרים בזמן הזה`
   return {
     mark(shift){
       const people=absences.filter(item=>item.team_id===shift.task.team_id&&item.starts<shift.stop&&item.stops>shift.start)
@@ -600,6 +600,7 @@ function awayNotes(absences,reasons){
       const when=starts&&stops?`<bdi dir="ltr">${clock(item.starts)}–${clock(item.stops)}</bdi>`:starts?`מ־<bdi>${clock(item.starts)}</bdi>`:stops?`עד <bdi>${clock(item.stops)}</bdi>`:'כל היום'
       return `<li><button type="button" class="line-chip away-chip" popovertarget="${noteFor([item])}">${escape(fullName(item))} · ${when}</button></li>`
     },
+    count:people=>`<li><button type="button" class="line-chip away-chip" popovertarget="${noteFor(people)}">${people.length===1?escape(fullName(people[0])):`${people.length} נעדרים`}</button></li>`,
     all:()=>[...notes.values()].join('')
   }
 }
@@ -702,8 +703,9 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
       return `<li class="workspace-event ${teamTone(task.team_id)}${link?' workspace-shift-card':''}">${link?`<a class="workspace-shift-link" href="${link}">${content}</a>`:content}</li>`
     }).concat(
       events.filter(event=>event.start_at<after&&event.end_at>date+'T00:00').map(event=>`<li class="workspace-event workspace-one-off ${teamTone(event.team_id)}"><small>${event.my_reply==='pending'?'זימון · ממתין לתשובתך':event.my_reply==='accepted'?'השתתפות אושרה':context.role==='employee'?'זימון':'פעילות חד־פעמית'}</small><span class="event-when">${event.start_at.slice(0,10)===event.end_at.slice(0,10)?`<bdi dir="ltr">${escape(event.start_at.slice(11))}–${escape(event.end_at.slice(11))}</bdi>`:timeSpan(event.start_at,event.end_at)}</span><strong>${escape(event.title)}</strong>${teamLabel(event)}${event.my_reply==='pending'?'<a href="/notifications">מענה לזימון</a>':''}</li>`))
-    // A month cell shows only its first items, and who is away must not be among the hidden ones.
-    const items=mode==='month'?[...away,...planned]:[...planned,...away]
+    // A month cell shows only its first items. Who is away takes one line, with the names in its note.
+    const awayThen=mode==='month'?absences.filter(r=>r.starts<Date.parse(date)+86400000&&r.stops>Date.parse(date)):[]
+    const items=mode==='month'?[...awayThen.length?[marks.count(awayThen)]:[],...planned]:[...planned,...away]
     const hidden=mode==='month'?items.splice(monthCellLimit):[]
     const hiddenGaps=hidden.filter(item=>item.includes('workspace-staffing-gap')).length
     const dayUrl=`/calendar?mode=day&amp;scope=${scope}&amp;date=${date}`

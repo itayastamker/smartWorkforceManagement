@@ -1,0 +1,98 @@
+// What the home page says about today, and the notes of who is away in the calendar.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { createRequire } from 'node:module'
+import { openAccountDatabase } from '../../src/account-db.mjs'
+
+const { chromium } = createRequire(import.meta.url)('playwright')
+
+test('the home page counts who is away today and a dot in the calendar tells who, when and why',{timeout:120000},async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'workforce-large-')),database=join(directory,'test.sqlite')
+  const server=spawn(process.execPath,['src/account-server.mjs'],{env:{...process.env,ACCOUNT_DB:database,ACCOUNT_PORT:'0'},stdio:['ignore','pipe','inherit']})
+  const exited=once(server,'exit')
+  let browser
+  t.after(async()=>{
+    await browser?.close()
+    server.kill()
+    await exited
+    await rm(directory,{recursive:true,force:true})
+  })
+  const lines=createInterface({input:server.stdout})
+  const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
+  lines.close()
+  const origin=new URL(line.split(' ').at(-1)).origin
+  browser=await chromium.launch()
+  const page=await (await browser.newContext({viewport:{width:1280,height:630}})).newPage()
+  page.setDefaultTimeout(20000)
+  const problems=[]
+  page.on('console',message=>{if(message.type()==='error')problems.push(message.text())})
+  page.on('pageerror',error=>problems.push(error.message))
+  await page.goto(origin+'/register')
+  for(const [name,value] of Object.entries({firstName:'Owner',lastName:'Synthetic',email:'owner@example.test',password:'synthetic-test-password'}))await page.fill(`[name=${name}]`,value)
+  await page.click('button.primary')
+  await page.waitForURL(origin+'/overview')
+
+  const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem'}),day=n=>parts.format(Date.now()+n*86400000)
+  const db=openAccountDatabase(database)
+  try{
+    db.exec("INSERT INTO workspace_owner SELECT 1,id FROM accounts;INSERT INTO account_teams VALUES (1,'צוות עם שם ארוך במיוחד')")
+    const row=db.prepare('SELECT * FROM accounts').get(),columns=Object.keys(row)
+    const leave=db.prepare('INSERT INTO account_requests(id,account_id,team_id,start_date,end_date,reason,status) VALUES (?,?,1,?,?,?,?)')
+    const times=db.prepare('INSERT INTO account_request_times VALUES (?,?,?,?,?)')
+    for(let index=1;index<=8;index++){
+      const id='W-'+String(index).padStart(16,'0')
+      db.prepare(`INSERT INTO accounts(${columns}) VALUES (${columns.map(()=>'?')})`).run(...columns.map(key=>({...row,id,first_name:'חייל '+index,last_name:'אברהם־רוזנפלד',email:id+'@example.test'})[key]))
+      db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
+      if(index>4)continue
+      // One is away today. The others still wait for an answer, for next week.
+      const [from,to]=index===1?[day(-1),day(1)]:[day(7),day(8)]
+      leave.run(index,id,from,to,'סיבה לדוגמה '+index,index===1?'approved':'final')
+      times.run(index,from+'T08:00',to+'T16:00',from+'T08:00',to+'T16:00')
+      db.prepare("INSERT INTO account_request_history(request_id,actor_id,action) VALUES (?,?,'final')").run(index,id)
+    }
+  }finally{db.close()}
+
+  await page.goto(origin+'/tasks')
+  const status=await page.evaluate(async fields=>(await fetch('/tasks',{method:'POST',body:new URLSearchParams(fields)})).status,
+    {title:'שער',team:1,mode:'continuous',start:day(0),end:day(1),fromTime:'00:00',toTime:'23:59',headcount:1,durationMode:'preferred',shiftHours:4})
+  assert.equal(status,200)
+
+  await page.goto(origin+'/overview')
+  const today=new Intl.DateTimeFormat('he-IL',{dateStyle:'full',timeZone:'UTC'}).format(new Date(day(0)+'T12:00Z'))
+  assert.ok((await page.locator('.today-line').innerText()).includes(today))
+  assert.equal(await page.locator('.stat',{hasText:'נעדרים היום'}).locator('strong').innerText(),'1')
+  assert.equal(await page.locator('.stat',{hasText:'זמינים כל היום'}).locator('strong').innerText(),'7')
+
+  await page.goto(origin+'/calendar?mode=day')
+  const note=page.locator('.away-note:popover-open'),dot=page.locator('.away-dot').first()
+  await dot.hover()
+  await note.waitFor()
+  assert.match(await note.innerText(),/חייל 1 אברהם־רוזנפלד[\s\S]*יציאה[\s\S]*08:00[\s\S]*חזרה[\s\S]*16:00[\s\S]*סיבה לדוגמה 1/)
+  await page.mouse.move(2,2)
+  await note.waitFor({state:'hidden'})
+  // A tap keeps the note open until the next one.
+  await dot.click()
+  await note.waitFor()
+  await page.mouse.move(2,2)
+  await page.locator('h1').click()
+  await note.waitFor({state:'hidden'})
+
+  // Nothing in a request may run past its card, in a window of a laptop and on a phone.
+  for(const width of [1280,1024,390]){
+    await page.setViewportSize({width,height:630})
+    await page.goto(origin+'/requests')
+    assert.equal(await page.locator('.request-row').count()>=3,true)
+    const cut=await page.evaluate(()=>[...document.querySelectorAll('.request-row')].flatMap(row=>{
+      const card=row.closest('.panel').getBoundingClientRect()
+      return [...row.querySelectorAll('*')].filter(part=>{const box=part.getBoundingClientRect();return box.width&&(box.left<card.left||box.right>card.right)}).map(part=>part.className)
+    }))
+    assert.deepEqual(cut,[],`cut at ${width}px`)
+  }
+  assert.deepEqual(problems,[])
+})

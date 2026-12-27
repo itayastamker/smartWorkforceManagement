@@ -1,6 +1,6 @@
 export const groups=[
   ['בקשות יציאה',{approve:'אישור סופי של בקשות יציאה, בלי אישור נוסף',reject:'דחיית בקשות יציאה'}],
-  ['משימות ושיבוצים',{createTask:'יצירת משימות',editTask:'עריכת משימות',deleteTask:'מחיקת משימות',staff:'עדכון כמות עובדים ושיבוץ ידני'}],
+  ['משימות ושיבוצים',{createTask:'יצירת משימות',editTask:'עריכת משימות',deleteTask:'מחיקת משימות',staff:'עדכון כמות עובדים ושיבוץ ידני',away:'סימון חייל כלא זמין בדחיפות, עד 3 ימים, בלי בקשת יציאה'}],
   ['פעילויות חד־פעמיות',{createEvent:'יצירת פעילות ושליחת זימונים',fillEvent:'בחירת משתתפים לפעילות שהתקבלה',cancelEvent:'ביטול פעילות'}],
   ['ניהול הצוות',{workload:'צפייה בעומסי הצוות',delegate:'האצלת סמכויות לסגן'}]
 ]
@@ -46,3 +46,5 @@ export function permissions(db){
   return {read,update}
 }
 export const hasEvents=context=>context.rights.some(k=>['createEvent','fillEvent','cancelEvent'].includes(k))
+// Who may connect an assistant: managers, and a deputy who was given something to manage.
+export const isCommander=context=>context.role==='owner'||context.role==='manager'||Boolean(context.deputy)&&context.rights.length>0

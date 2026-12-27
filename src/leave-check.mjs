@@ -6,7 +6,7 @@ const most=Math.max(1,Math.min(3,availableParallelism()-1))
 const idle=[],queue=[],busy=new Map()
 let threads=0
 function assign() {
-  while(queue.length&&(idle.length||threads<most+(queue[0].message.change?1:0))){
+  while(queue.length&&(idle.length||threads<most+(queue[0].message.ids?0:1))){
     const thread=idle.pop()||start()
     thread.job=queue.shift()
     busy.set(thread.job,thread)
@@ -61,6 +61,9 @@ export const checkLeaves=(path,ids,now,options)=>send({path,ids,now},options)
 // The plans that a change needs. "name" is the workspace method that makes it. Someone waits for these, so they have a
 // thread to themselves when the leave checks use all the others.
 export const plansAhead=(path,{name,args},now)=>send({path,now,change:{name,args:args.map(value=>value instanceof URLSearchParams?{form:String(value)}:value)}},{first:true})
+// What a change that an assistant prepares would do, and an answer that takes long to work out, for whoever waits for it.
+export const attemptOnCopy=(path,attempt,now)=>send({path,now,attempt},{first:true})
+export const askCopy=(path,name,args,now)=>send({path,now,ask:{name,args}},{first:true})
 
 // Keeps the answers of a workspace ready.
 export function leaveChecks(db,workspace) {
