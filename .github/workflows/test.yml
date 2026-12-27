@@ -49,12 +49,32 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright@1.63.0
       - run: npx playwright install --with-deps chromium
       - run: node --test tests/browser/*.test.mjs
-  retire-pages:
-    needs: [test, demo, codespaces, browser]
+  playground:
+    # The page that visitors open from the README. WebKit is the engine of every browser on an iPhone.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+        working-directory: playground
+      - run: npm run build
+        working-directory: playground
+      - run: npm install --no-save --no-package-lock playwright@1.63.0
+      - run: npx playwright install --with-deps chromium webkit firefox
+      - run: node --test playground/playground.test.mjs
+        env:
+          PLAYGROUND_BROWSERS: chromium webkit firefox
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: playground/dist
+  publish-playground:
+    needs: [test, demo, codespaces, browser, playground]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
       pages: write
       id-token: write
     environment:
@@ -64,11 +84,6 @@ jobs:
       group: github-pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: retired-pages
-      - name: Remove retired public interface
+      - name: Publish the page that was tested
         id: deployment
         uses: actions/deploy-pages@v4
