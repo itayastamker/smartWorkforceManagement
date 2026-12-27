@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestSteps } from '../src/account-workspace.mjs'
+import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestSteps, roughGaps } from '../src/account-workspace.mjs'
 import { checkLeaves, leaveChecks } from '../src/leave-check.mjs'
 import { workloadTotals } from '../src/workspace-calendar.mjs'
 
@@ -381,7 +381,7 @@ test('answers are worked out in advance, go out of date with the schedule and ma
   assert.deepEqual(await work(),[`${last()}`])
   assert.equal(ask(other,'2090-04-13'),undefined)
   assert.equal(saved(first).combining,true)
-  assert.deepEqual(await work(),[`${last()}`,`${first},${last()}`])
+  assert.deepEqual(await work(),[`${last()}`,`${first},${last()}`,`${last()},${first}`])
   assert.deepEqual([saved(first).others,saved(first).combining],[1,undefined])
   assert.deepEqual(saved(first).names,[`${other} Sample`])
   // The approval saves the plan that was made for the answer.
@@ -390,7 +390,9 @@ test('answers are worked out in advance, go out of date with the schedule and ma
   assert.equal(w.decide('manager',manager,data({requestId:first,decision:'approve'})),undefined)
   assert.equal(JSON.stringify(rows())!==before,promised.changed>0)
   assert.deepEqual(rows().filter(shift=>!shift.locked).map(shift=>shift.people.map(({id})=>id)),plan.shifts.map(shift=>shift.people))
-  assert.equal(saved(last()).updating,true)
+  // The other request of the pair has its answer for the new schedule at once.
+  assert.deepEqual(saved(last()),w.leaveEffect('manager',manager,w.requests('manager',manager).find(row=>row.id===last())))
+  assert.equal(w.ownCheck(last()),null)
   // A new task is a new situation too, and a request that was decided is forgotten.
   await work()
   assert.equal(w.createTask('owner',owner,data({title:'Gate',team:1,mode:'daily',start:'2090-04-14',end:'2090-04-14',fromTime:'07:00',toTime:'11:00',
@@ -435,6 +437,13 @@ test('a row says in a few words what approving would leave open and who recommen
   assert.deepEqual(effectSummary(shared),{text:'חסר רק אם תאושר גם הבקשה של Ben Sample',tone:'is-caution'})
   assert.doesNotMatch(effectSummary({...shared,together:[],combining:true}).text,/^אין חוסר$/)
   assert.match(effectSummary({gaps:[],worse:[],updating:true}).text,/מתעדכן/)
+  // A check that failed does not count as "no gap".
+  assert.equal(effectSummary({...shared,together:[],unsure:true}).text,'אין חוסר לבד')
+  // More than two requests depend on the order of the approvals, so only the days are named.
+  const rough=roughGaps([{title:'Desk',missing:1,starts:Date.parse('2090-04-13T20:00Z'),stops:Date.parse('2090-04-14T04:00Z')},
+    {title:'Gate',missing:2,starts:Date.parse('2090-04-14T04:00Z'),stops:Date.parse('2090-04-15T00:00Z')}])
+  assert.match(rough,/״Desk״, ״Gate״, בסביבות 13\.04\.2090 עד 14\.04\.2090/)
+  assert.doesNotMatch(rough,/\d:\d\d/)
   assert.equal(effectSummary({pending:true}).tone,'')
 
   const step=(action,by_owner=0)=>({action,by_owner,first_name:'Lead',last_name:'Sample',at:'2090-04-01 08:00:00'})

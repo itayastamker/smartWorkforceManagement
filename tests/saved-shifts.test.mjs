@@ -793,6 +793,24 @@ test('with two people away nobody passes 20 hours in a row, and the warning befo
   checkRotation(after)
 })
 
+test('what a pair of requests would leave open is exactly what approving one after the other leaves open',t=>{
+  for(const order of [['crew03','crew07'],['crew07','crew03']]){
+    const {db,w,owner,patrol,clock}=rotation(t,15,6)
+    assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,durationMode:'automatic',ceilingHours:8})),undefined)
+    clock.now=Date.parse('2090-04-06T07:00Z')
+    for(const id of ['crew03','crew07'])w.submitRequest(id,w.context(id),data({start:'2090-04-09',end:'2090-04-09',reason:'Course'}))
+    db.exec("UPDATE account_requests SET status='final'")
+    const requestOf=id=>w.requests('owner',owner).find(row=>row.account_id===id)
+    const saved=JSON.stringify(w.savedShifts(owner)),{together,names}=w.leaveEffect('owner',owner,requestOf(order[0]))
+    assert.deepEqual(names,[order[1]+' Sample'])
+    assert.ok(together.length)
+    assert.equal(JSON.stringify(w.savedShifts(owner)),saved)
+    for(const id of order)assert.equal(approve(w,'owner',requestOf(id).id),undefined)
+    assert.deepEqual(together.map(({title,starts,stops,missing})=>[title,starts,stops,missing]),
+      w.savedShifts(owner).filter(shift=>shift.missing).map(shift=>[shift.task.title,shift.start,shift.stop,shift.missing]))
+  }
+})
+
 test('approving leave in a published week never rebuilds it, also after earlier approvals',t=>{
   const {db,w,owner,patrol,clock}=rotation(t,15,6)
   assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,durationMode:'automatic',ceilingHours:8})),undefined)
