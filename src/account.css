@@ -663,6 +663,11 @@ dd{margin:0;overflow-wrap:anywhere}
 .workload-exceptions li.warn{background:var(--warn-soft)}
 .exception-who{display:grid;justify-items:start;gap:3px;overflow-wrap:anywhere}
 .exception-what{display:grid}
+.exception-actions{display:flex;flex-wrap:wrap;gap:8px}
+.solution-list,.solution-list ul{display:grid;gap:12px;margin:0;padding:0;list-style:none}
+.solution-list>li{padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius-s)}
+.solution-list ul{gap:8px;margin:8px 0}
+.solution-list table{margin:8px 0}
 .wl-results{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
 .wl-heading{justify-content:space-between}
 .wl-empty{color:var(--muted)}
@@ -883,7 +888,6 @@ dd{margin:0;overflow-wrap:anywhere}
   .dialog-actions .primary{flex:1}
   .workload-exceptions li{grid-template-columns:minmax(0,1fr)}
   .exception-who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
-  .workload-exceptions li .btn{justify-self:start}
   .wl-stats>div{padding:11px 12px}
   .wl-stats dt{font-size:.82rem}
   .wl-stats dd{font-size:1.25rem}

@@ -106,3 +106,86 @@ test('the commander hears once when a change makes someone pass a limit',t=>{
   assert.equal(alerts(db,'manager').length,1)
   assert.equal(alerts(db,'owner').length,0)
 })
+
+// Three people are away from a rotation that has just enough people, so the plan needs stretches of 20 hours.
+function tightRotation(t) {
+  const base=fixture(t,16),{db,w,create}=base,manager=()=>w.context('manager')
+  const patrol={title:'Patrol',mode:'continuous',start:'2090-04-08',end:'2090-04-14',fromTime:'07:00',toTime:'07:00',shiftHours:4,headcount:3}
+  create(patrol)
+  create({...patrol,title:'Standby A',headcount:4,standby:1,sleep:1,follows:1})
+  create({...patrol,title:'Standby B',headcount:4,standby:1,sleep:1,follows:2})
+  w.setApproval('owner',data({team:1,accountId:'manager',enabled:1}))
+  for(const id of ['crew00','crew01','crew02']){
+    assert.equal(w.submitRequest(id,w.context(id),data({start:'2090-04-10',fromTime:'08:00',end:'2090-04-11',toTime:'20:00',reason:'Course'})),undefined)
+    const {id:requestId}=db.prepare('SELECT max(id) AS id FROM account_requests').get()
+    const effect=w.leaveEffect('manager',manager(),w.requests('manager',manager()).find(row=>row.id===requestId))
+    assert.equal(w.decide('manager',manager(),data({requestId,decision:'approve',confirmed:effect.token})),undefined)
+  }
+  return base
+}
+const people=w=>new Map(w.savedShifts({role:'owner'}).map(shift=>[`${shift.task.id}:${shift.start}`,shift.people.map(({id})=>id).sort().join()]))
+const missing=w=>w.savedShifts({role:'owner'}).reduce((sum,shift)=>sum+shift.missing,0)
+
+test('a stretch that is too long can be solved, and only what was shown changes',t=>{
+  const {db,w,owner}=tightRotation(t)
+  const breaks=limitBreaks(w,owner),ask=item=>({kind:item.kind,personId:item.person.id,start:item.start})
+  assert.ok(breaks.length)
+  const answers=breaks.map(item=>[item,w.solutions('owner',owner,ask(item)).options])
+  // Every stretch has a way out, at the least an open place.
+  for(const [,options] of answers)assert.ok(options.length&&options.every(option=>option.done))
+  const same=(a,b)=>a.kind===b.kind&&a.person.id===b.person.id&&a.start===b.start
+  for(const opens of [false,true]){
+    const current=limitBreaks(w,owner).map(item=>[item,w.solutions('owner',owner,ask(item)).options.find(option=>Boolean(option.opens)===opens)]).find(([,option])=>option)
+    if(!opens&&!current)continue
+    const [item,option]=current,before=people(w),open=missing(w)
+    const form=token=>data({kind:item.kind,person:item.person.id,start:item.start,token})
+    assert.match(w.applySolution('owner',owner,form('0')),/הלוח השתנה/)
+    assert.deepEqual(people(w),before)
+    assert.equal(w.applySolution('owner',owner,form(option.token)),undefined)
+    const after=people(w),changed=[...after].filter(([key,ids])=>before.get(key)!==ids).map(([key])=>key).sort()
+    assert.deepEqual(changed,option.moves.map(({shift})=>`${shift.task.id}:${shift.start}`).sort())
+    assert.equal(missing(w),open+(opens?1:0))
+    const left=limitBreaks(w,owner)
+    assert.ok(!left.some(other=>same(other,item)))
+    // Nobody else passes a limit because of it.
+    assert.deepEqual(newBreaks(breaks,left),[])
+    // It is a manual choice, so planning again keeps it.
+    assert.ok(w.shiftOverrides({role:'owner'}).length)
+    assert.match(w.applySolution('owner',owner,form(option.token)),/הלוח השתנה/)
+  }
+  assert.ok(db.prepare('SELECT count(*) AS n FROM shift_notices').get().n)
+})
+
+test('an uneven load is solved with trades that make nobody else an exception',t=>{
+  const {db,w,owner,create}=fixture(t,6)
+  create({title:'Night',start:'2090-04-08',end:'2090-04-13',fromTime:'00:00',toTime:'08:00',shiftHours:8})
+  create({title:'Day',start:'2090-04-08',end:'2090-04-13',fromTime:'10:00',toTime:'18:00',shiftHours:8})
+  // One person has every night, and the others share the days.
+  const saved=w.savedShifts(owner),put=db.prepare('UPDATE saved_shifts SET people=? WHERE task_id=? AND starts=?')
+  saved.filter(shift=>shift.task.id===1).forEach(shift=>put.run('["crew00"]',1,shift.start))
+  saved.filter(shift=>shift.task.id===2).forEach((shift,n)=>put.run(JSON.stringify(['crew0'+(n%5+1)]),2,shift.start))
+  const [worst]=loadOutliers(w,{id:'owner'},owner).found
+  assert.equal(worst.person.id,'crew00')
+  const exception={kind:'load',personId:'crew00',start:0},{options}=w.solutions('owner',owner,exception)
+  assert.ok(options.length)
+  assert.equal(new Set(options.map(option=>option.token)).size,options.length)
+  const [first]=options
+  assert.equal(w.applySolution('owner',owner,data({kind:'load',person:'crew00',start:0,token:first.token})),undefined)
+  const after=loadOutliers(w,{id:'owner'},owner).found
+  assert.ok(!after.some(({person})=>person.id!=='crew00'))
+  if(first.done)assert.deepEqual(after,[])
+  assert.equal(missing(w),0)
+  assert.deepEqual(limitBreaks(w,owner),[])
+})
+
+test('only someone who may change shifts gets solutions, and only for their own team',t=>{
+  const {w,owner}=tightRotation(t),[item]=limitBreaks(w,owner)
+  const ask={kind:item.kind,personId:item.person.id,start:item.start}
+  assert.ok(w.solutions('manager',w.context('manager'),ask).options.length)
+  assert.equal(w.solutions('other',w.context('other'),ask),null)
+  assert.equal(w.solutions('crew05',w.context('crew05'),ask),null)
+  const {token}=w.solutions('owner',owner,ask).options[0],form=data({kind:ask.kind,person:ask.personId,start:ask.start,token}),before=people(w)
+  assert.equal(typeof w.applySolution('crew05',w.context('crew05'),form),'string')
+  assert.equal(typeof w.applySolution('other',w.context('other'),form),'string')
+  assert.deepEqual(people(w),before)
+})

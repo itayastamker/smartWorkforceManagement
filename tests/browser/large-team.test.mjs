@@ -119,8 +119,13 @@ test('a team of 1,000 keeps one height and opening another team keeps the place'
   await page.locator('#exceptions .list-pager',{hasText:'עמוד 2 מתוך 2'}).waitFor()
   assert.equal(await listed.count(),10)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  // Shifts that are over cannot be moved, and the page says so instead of offering something.
+  await listed.first().locator('a.primary').click()
+  await page.locator('#solutions',{hasText:'לא נמצאה החלפה'}).waitFor()
+  await page.keyboard.press('Escape')
+  await page.waitForURL(url=>!url.searchParams.has('solve'))
   // The numbers in the detail are the ones in the list.
-  await listed.first().locator('a').click()
+  await listed.first().locator('a:not(.primary)').click()
   await page.locator('.workload-team tbody',{hasText:'24'}).first().waitFor()
   assert.equal(await page.locator('.wl-table tbody .wl-expand').count(),1)
   assert.deepEqual(problems,[])

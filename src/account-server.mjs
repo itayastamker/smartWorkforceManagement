@@ -13,7 +13,7 @@ import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLa
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
-import { limitBreaks, loadOutliers } from './workload-exceptions.mjs'
+import { extraPerWeek, limitBreaks, loadOutliers } from './workload-exceptions.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -475,23 +475,24 @@ function renderExceptions(account,context,params,team){
   if(!checked&&!breaks.length)return ''
   const wide=context.role==='owner',inHours=value=>`<bdi>${hours.format(value)}</bdi>`
   const absences=breaks.length?workspace.approvedAbsences(account.id,context,...[Math.min(...breaks.map(item=>item.start)),Math.max(...breaks.map(item=>item.stop))].map(value=>new Date(value).toISOString().slice(0,10))):[]
-  const row=(kind,person,what,why,href,label)=>`<li class="${kind}"><span class="exception-who"><strong>${displayName(person)}</strong>${wide?`<span class="team-chip ${teamTone(person.team_id)}">${esc(person.team_name)}</span>`:''}</span>
-      <span class="exception-what"><strong>${what}</strong><small>${why}</small></span><a class="btn" href="${esc(href)}" aria-label="${label} · ${displayName(person)}">${label}</a></li>`
+  const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to','open','exceptions','exceptionPage'].includes(key))
+  const maySolve=context.rights?.includes('staff')
+  const row=(kind,person,what,why,href,label,solve)=>`<li class="${kind}"><span class="exception-who"><strong>${displayName(person)}</strong>${wide?`<span class="team-chip ${teamTone(person.team_id)}">${esc(person.team_name)}</span>`:''}</span>
+      <span class="exception-what"><strong>${what}</strong><small>${why}</small></span><span class="exception-actions">${maySolve?`<a class="btn primary" href="/workload?${esc(String(new URLSearchParams([...kept,...Object.entries(solve)])))}#solutions" aria-label="איך לפתור · ${displayName(person)}">איך לפתור?</a>`:''}<a class="btn" href="${esc(href)}" aria-label="${label} · ${displayName(person)}">${label}</a></span></li>`
   const breakRow=({kind,person,start,stop,length,limit})=>{
     const times=timeSpan(...[start,stop].map(value=>new Date(value).toISOString().slice(0,16)))
     const away=new Set(absences.filter(item=>item.team_id===person.team_id&&item.starts<stop&&item.stops>start).map(item=>item.account_id)).size
     const reason=!away?'':away===1?' אדם אחד מהצוות בהיעדרות בזמן הזה.':` ${away} אנשים מהצוות בהיעדרות בזמן הזה.`
     return row('bad',person,kind==='stretch'?`${inHours(length/3600000)} שעות ברצף · ${times}`:length?`רק ${inHours(length/3600000)} שעות מנוחה · ${times}`:`אין מנוחה בין משמרות · ${timeSpan(...[start,start].map(value=>new Date(value).toISOString().slice(0,16))).replace(/–[\d:]+/,'')}`,
       (kind==='stretch'?`הגבול הרגיל בצוות הוא ${limit/3600000} שעות, כולל כוננות.`:`בין משמרות פעילות צריך ${limit/3600000} שעות מנוחה.`)+reason,
-      '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח')
+      '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח',{solve:kind,person:person.id,start})
   }
   const names={night:'שעות פעילות בלילה',active:'שעות פעילות'}
   const loadRow=({person,measures,hidden})=>row('warn',person,measures.map(({key,hours:value})=>`${inHours(value)} ${names[key]}`).join(' · '),
     `הרגיל בצוות: ${measures.map(({key,usual})=>`${inHours(usual)}${measures.length>1?' '+names[key]:''}`).join(', ')}.${hidden?' סך כל השעות רגיל, ולכן זה לא נראה בממוצע.':''}`,
-    `/workload?${new URLSearchParams({mode:'range',scope:wide?'team-'+person.team_id:'all',from,to,open:person.team_id,member:`${person.first_name} ${person.last_name}`})}#load-${person.team_id}`,'לראות פירוט')
+    `/workload?${new URLSearchParams({mode:'range',scope:wide?'team-'+person.team_id:'all',from,to,open:person.team_id,member:`${person.first_name} ${person.last_name}`})}#load-${person.team_id}`,'לראות פירוט',{solve:'load',person:person.id})
   // A long list opens one page at a time, and the other list stays short.
-  const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to','open'].includes(key))
-  const address=more=>'/workload?'+esc(String(new URLSearchParams([...kept,...Object.entries(more)])))+'#exceptions'
+  const address=more=>'/workload?'+esc(String(new URLSearchParams([...kept.filter(([key])=>!key.startsWith('exception')),...Object.entries(more)])))+'#exceptions'
   const group=(kind,title,items,draw)=>{
     if(!items.length)return ''
     const all=params?.get('exceptions')===kind,page=all?pageOf(items,params.get('exceptionPage')):null
@@ -502,7 +503,40 @@ function renderExceptions(account,context,params,team){
   const people=new Set([...breaks,...loads].map(item=>item.person.id)).size
   return `<section class="panel workload-exceptions" id="exceptions" aria-labelledby="exceptions-title" data-partial>
     <div class="exceptions-head"><h2 id="exceptions-title">חריגים בעומס</h2><span class="muted">${!people?`אין חריגים. נבדקו ${checked} אנשים.`:`${people===1?'אדם אחד':people+' אנשים'} מתוך ${checked}`}</span></div>
-    ${group('bad','מעבר לגבול, מעכשיו והלאה',breaks,breakRow)}${group('warn',`הרבה יותר מהרגיל בצוות, ${dateSpan(from,to)}`,loads,loadRow)}</section>`
+    ${group('bad','מעבר לגבול, מעכשיו והלאה',breaks,breakRow)}${group('warn',`הרבה יותר מהרגיל בצוות, ${dateSpan(from,to)}`,loads,loadRow)}
+    ${loads.length?`<p class="muted">הרבה יותר מהרגיל: לפחות פי 1.5 מהאמצע של הצוות, פער של יותר ממשמרת אחת, ולפחות ${extraPerWeek} שעות פער לכל שבוע בתקופה. כוננות עם שינה לא נספרת כאן.</p>`:''}</section>${renderSolutions(account,context,params,kept)}`
+}
+
+// What can be done about one exception. Each answer shows its whole effect before the button that makes it.
+function renderSolutions(account,context,params,kept){
+  const kind=params?.get('solve')
+  if(!['stretch','rest','load'].includes(kind))return ''
+  const personId=params.get('person')||'',start=Number(params.get('start'))||0
+  const found=workspace.solutions(account.id,context,{kind,personId,start}),close='/workload?'+esc(String(new URLSearchParams(kept)))+'#exceptions'
+  const frame=(title,body)=>`<dialog open class="panel shift-dialog exception-solutions" id="solutions" aria-labelledby="solutions-title">
+    <div class="shift-dialog-heading"><h2 id="solutions-title" tabindex="-1" autofocus>${title}</h2><a class="dialog-close" href="${close}" data-shift-close aria-label="סגירת הפתרונות"></a></div>${body}</dialog>`
+  if(!found)return frame('החריגה כבר לא קיימת','<p>הלוח השתנה, ואין מה לפתור כאן.</p>')
+  const {exception,person,usual,options}=found,value=number=>`<bdi>${hours.format(number)}</bdi>`
+  const clock=time=>new Date(time).toISOString().slice(0,16)
+  const what=kind==='stretch'?`${value(exception.length/3600000)} שעות ברצף`:kind==='rest'?exception.length?`רק ${value(exception.length/3600000)} שעות מנוחה`:'אין מנוחה בין משמרות':
+    exception.measures.map(({key,hours:amount})=>`${value(amount)} ${key==='night'?'שעות פעילות בלילה':'שעות פעילות'}`).join(' · ')
+  const changed=(before,after)=>Math.abs(before-after)<0.01?value(after):`${value(before)} ← <strong>${value(after)}</strong>`
+  const effect=({person,before,after,stretch})=>`<tr><th scope="row">${displayName(person)}</th>${stretch?`<td>${changed(stretch[0]/3600000,stretch[1]/3600000)}</td>`:''}<td>${changed(before.active,after.active)}</td><td>${changed(before.night,after.night)}</td></tr>`
+  const when=shift=>timeSpan(clock(shift.start),clock(shift.stop)),task=shift=>`<strong>${esc(shift.task.title)}</strong>`,name=displayName(person)
+  // Two people who change places at the same hours read best as one line.
+  const move=({shift,back,other})=>!other?`${task(shift)} · ${when(shift)}<br>המשמרת יורדת מ${name}, והמקום נשאר פנוי`:
+    !back?`${task(shift)} · ${when(shift)}<br>${displayName(other)} במקום ${name}`:
+      back.start===shift.start&&back.stop===shift.stop?`${when(shift)}<br>${displayName(other)} ב${task(shift)}, ${name} ב${task(back)}`:
+        `${task(shift)} · ${when(shift)}<br>${displayName(other)} במקום ${name}<br>${task(back)} · ${when(back)}<br>${name} במקום ${displayName(other)}`
+  const titleOf=(swaps,opens)=>opens?'להשאיר מקום פנוי':swaps.length>1?`${swaps.length} החלפות`:swaps[0].back?'החלפה בין שניים':'העברת משמרת'
+  const answers=options.map(({swaps,effects,done,opens,token},index)=>`<li><h3>${titleOf(swaps,opens)}${index===0&&done&&!opens?' <span class="status approved">מומלץ</span>':''}</h3>
+      <ul>${swaps.map(item=>`<li>${move(item)}</li>`).join('')}</ul>
+      <table class="workspace-hours"><thead><tr><th scope="col">לפני ← אחרי</th>${effects[0].stretch?'<th scope="col">רצף ארוך ביותר</th>':''}<th scope="col">שעות פעילות</th><th scope="col">שעות לילה</th></tr></thead><tbody>${effects.map(effect).join('')}</tbody></table>
+      <p>${opens?'<strong class="workspace-staffing-gap">יתווסף מקום פנוי אחד ללוח.</strong>':done?'החריגה נפתרת, בלי מקום פנוי חדש ובלי חריגה אצל מישהו אחר.':'זה מקטין את החריגה, אבל לא פותר אותה עד הסוף.'}</p>
+      <form method="post" action="/workload/solve">${[...kept,['kind',kind],['person',personId],['start',start]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}<button class="${opens?'':'primary'}" name="token" value="${token}">${opens?'להוריד מהמשמרת':'לבצע את השינוי'}</button></form></li>`).join('')
+  const replaced=options.some(option=>!option.opens)
+  return frame(`${displayName(person)}: ${what}`,`${replaced?'':`<p>${kind==='load'?'לא נמצאה החלפה שמקטינה את הפער בלי ליצור חריגה אצל מישהו אחר.':'לא נמצא מי שיכול להחליף בלי ליצור חריגה חדשה. לפעמים אורך אחר למשמרות, במסך <a href="/tasks">משימות</a>, או אדם נוסף בצוות עוזרים.'}${options.length?' אפשר להשאיר את הלוח כמו שהוא, או לבחור במקום פנוי:':' הלוח נשאר כמו שהוא.'}</p>`}
+    ${options.length?`<ol class="solution-list">${answers}</ol><p class="muted">שום דבר לא משתנה עד שלוחצים.${usual?` השעות הן מ־3 שבועות. הרגיל בצוות: ${value(usual.active)} שעות פעילות ו־${value(usual.night)} שעות לילה.`:''} מי שהמשמרות שלו משתנות יקבל התראה, והשינוי יישמר כשיבוץ ידני.</p>`:''}`)
 }
 
 function renderWorkload(account,context,params){
@@ -575,6 +609,7 @@ function renderWorkload(account,context,params){
       <p>כל המשמרות שעוד לא התחילו יתוכננו מההתחלה, כך שהעומס והלילות יתחלקו מחדש. שיבוצים ידניים ומשמרות שהתחילו לא ישתנו. מי שהמשמרות שלו ישתנו יקבל התראה.</p>
       <button class="primary">לתכנן מחדש</button></form></details>`
   const changed=params?.get('replanned')
+  const solved=params?.get('solved')==='1'?'<p class="notice" role="status">השינוי נשמר בלוח, ומי שהמשמרות שלו השתנו קיבל התראה.</p>':''
   const replanned=/^\d{1,6}$/.test(changed||'')?`<p class="notice" role="status">${changed==='0'?'התכנון מחדש הסתיים. לא היה צורך בשינוי.':changed==='1'?'התכנון מחדש הסתיים. משמרת אחת השתנתה.':`התכנון מחדש הסתיים. ${changed} משמרות השתנו.`}</p>`:''
   // One team is open at a time, and only one page of its people is sent.
   const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to'].includes(key))
@@ -620,7 +655,7 @@ function renderWorkload(account,context,params){
   const calendar=custom?'':esc('/calendar?'+new URLSearchParams({mode:period.mode,date:first,...team?{scope}:{}}))
   const summary=personal||!totalHours&&!needed?'':workloadSummary({groups,open,covered,needed,participants:assignedCount,calendar})
   return `<div class="wl-report">
-    ${controls}${replanned}${personal?'':renderExceptions(account,context,params,team)}
+    ${controls}${replanned}${solved}${personal?'':renderExceptions(account,context,params,team)}
     ${summary}
     <section class="wl-results">
       <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>
@@ -1028,6 +1063,7 @@ const workspacePosts={
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>workspace.setShiftStaffing(account.id,context,data)},
   '/workload/replan':{view:'workload',update:(account,context,data)=>workspace.replan(account.id,context,data)},
+  '/workload/solve':{view:'workload',update:(account,context,data)=>workspace.applySolution(account.id,context,data)},
   '/account/photo':{view:'account',update:(account,context,data)=>workspace.savePhoto(account.id,data)},
   '/account/profile':{view:'account',update:(account,context,data)=>workspace.saveProfile(account.id,data)},
   '/people/permissions':{view:'people',update:(account,context,data)=>workspace.setPermissions(account.id,data)},
@@ -1157,6 +1193,12 @@ return async function handle(req,res,url,sessionHash,session) {
       if(error?.preview){
         account.replacements=error.preview
         return respond(res,200,view,'',account,data)
+      }
+      if(path==='/workload/solve'){
+        const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to','open'].includes(key)))
+        if(error)return respond(res,400,view,error,account,query)
+        query.set('solved',1)
+        return redirect(res,'/workload?'+query)
       }
       if(path==='/workload/replan'){
         const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to'].includes(key)))

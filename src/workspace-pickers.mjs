@@ -282,7 +282,7 @@ document.querySelectorAll('[data-filter-list]').forEach(list=>{
   input.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault()})
   filter()
 })
-const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps')
+const workspaceDialog=document.querySelector('#shift-editor, #task-editor, #gaps, #solutions')
 if(workspaceDialog?.showModal){
   const error=document.querySelector('.workspace-main > .formError')
   if(error)(workspaceDialog.querySelector('.shift-edit-options, form')||workspaceDialog.firstElementChild).before(error)

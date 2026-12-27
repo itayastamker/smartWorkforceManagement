@@ -2,6 +2,7 @@ import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
 import { Diary, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
 import { limitBreaks, newBreaks } from './workload-exceptions.mjs'
+import { solveException } from './exception-solutions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { localNow, savedShifts } from './saved-shifts.mjs'
@@ -805,6 +806,35 @@ export function accountWorkspace(db,clock=Date.now) {
         const planned=shifts.plan(undefined,null,team),changed=shifts.compare(planned).length
         shifts.sync(actor,'replan',planned)
         return changed
+      })
+    },
+    // Ways out of one exception in the workload, for whoever may change the shifts of that team.
+    solutions(actor,context,exception) {
+      return context.rights.includes('staff')?solveException(this,{id:actor},context,exception):null
+    },
+    // Makes the changes of one solution, exactly as they were shown. The people in them stay as a manual choice.
+    applySolution(actor,context,data) {
+      if(!rights.read(actor).includes('staff'))return 'אין הרשאה לערוך כוח אדם.'
+      return atomic(()=>{
+        const changed=new Unconfirmed('הלוח השתנה מאז שההצעה הוצגה, ולכן שום דבר לא נשמר. אפשר לפתוח שוב את הפתרונות ולבחור מהרשימה המעודכנת.')
+        const option=this.solutions(actor,context,{kind:data.get('kind'),personId:data.get('person'),start:Number(data.get('start'))||0})
+          ?.options.find(option=>option.token===data.get('token'))
+        if(!option)throw changed
+        const schedule=shifts.plan(),pin=db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
+          ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`)
+        const roster=new Map(this.roster({role:'owner'}).map(person=>[person.id,person]))
+        for(const {shift,out,in:other} of option.moves){
+          const planned=schedule.find(item=>slotKey(item)===slotKey(shift))
+          if(!planned?.people.some(({id})=>id===out.id))throw changed
+          planned.people=[...planned.people.filter(({id})=>id!==out.id),...other?[roster.get(other.id)]:[]]
+          planned.pinned=planned.people.map(({id})=>id)
+          planned.missing=planned.required-planned.people.length
+          pin.run(shift.task.id,shift.start,shift.stop,JSON.stringify(planned.pinned))
+        }
+        shifts.sync(actor,'staffing',schedule)
+        // If the check before saving had to plan anything else, this is no longer what the commander saw.
+        const saved=new Map(this.savedShifts({role:'owner'}).map(shift=>[slotKey(shift),shift.people.map(({id})=>id).sort().join()]))
+        if(schedule.some(shift=>saved.get(slotKey(shift))!==shift.people.map(({id})=>id).sort().join()))throw changed
       })
     },
     cancelTask(context,data) {

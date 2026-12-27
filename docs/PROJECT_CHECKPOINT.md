@@ -43,5 +43,6 @@ Code that changes the roster, tasks, leave or events outside `accountWorkspace` 
 
 - `src/workload-exceptions.mjs` finds what the top of the workload page shows. Only people who stand out are listed.
 - Passed limits, from now on: a stretch over the usual limit of the team, standby included, and less than 8 hours of rest between active shifts.
-- Far above the team, over one week back and two ahead: at least 12 active or active night hours, and at least 50 percent, more than the middle of the team. Standby with sleep is not active work here. People are compared only inside their own team.
+- Far above the team, over one week back and two ahead: at least 1.5 times the middle of the team in active or active night hours, more than one whole shift above it, and at least 4 hours above it for every week the team has shifts in. Standby with sleep is not active work here. People are compared only inside their own team.
 - When a change makes someone pass a limit, the team manager gets a notice once. In a team without a manager it goes to the main manager.
+- `src/exception-solutions.mjs` offers ways out to whoever may change shifts: hand a shift over, trade shifts, or keep the limit and leave a place open. An answer never makes another person an exception. The commander sees the effect first, and the change is saved only if it is still the one that was shown. It stays as a manual choice.
