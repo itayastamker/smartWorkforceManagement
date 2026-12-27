@@ -204,8 +204,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .stat strong{display:block;margin-top:2px;font-size:2.3rem;line-height:1.2;font-weight:600;font-variant-numeric:tabular-nums}
 .stat.green strong{color:var(--good)}.stat.blue strong{color:var(--info)}.stat.amber strong{color:var(--warn)}
 .stat span{color:var(--muted);font-size:.88rem}
-.workspace-main .today-line{margin:2px 0 0;color:var(--muted)}
-.today-line strong{color:var(--ink);font-weight:600}
+.workspace-main .today-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 14px;margin:4px 0 0;color:var(--muted)}
+.today-line strong{color:var(--accent);font-size:2.1rem;font-weight:700;line-height:1.3}
 .home-side{display:grid;gap:14px;min-width:0}
 .home-side>.panel{margin:0}
 .board-part{padding:9px 20px 7px;border-bottom:1px solid var(--line);background:var(--sunken);color:var(--muted);font-size:.86rem;font-weight:600}
@@ -660,6 +660,16 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .person-picker li{min-height:40px;padding:8px 10px;border-radius:var(--radius-s)}
 .person-picker [role=option]{cursor:pointer}
 .person-picker [role=option]:is(:hover,[aria-selected=true]){background:var(--accent-soft)}
+/* A search box: each match with its team at the end of the line. */
+.people-search .person-picker{flex:1}
+.list-filters .person-picker{flex:0 1 17rem}
+.is-search ul{min-width:min(22rem,calc(100vw - 40px));max-height:min(24rem,50vh)}
+.is-search li{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:44px}
+.is-search li small,.is-search li:not([role=option]){color:var(--muted)}
+.is-search li small{flex:none;max-width:55%;overflow-wrap:anywhere}
+.is-search li:not([role=option]){font-size:.9rem}
+:is(.org-team,.workload-team):has([role=listbox]:not([hidden])){overflow:visible}
+.wl-search{max-width:30rem}
 .people-results{margin-bottom:16px}
 .people-results h2{margin-top:0}
 
@@ -679,8 +689,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .workspace-main .org-root{padding:12px 20px}
 a.org-person:hover{border-color:var(--accent)}
 .org-profile-arrow{display:grid;place-items:center;width:24px;height:24px;flex:none;color:var(--muted)}
-.org-team.is-open{grid-column:1/-1}
-.org-teams{display:grid;grid-auto-flow:dense;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));align-items:start;gap:14px;margin-bottom:14px}
+/* One team in a line, so a team opens where it stands and the others keep their order. */
+.org-teams{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-bottom:14px}
 .org-team{margin:0;padding:0;overflow:clip}
 .workspace-main .org-team-head{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;width:100%;padding:15px 18px;border:0;border-radius:0;background:none;text-align:start}
 .workspace-main .org-team-head:hover{background:var(--sunken)}
@@ -697,6 +707,7 @@ a.org-person:hover{border-color:var(--accent)}
 .org-command form,.team-settings form,.org-person-options form{margin:10px 0}
 .org-vacant{display:flex;align-items:center;justify-content:space-between;min-height:52px;padding:10px 14px;border:1px dashed var(--line-strong);border-radius:var(--radius-s)}
 @media(min-width:1000px){.org-team.is-open .org-members,.people-results .org-members{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:0 24px}}
+@media(min-width:900px){.org-team-head>span{display:grid;grid-template-columns:1.2fr 1fr 1fr;align-items:center;gap:0 20px}}
 @media(min-width:760px){.org-team .final-say{display:flex;align-items:center;justify-content:space-between;gap:10px 24px;max-width:none}.org-team .final-say button{flex:none}}
 .workspace-main .wl-balance th:first-child{overflow-wrap:normal}
 .org-members li{border-bottom:1px solid var(--line)}
@@ -847,7 +858,7 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
 .wl-report .wl-replan{border:0;border-top:1px solid var(--line);border-radius:0;box-shadow:none}
 .wl-report details{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
 .wl-teams{display:grid;gap:10px}
-.workload-team{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:clip}
+.workload-team{scroll-margin-top:80px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);overflow:clip}
 .workspace-main .wl-disclosure{align-items:center;color:inherit;text-decoration:none;display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:18px;width:100%;padding:13px 18px;border:0;border-radius:0;text-align:start}
 .workspace-main .wl-disclosure:has(.wl-total){grid-template-columns:minmax(0,1.15fr) minmax(80px,1fr) minmax(6rem,auto) 32px}
 .wl-name{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:center;gap:0 12px}
@@ -921,6 +932,7 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
   input:not([type=checkbox]),select,textarea{font-size:16px;min-height:46px}
   button,.btn,.workspace-main summary{min-height:44px}
   h1{font-size:1.5rem}
+  .today-line strong{font-size:1.6rem}
   header{height:56px;padding-inline-end:10px;background:var(--rail);border:0}
   header .brand{width:auto;padding-inline:16px 8px;background:none;font-size:.95rem}
   .header-tools{gap:2px}
@@ -1031,12 +1043,11 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
   .line-title h3{font-size:1rem}
   .record-actions{width:100%}
   .task-list-toolbar .btn,.compose:not([open]),.compose:not([open])>summary{width:100%}
-  .list-filters label{flex:1 1 40%;min-width:0}
+  .list-filters :is(label,.person-picker){flex:1 1 40%;min-width:0}
   .request-scope,.request-scope label{flex:1 1 100%}
   .request-scope select{flex:1;min-width:0}
   .people-toolbar>*,.account-form .people-search{flex:1 1 100%}
   .authority-bar .primary{flex:none}
-  .org-teams{grid-template-columns:minmax(0,1fr)}
   .workspace-main dl:not(.wl-stats){gap:8px 16px}
   .shift-dialog,.task-editor-dialog,#access-dialog{padding-inline:16px}
   .shift-dialog-heading,.task-editor-heading,.access-heading,.dialog-actions{margin-inline:-16px;padding-inline:16px}
@@ -1045,7 +1056,7 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
   .exception-who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
   .wl-stats>div{padding:11px 12px}
   .wl-stats dt{font-size:.82rem}
-  .wl-stats dd{font-size:1.25rem}
+  .wl-stats dd{font-size:1.08rem}
   .wl-stats dd small{display:block;font-size:.82rem;line-height:1.45}
   .workspace-main .wl-disclosure,.workspace-main .wl-disclosure:has(.wl-total){grid-template-columns:minmax(0,1fr) auto 24px;gap:10px;padding:13px 14px}
   .wl-disclosure .workload-track{grid-row:2;grid-column:1/-1}

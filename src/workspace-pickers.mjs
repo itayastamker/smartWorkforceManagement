@@ -299,13 +299,14 @@ document.addEventListener('submit',event=>{if(event.target.matches('.list-filter
 
 // A field that finds one person among many. The form is sent only with a name chosen from the list.
 function setUpPersonPicker(field){
-  const input=field.querySelector('[role=combobox]'),value=field.querySelector('[type=hidden]'),list=field.querySelector('[role=listbox]')
+  const goes=field.matches('.is-search'),input=field.querySelector('[role=combobox]'),value=field.querySelector('[type=hidden]'),list=field.querySelector('[role=listbox]')
   list.id='person-options-'+Math.random().toString(36).slice(2)
   input.setAttribute('aria-controls',list.id)
   let version=0,timer,chosen=input.value,active=-1
   const items=()=>[...list.querySelectorAll('[role=option]')]
   const close=()=>{list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1}
   function choose(item){
+    if(goes)return window.location.assign(item.dataset.href)
     value.value=item.dataset.id
     input.value=chosen=item.textContent
     input.setCustomValidity('')
@@ -321,28 +322,33 @@ function setUpPersonPicker(field){
   }
   async function search(text){
     const seq=++version
-    const query=new URLSearchParams({kind:field.dataset.personPicker,team:field.dataset.team,event:field.dataset.event,q:text})
+    // A search box waits for the second letter. The other filters of its form, such as the dates, go along.
+    if(goes&&text.trim().length<2)return close()
+    const query=new URLSearchParams(goes?[...input.form.querySelectorAll('[type=hidden]')].map(item=>[item.name,item.value]):[])
+    for(const [key,item] of Object.entries({kind:field.dataset.personPicker,team:field.dataset.team,event:field.dataset.event,q:text}))query.set(key,item)
     let found=null
     try{const response=await fetch('/people/find?'+query);if(response.ok)found=await response.json()}catch{}
     if(seq!==version||document.activeElement!==input)return
     list.replaceChildren(...(found?.length?found:[null]).map((person,index)=>{
       const item=document.createElement('li')
       item.textContent=person?person.name:found?'לא נמצאו אנשים בשם הזה':'החיפוש נכשל. נסו שוב.'
-      if(person){item.setAttribute('role','option');item.id=list.id+'-'+index;item.dataset.id=person.id}
+      if(person?.note)item.append(Object.assign(document.createElement('small'),{textContent:person.note}))
+      if(person&&!person.more){item.setAttribute('role','option');item.id=list.id+'-'+index;item.dataset.id=person.id;if(person.href)item.dataset.href=person.href}
       return item
     }))
     list.hidden=false
     active=-1
     input.setAttribute('aria-expanded','true')
   }
-  input.addEventListener('focus',()=>{input.select();search('')})
+  input.addEventListener('focus',()=>{if(goes)return search(input.value);input.select();search('')})
   input.addEventListener('input',()=>{
-    input.setCustomValidity(input.value===chosen?'':'יש לבחור שם מהרשימה.')
+    if(!goes)input.setCustomValidity(input.value===chosen?'':'יש לבחור שם מהרשימה.')
     clearTimeout(timer)
     timer=setTimeout(()=>search(input.value),180)
   })
   input.addEventListener('keydown',event=>{
     if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();mark(active+(event.key==='ArrowDown'?1:active<0?0:-1))}
+    else if(event.key==='Enter'&&goes&&active<0){version++;clearTimeout(timer);close()}
     else if(event.key==='Enter'&&!list.hidden){event.preventDefault();if(active>=0)choose(items()[active])}
     else if(event.key==='Escape'&&!list.hidden){event.preventDefault();event.stopPropagation();close()}
   })

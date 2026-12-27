@@ -124,6 +124,39 @@ test('the home page counts who is away today and a dot in the calendar tells who
     assert.deepEqual(cut,[],`cut at ${width}px`)
   }
 
+  // A team opens where it stands: the page does not move and the teams keep their order.
+  await page.setViewportSize({width:1508,height:700})
+  await page.goto(origin+'/people')
+  const heads=page.locator('.org-team-head'),order=await heads.locator('strong').allInnerTexts()
+  const place=()=>heads.nth(1).evaluate(head=>[window.scrollY,Math.round(head.getBoundingClientRect().top),Math.round(head.getBoundingClientRect().left)])
+  const before=await place()
+  await heads.nth(1).click()
+  await page.locator('.org-team.is-open').waitFor()
+  assert.deepEqual(await place(),before)
+  assert.deepEqual(await heads.locator('strong').allInnerTexts(),order)
+
+  // From the second letter the search offers people, with their team, and the keyboard opens one of them.
+  const search=page.locator('.people-search input'),offers=page.locator('.people-search [role=option]')
+  const asked=[]
+  page.on('request',request=>{if(request.url().includes('/people/find'))asked.push(request.url())})
+  await search.pressSequentially('ח')
+  await page.waitForTimeout(300)
+  assert.equal(await offers.count(),0)
+  assert.deepEqual(asked,[])
+  await search.pressSequentially('ייל 3')
+  await offers.first().waitFor()
+  assert.match(await offers.first().innerText(),/חייל 3 אברהם־רוזנפלד\s+צוות עם שם ארוך במיוחד/)
+  await search.press('ArrowDown')
+  await search.press('Enter')
+  await page.waitForURL(/\/profile\?id=W-0000000000000003$/)
+  // The workload search keeps the dates and opens the team of the person.
+  await page.goto(origin+'/workload?mode=daily')
+  const loads=page.locator('.wl-search input[type=search]')
+  await loads.fill('נועה')
+  await page.locator('.wl-search [role=option]').click()
+  await page.waitForURL(/mode=daily&open=2&member=/)
+  assert.match(await page.locator('.wl-table tbody').first().innerText(),/נועה דגן/)
+
   // The assistant is connected one step at a time, and the settings fold away once it has asked something.
   await page.goto(origin+'/assistant')
   const current=page.locator('.assistant-steps [aria-current]')
