@@ -133,5 +133,5 @@ for(const name of (process.env.PLAYGROUND_BROWSERS||'chromium').split(' '))for(c
   assert.equal(await site.locator('.request',{hasText:reason}).count(),0)
 
   assert.deepEqual(problems,[])
-  assert.deepEqual([...new Set(asked)].filter(url=>url!=='/favicon.ico'),[base],'the page asks its host for nothing but itself')
+  assert.deepEqual([...new Set(asked)],[base],'the page asks its host for nothing but itself')
 })
