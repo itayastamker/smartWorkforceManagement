@@ -690,6 +690,28 @@ test('a saved plan that breaks a rule is planned again when the database opens',
   assert.ok(longestStretch(ownShifts(w.savedShifts(owner),'crew00'))<=18)
 })
 
+test('one stretch over the last limit in a published week is corrected without a new plan for the week',t=>{
+  const {db,w,owner,clock}=rotation(t,15,6)
+  clock.now=Date.parse('2090-04-06T07:00Z')
+  // An older version could leave someone on standby for longer than the limit is now.
+  const saved=w.savedShifts(owner),tooLong=()=>{
+    for(const shift of saved.filter(shift=>shift.task.standby&&shift.date==='2090-04-09'))for(let n=0;n<15;n++){
+      const id='crew'+String(n).padStart(2,'0'),own=ownShifts(saved,id)
+      if(own.some(other=>other.start<shift.stop&&shift.start<other.stop))continue
+      if(longestStretch([...own,shift].sort((a,b)=>a.start-b.start))>lastResortHours)return [shift,id]
+    }
+  }
+  const [shift,id]=tooLong()
+  db.prepare('UPDATE saved_shifts SET people=? WHERE task_id=? AND starts=?').run(JSON.stringify([id,...idsOf(shift).slice(1)]),shift.task.id,shift.start)
+  const before=w.savedShifts(owner)
+  assert.ok(longestStretch(ownShifts(before,id))>lastResortHours)
+  w.importShifts()
+  const after=w.savedShifts(owner)
+  checkRotation(after)
+  const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)))
+  assert.ok(lost.length&&lost.length<=25,`${lost.length} assignments changed`)
+})
+
 test('a change in one team keeps the saved shifts of every other team exactly',t=>{
   const {db,w,owner}=rotation(t,15,6)
   const other=()=>w.savedShifts(owner).filter(shift=>shift.task.team_id===1).map(shift=>[shift.task.title,shift.start,shift.stop,idsOf(shift).join(),shift.missing,shift.manual])
@@ -727,10 +749,9 @@ test('one absence never costs anyone more than 18 hours in a row when a full pla
   }
 })
 
-// Up to a day in a row every place can be filled. With a lower last resort, a little standby may stay open instead.
+// Where the last resort is not enough, a little standby may stay open. Active tasks do not.
 function checkOpen(shifts) {
   const open=shifts.filter(shift=>shift.missing)
-  if(lastResortHours>=24)return assert.deepEqual(open,[])
   assert.ok(open.every(shift=>shift.task.standby))
   assert.ok(open.reduce((sum,shift)=>sum+shift.missing,0)<=8)
 }
@@ -746,6 +767,30 @@ test('one absence in a rotation without spare people is covered and moves few pe
   checkRotation(after)
   const lost=before.flatMap((shift,i)=>idsOf(shift).filter(id=>!idsOf(after[i]).includes(id)))
   assert.ok(lost.length<=30,`${lost.length} assignments changed`)
+})
+
+test('with two people away nobody passes 20 hours in a row, and the warning before approval names what stays open',t=>{
+  const {db,w,owner,patrol,clock}=rotation(t,15,6)
+  assert.equal(w.editTask('owner',owner,data({...patrol,taskId:1,durationMode:'automatic',ceilingHours:8})),undefined)
+  clock.now=Date.parse('2090-04-06T07:00Z')
+  const requestOf=id=>{
+    w.submitRequest(id,w.context(id),data({start:'2090-04-09',end:'2090-04-09',reason:'Course'}))
+    db.exec("UPDATE account_requests SET status='final' WHERE status='review'")
+    return w.requests('owner',owner).find(row=>row.account_id===id)
+  }
+  assert.equal(approve(w,'owner',requestOf('crew03').id),undefined)
+  assert.deepEqual(w.openPlaces(),[])
+  const second=requestOf('crew07'),effect=w.leaveEffect('owner',owner,second)
+  const warned=effect.worse.join(' ').matchAll(/([\d.]+) שעות ברצף/g).toArray().map(([,hours])=>Number(hours))
+  assert.ok(effect.gaps.length&&warned.length)
+  assert.ok(warned.every(hours=>hours>18&&hours<=20),warned.join())
+  assert.equal(approve(w,'owner',second.id),undefined)
+  const after=w.savedShifts(owner)
+  assert.ok(longestOf(after)<=20,`${longestOf(after)} hours in a row`)
+  assert.equal(Math.max(...warned),longestOf(after))
+  assert.equal(after.reduce((sum,shift)=>sum+shift.missing,0),effect.gaps.reduce((sum,gap)=>sum+gap.missing,0))
+  checkOpen(after)
+  checkRotation(after)
 })
 
 test('approving leave in a published week never rebuilds it, also after earlier approvals',t=>{

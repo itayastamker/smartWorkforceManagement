@@ -69,13 +69,14 @@ export function savedShifts(db,workspace,clock) {
 
   // Shifts that have started keep their recorded people. Only later shifts are planned.
   // They keep the people they have now unless a rule, an open place or a real difference in load needs a change.
-  // With "fresh", the shifts of that team are planned as if nobody had seen them yet.
-  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null) {
+  // With "fresh", the shifts of that team are planned as if nobody had seen them yet. "again" plans a team around the
+  // shifts people know, also when nothing it depends on has changed.
+  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null,again=null) {
     const inputs=planInputs(overrides,released,fresh)
     if(!inputs)return []
     // A team whose tasks, people, leave, activities and manual choices are the same keeps its saved shifts exactly.
     const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
-    const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&saved.get(team)===digest).map(([team])=>team))
+    const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&team!==again&&saved.get(team)===digest).map(([team])=>team))
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
     // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
     const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
@@ -232,18 +233,18 @@ export function savedShifts(db,workspace,clock) {
       activities:workspace.eventAssignments(everything,'0001-01-01','9999-12-31')})
   }
   const outdated=()=>problemsIn(list(everything).filter(shift=>!shift.locked)).length>0
-  // A plan that fails is made once more from the start. If that fails too nothing is saved, and the change is undone.
+  // A plan that fails is made again around the shifts people know, and then once more from the start. If that fails too
+  // nothing is saved, and the change is undone.
   function checked(planned) {
-    const problems=problemsIn(planned)
-    if(!problems.length)return planned
-    let again=planned
-    for(const team of new Set(problems.map(problem=>problem.team))){
-      const fresh=plan(undefined,null,team)
-      again=[...again.filter(shift=>shift.task.team_id!==team),...fresh.filter(shift=>shift.task.team_id===team)]
+    let good=planned,problems=problemsIn(good)
+    for(const make of [team=>plan(undefined,null,null,team),team=>plan(undefined,null,team)]){
+      if(!problems.length)break
+      for(const team of new Set(problems.map(problem=>problem.team)))
+        good=[...good.filter(shift=>shift.task.team_id!==team),...make(team).filter(shift=>shift.task.team_id===team)]
+      problems=problemsIn(good)
     }
-    const left=problemsIn(again)
-    if(left.length)throw new PlanRefused(left)
-    return again.sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+    if(problems.length)throw new PlanRefused(problems)
+    return good===planned?planned:good.sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
 
   // The stretches on duty of everyone in the teams whose rotation limits them, one-off activities included.

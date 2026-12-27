@@ -53,7 +53,7 @@ The main manager can also switch to any other person from the account menu at th
 ## How the scheduling works
 
 - A manager describes a task: dates, hours, how many people at a time, and how long a shift may be. The planner splits it into shifts and assigns people.
-- **Rules that are never broken:** no overlaps, no shifts during approved leave, and at least 8 hours of rest between shifts. The exception is a crew that goes straight from a task into a linked standby task in which people may sleep. There, time on duty has a limit, 18 hours unless the manager sets another. It is passed only when a place would otherwise stay open, and never beyond 24 hours.
+- **Rules that are never broken:** no overlaps, no shifts during approved leave, and at least 8 hours of rest between shifts. The exception is a crew that goes straight from a task into a linked standby task in which people may sleep. There, time on duty has a limit, 18 hours unless the manager sets another. It is passed only when a place would otherwise stay open, and never beyond 20 hours unless the manager's own limit is higher. If that is not enough, the place stays open and the manager decides.
 - **Then, in this order:** as few open places as possible, active tasks before standby, and an even share of hours and nights. A place that cannot be filled is shown as open, with the reason.
 - **Changes stay small.** Leave, a new task or an activity plans the shifts ahead again. People keep the shifts they know unless a change fills a place or corrects a real difference. Shifts that already started are never rewritten.
 - **A second opinion.** [`plan-check.mjs`](src/plan-check.mjs) checks every plan against the rules before it is saved. It shares no code with the [planner](src/shift-optimizer.mjs), so a mistake in one is caught by the other.
@@ -83,7 +83,7 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 
 ## Known limits
 
-- A team without spare people has no slack. When two or more are away at once, some of the others can reach 24 hours in a row, standby with sleep included, or places stay open. The site warns about it before the leave is approved.
+- A team without spare people has no slack. When two or more are away at once, some of the others can reach 20 hours in a row, standby with sleep included, and places can still stay open. The site warns about it before the leave is approved.
 - Not in use by a real organization, and there is no public hosted version.
 - Hebrew only, and all times are in the Israel time zone.
 - No password recovery and no email. Notices appear only inside the site.
