@@ -83,6 +83,15 @@ test('the home page counts who is away today and a dot in the calendar tells who
   await page.locator('h1').click()
   await note.waitFor({state:'hidden'})
 
+  // A shift of one hour is too short for names, so it says how many people are in it.
+  await page.evaluate(async fields=>{await fetch('/tasks',{method:'POST',body:new URLSearchParams(fields)})},
+    {title:'קצרה',team:1,mode:'daily',start:day(1),end:day(1),fromTime:'10:00',toTime:'11:00',headcount:2,durationMode:'automatic'})
+  await page.goto(origin+'/calendar?mode=day&date='+day(1))
+  const brief=page.locator('.line-row',{hasText:'קצרה'}).locator('.workspace-shift-link')
+  assert.equal(await brief.locator('.line-few').isVisible(),true)
+  assert.equal(await brief.locator('.line-few').innerText(),'2')
+  assert.match(await brief.getAttribute('title'),/אברהם־רוזנפלד/)
+
   // Nothing in a request may run past its card, in a window of a laptop and on a phone.
   for(const width of [1280,1024,390]){
     await page.setViewportSize({width,height:630})

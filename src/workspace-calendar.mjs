@@ -502,17 +502,21 @@ function nameLines(items,laneWidth){
   let most=2
   for(const {task,window,shift} of items)if(shift){
     const room=(minuteOfDay(window[1])-minuteOfDay(window[0]))/1440*laneWidth-16
+    // The narrowest boxes show how many people there are, and not their names.
+    if(room<40)continue
     let lines=1,used=0
     for(const person of shift.people){
-      const width=(nameInTeam(person,task.team_name).length+2)*6.3
-      if(used&&used+width>room){lines++;used=0}
-      // In a short shift one long name takes several lines.
-      if(width>room&&room>0){lines+=Math.ceil(width/room)-1;used=room}
-      else used+=width
+      const name=nameInTeam(person,task.team_name)
+      // A name moves to the next line in one piece, or word by word where the box is short.
+      for(const part of room<165?name.split(/[ -]/):[name]){
+        const width=(part.length+1.5)*6.5
+        if(used&&used+width>room){lines++;used=0}
+        used+=width
+      }
     }
     most=Math.max(most,lines)
   }
-  return Math.min(most,5)
+  return Math.min(most,8)
 }
 
 // Tasks in a fixed order, so a task keeps its row in the week overview and in every day.
@@ -535,7 +539,7 @@ function renderWeekOverview({days,rows,eventsOn,absencesOn,dayHref,todayKey,show
     return `<i style="${onLine(window)}" title="${window.join('–')}${missing?` · חסרים ${missing}`:''}"${missing?' class="has-gap"':shift?'':' class="is-open"'}>${missing?`<b>${missing}</b>`:''}</i>`
   }).join('')}</div>`:''
   const counted=(label,on)=>days.some(date=>on(date).length)?`<tr class="week-count"><th scope="row">${label}</th>${cells(date=>on(date).length||'')}</tr>`:''
-  return `<div class="week-overview"><table><thead><tr><td></td>${days.map(date=>{
+  return `<div class="week-overview${rows.length>10?' is-dense':''}"><table><thead><tr><td></td>${days.map(date=>{
     const day=asDate(date)
     return `<th scope="col" data-day="${date}"${date===shownDay?' class="is-shown"':''}><a href="${dayHref(date)}"${date===shownDay?' aria-current="true"':''}${date===todayKey?' class="is-today"':''} aria-label="${dayTitle.format(day)}"><span>${weekday.format(day).replace('יום ','')}</span> <b>${day.getUTCDate()}</b></a></th>`
   }).join('')}</tr></thead><tbody>${rows.map(({task,days:byDay})=>
@@ -556,14 +560,14 @@ function renderDayLine({date,rows,eventsOn,absencesOn,away,shiftHref,todayKey,se
     if(others>0)names.push(`<span>ועוד ${others}</span>`)
     const title=[window.join('–'),escape(task.title),[...shift.people.slice(0,pageSize).map(p=>escape(fullName(p))),...others>0?['ועוד '+others]:[]].join(', ')||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · ')
     return `<li class="workspace-shift-card${shift.missing?' has-gap':''}${mark?' has-away':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
-      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span></a>${mark}</li>`
+      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span><span class="line-few" aria-hidden="true">${shift.people.length}</span></a>${mark}</li>`
   }
   const now=date===todayKey?`<span class="line-now" style="--from:${+(minuteOfDay(localClock.format(new Date()))/14.4).toFixed(2)}%" title="עכשיו"></span>`:''
   const extra=(label,items)=>items.length?`<div class="line-row line-extra"><div class="line-task"><strong>${label}</strong></div><ul>${items.join('')}</ul></div>`:''
   return `<section class="day-line" id="day-${date}" data-day-line="${date}" aria-label="${dayTitle.format(asDate(date))}"${hidden?' hidden':''}>
     <div class="line-title"><h3>${dayTitle.format(asDate(date))}</h3>${missing?`<strong class="line-gap">${missingLabel(missing)}</strong>`:''}</div>
     ${present.length||events.length||absences.length?`<div class="line-board">${present.length?`<div class="line-axis" aria-hidden="true"><div>${[0,4,8,12,16,20].map(hour=>`<span style="--from:${hour/.24}%">${String(hour).padStart(2,'0')}:00</span>`).join('')}</div></div>`:''}
-    ${present.map(({task,days})=>`<div class="line-row ${teamTone(task.team_id)}"><div class="line-task"><strong>${escape(task.title)}</strong>${standbyLabel(task)}${showTeam?`<small>${escape(task.team_name)}</small>`:''}</div><ul class="line-lane" style="--lines:${nameLines(days.get(date),1080)};--lines-narrow:${nameLines(days.get(date),620)}">${days.get(date).map(item=>block(task,item)).join('')}${now?`<li class="line-now-mark" aria-hidden="true">${now}</li>`:''}</ul></div>`).join('')}
+    ${present.map(({task,days})=>`<div class="line-row ${teamTone(task.team_id)}"><div class="line-task"><strong>${escape(task.title)}</strong>${standbyLabel(task)}${showTeam?`<small>${escape(task.team_name)}</small>`:''}</div><ul class="line-lane" style="--lines:${nameLines(days.get(date),820)};--lines-narrow:${nameLines(days.get(date),560)}">${days.get(date).map(item=>block(task,item)).join('')}${now?`<li class="line-now-mark" aria-hidden="true">${now}</li>`:''}</ul></div>`).join('')}
     ${extra('פעילויות',events.map(event=>{
       const waiting=event.my_reply==='pending',sameDay=event.start_at.slice(0,10)===event.end_at.slice(0,10)
       return `<li class="line-chip workspace-one-off ${teamTone(event.team_id)}">${sameDay?`<bdi dir="ltr">${event.start_at.slice(11)}–${event.end_at.slice(11)}</bdi>`:timeSpan(event.start_at,event.end_at)} <strong>${escape(event.title)}</strong>${waiting?' <a href="/notifications">מענה לזימון</a>':''}</li>`

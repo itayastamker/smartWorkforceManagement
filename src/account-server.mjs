@@ -870,13 +870,13 @@ function renderEvents(context,params,proposal){
   const form=editable&&teams.length?`<details class="panel compose"${params?.has('title')?' open':''}><summary>פעילות חדשה</summary><form method="post" action="/events"><label>שם הפעילות<input name="title" maxlength="100" value="${esc(params?.get('title')||'')}" required></label><label>צוות<select name="team">${options}</select></label>${dateTimeFields(params)}${audience}<button type="submit" class="primary" data-publish disabled>אישור ושליחת זימונים</button></form></details>`:''
   const responseSummary=event=>{
     const replies=workspace.eventResponses(event.id)
-    if(!replies.length)return `<p>משתתפים · ${esc(event.participants||'כל הצוות')}</p>`
+    const names=event.participants?.split(', ')||[]
+    if(!replies.length)return names.length>4?{fold:`<details><summary>${names.length} משתתפים</summary><p>${esc(event.participants)}</p></details>`}:{text:`<p>משתתפים · ${esc(event.participants||'כל הצוות')}</p>`}
     const accepted=replies.filter(p=>p.status==='accepted').length
     const rejected=replies.filter(p=>p.status==='declined').length
     const labels={pending:'ממתין למענה',accepted:'השתתפות אושרה',declined:'הזימון נדחה'}
-    return `<p>אישרו ${accepted} מתוך ${event.needed} · ממתינים למענה ${replies.length-accepted-rejected} · דחו ${rejected}</p>
-      ${rejected?`<p class="workspace-staffing-gap">חסרים ${rejected} משתתפים בעקבות דחייה</p>`:''}
-      <details><summary>מעקב אחר הזימונים</summary><ul>${replies.map(p=>`<li>${displayName(p)} · ${labels[p.status]}</li>`).join('')}</ul></details>`
+    return {text:`<p>אישרו ${accepted} מתוך ${event.needed} · ממתינים למענה ${replies.length-accepted-rejected} · דחו ${rejected}</p>
+      ${rejected?`<p class="workspace-staffing-gap">חסרים ${rejected} משתתפים בעקבות דחייה</p>`:''}`,fold:`<details><summary>מעקב אחר הזימונים</summary><ul>${replies.map(p=>`<li>${displayName(p)} · ${labels[p.status]}</li>`).join('')}</ul></details>`}
   }
   const at=workspace.moment()
   const replaceForm=event=>{
@@ -889,9 +889,15 @@ function renderEvents(context,params,proposal){
       ${personField({label:'מי נכנס (שעות בשבוע שלפני הפעילות)',name:'in',kind:'replacement',event:event.id,required:true,options:choices})}
       <button class="primary">החלפה</button></form></details>`
   }
-  const rows=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).map(event=>`<article class="panel task-card"><div class="record-main"><h2>${esc(event.title)}</h2><p><span class="team-chip ${teamTone(event.team_id)}">${esc(event.team_name)}</span> ${timeSpan(event.start_at,event.end_at)}</p>${responseSummary(event)}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}${replaceForm(event)}</div>
-    <div class="record-actions">${context.rights.includes('cancelEvent')&&event.end_at>at?`<details><summary>${event.start_at<at?'סיום עכשיו':'הסרה'}</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button class="danger solid">${event.start_at<at?'אישור סיום הפעילות עכשיו':'אישור הסרת הפעילות'}</button></form></details>`:''}</div></article>`).join('')
-  return replacements+form+waiting+(rows||'<p class="panel empty">אין פעילויות חד־פעמיות בתצוגה.</p>')
+  const card=event=>{
+    const {text='',fold=''}=responseSummary(event),folds=fold+replaceForm(event)
+    return `<article class="panel task-card"><div class="record-main"><h2>${esc(event.title)}</h2><p><span class="team-chip ${teamTone(event.team_id)}">${esc(event.team_name)}</span> ${timeSpan(event.start_at,event.end_at)}</p>${text}${event.required_names?`<p>חובה · ${esc(event.required_names)}</p>`:''}${folds?`<div class="event-folds">${folds}</div>`:''}</div>
+    <div class="record-actions">${context.rights.includes('cancelEvent')&&event.end_at>at?`<details><summary>${event.start_at<at?'סיום עכשיו':'הסרה'}</summary><form method="post" action="/events/cancel"><input type="hidden" name="eventId" value="${event.id}"><button class="danger solid">${event.start_at<at?'אישור סיום הפעילות עכשיו':'אישור הסרת הפעילות'}</button></form></details>`:''}</div></article>`
+  }
+  // What is ahead comes first. Activities that ended stay behind one line.
+  const all=workspace.events(context.role==='employee'?{...context,role:'manager'}:context),ahead=all.filter(event=>event.end_at>at),ended=all.filter(event=>event.end_at<=at).reverse()
+  return replacements+form+waiting+(ahead.map(card).join('')||(waiting?'':'<p class="panel empty">אין פעילויות חד־פעמיות קרובות.</p>'))+
+    (ended.length?`<details class="panel events-ended"><summary>הסתיימו · ${ended.length}</summary>${ended.slice(0,30).map(card).join('')}${ended.length>30?`<p class="muted">מוצגות 30 הפעילויות האחרונות.</p>`:''}</details>`:'')
 }
 
 // Tells a manager why places are open and which changes would close them. The changes are only offered.
