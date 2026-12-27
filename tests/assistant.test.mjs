@@ -20,10 +20,21 @@ import { addDemoData } from '../src/demo-data.mjs'
 const root=fileURLToPath(new URL('..',import.meta.url)),hour=3600000
 const at=ms=>new Date(ms).toISOString().slice(0,16)
 
+// Undoes in the opposite order. Windows does not delete a file that is still open, and a hook that fails stops the others.
+const undoing=new WeakMap()
+function finallyDo(t,step) {
+  if(!undoing.has(t)){
+    const steps=[]
+    undoing.set(t,steps)
+    t.after(async()=>{while(steps.length)await steps.pop()()})
+  }
+  undoing.get(t).push(step)
+}
+
 async function startServer(t,env,directory) {
   const server=spawn(process.execPath,['src/account-server.mjs'],{cwd:root,env:{...process.env,ACCOUNT_PORT:'0',ACCOUNT_PUBLIC_ORIGIN:'',RAILWAY_ENVIRONMENT_ID:'',...env},stdio:['ignore','pipe','inherit']})
   const exited=once(server,'exit')
-  t.after(async()=>{
+  finallyDo(t,async()=>{
     server.kill()
     await exited
     await rm(directory,{recursive:true,force:true})
@@ -56,7 +67,7 @@ async function fixture(t) {
   const site=await startServer(t,{ACCOUNT_DB:database,ACCOUNT_PILOT_DIR:''},directory),cookies={}
   for(const {key,email,password} of demoAccounts)cookies[key]=(await site.request('/login','',{identifier:email,password})).cookie
   const db=openAccountDatabase(database)
-  t.after(()=>db.close())
+  finallyDo(t,()=>db.close())
   const shifts=()=>JSON.stringify(db.prepare('SELECT task_id,starts,stops,people,missing FROM saved_shifts ORDER BY task_id,starts').all())
   const approve=async(cookie,id)=>{
     const digest=new RegExp(`name="change" value="${id}"><input type="hidden" name="digest" value="(\\w+)"`).exec((await site.request('/assistant',cookie)).html)?.[1]
@@ -260,14 +271,14 @@ test('the extension that the site offers connects an app to it',{timeout:60000},
   assert.ok(Object.values(manifest.user_config).some(field=>field.sensitive))
   assert.ok(!JSON.stringify(files).includes(key))
   const directory=await mkdtemp(join(tmpdir(),'workforce-bridge-')),file=join(directory,'index.mjs')
+  finallyDo(t,()=>rm(directory,{recursive:true,force:true}))
   await writeFile(file,files[manifest.server.entry_point])
   const bridge=(url,secret)=>{
     const app=spawn(process.execPath,[file],{env:{...process.env,WORKFORCE_URL:url,WORKFORCE_KEY:secret,WORKFORCE_WAIT_MS:'0'},stdio:['pipe','pipe','inherit']})
     const lines=createInterface({input:app.stdout})[Symbol.asyncIterator](),exited=once(app,'exit')
-    t.after(async()=>{app.kill();await exited})
+    finallyDo(t,async()=>{app.kill();await exited})
     return async message=>{app.stdin.write(JSON.stringify({jsonrpc:'2.0',id:7,...message})+'\n');return JSON.parse((await lines.next()).value)}
   }
-  t.after(()=>rm(directory,{recursive:true,force:true}))
   const send=bridge(origin,key),status={method:'tools/call',params:{name:'get_status',arguments:{}}}
   assert.equal((await send({method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}}})).result.protocolVersion,'2025-06-18')
   assert.match((await send(status)).result.content[0].text,/team manager/)
