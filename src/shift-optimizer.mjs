@@ -385,12 +385,45 @@ const rotationLengths=[360,300,240],timesOff=[480,420,360,300,240]
 const evenNights=6
 // And their active hours by about two shifts.
 const evenActive=8
+// And all their hours, standby included, by about four.
+const evenHours=16
 // How many hours closer a plan with more changes must bring them.
 const clearGain=3
 // How many changed assignments one stretch over the limit is worth.
 const longerStretch=8
 // How far and how often an open place is passed on between people.
 const passOnDays=1.5,chainEffort=60000,patience=5000,oneEffort=12000,lastEffort=70000,aroundDays=[1.5,2.5],fewPlaces=6,chainTurns=20,chainMisses=7,chainSteps=2500,chainLengths=[12,60,300,1500],undoRounds=1200,undoLength=15,shortenEffort=20000
+
+// The difference in active hours, in active night hours and in all hours between the people who are here all the time.
+// With "everyone", people with leave count too when they are more than half of the team.
+function spreadOf(shifts,{tasks,people,absences,locked},everyone=false) {
+  const sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id)),away=new Set(absences.filter(row=>!row.refused).map(row=>row.account_id))
+  const pool=staffingPool(people),here=pool.filter(person=>!away.has(person.id))
+  const sums=new Map((everyone&&here.length<pool.length/2?pool:here).map(person=>[person.id,[0,0,0]]))
+  const count=(id,ids,start,stop)=>{
+    for(const one of ids.filter(one=>sums.has(one))){
+      const sum=sums.get(one)
+      sum[2]+=(stop-start)/hour
+      if(sleeping.has(id))continue
+      sum[0]+=(stop-start)/hour
+      sum[1]+=nightMs(start,stop)/hour
+    }
+  }
+  for(const shift of shifts)count(shift.task.id,shift.people.map(person=>person.id),shift.start,shift.stop)
+  for(const row of locked)count(row.task_id,row.people,row.starts,row.stops)
+  const between=index=>{const all=[...sums.values()].map(sum=>sum[index]);return all.length?Math.max(...all)-Math.min(...all):0}
+  return {active:between(0),night:between(1),all:between(2)}
+}
+// Whether another plan for a team is worth moving people: it leaves fewer places open, then passes the usual limit less
+// often, then divides the work clearly better. Smaller differences than people would accept do not count.
+export function worthMoving(plan,than) {
+  if(Math.abs(plan.open-than.open)>1e-6)return plan.open<than.open
+  return plan.passed!==than.passed?plan.passed<than.passed:than.uneven-plan.uneven>=clearGain
+}
+export function ratePlan(shifts,passed,inputs) {
+  const {active,night,all}=spreadOf(shifts,inputs,true)
+  return {open:openCost(shifts),passed,uneven:Math.max(0,active-evenActive)+Math.max(0,night-evenNights)+Math.max(0,all-evenHours)}
+}
 
 function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{quick,settled,soon,retasked,fixed}) {
   // Chains of people are searched up to this many steps in one plan, and then the best plan so far is used.
@@ -483,21 +516,8 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
     if(even!==(than.uneven<=evenNights))return even
     return even?plan.off>than.off:plan.uneven<than.uneven-1
   }
-  // The difference in active hours, and in active night hours, between the people who are here all the time.
   function spreads(shifts) {
-    const sleeping=new Set(tasks.filter(allowsSleep).map(task=>task.id)),away=new Set(absences.filter(row=>!row.refused).map(row=>row.account_id))
-    const sums=new Map(staffingPool(people).filter(person=>!away.has(person.id)).map(person=>[person.id,[0,0]]))
-    const count=(id,ids,start,stop)=>{
-      if(sleeping.has(id))return
-      for(const one of ids.filter(one=>sums.has(one))){
-        sums.get(one)[0]+=(stop-start)/hour
-        sums.get(one)[1]+=nightMs(start,stop)/hour
-      }
-    }
-    for(const shift of shifts)count(shift.task.id,shift.people.map(person=>person.id),shift.start,shift.stop)
-    for(const row of locked)count(row.task_id,row.people,row.starts,row.stops)
-    const between=index=>{const all=[...sums.values()].map(sum=>sum[index]);return all.length?Math.max(...all)-Math.min(...all):0}
-    return {active:between(0),night:between(1)}
+    return spreadOf(shifts,{tasks,people,absences,locked})
   }
   function nightSpread(shifts) {
     return spreads(shifts).night

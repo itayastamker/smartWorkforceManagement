@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { stretchesOf } from './duty-stretch.mjs'
 import { checkPlan, PlanMissing, PlanRefused } from './plan-check.mjs'
-import { openCost, planShifts } from './shift-optimizer.mjs'
+import { openCost, planShifts, ratePlan, worthMoving } from './shift-optimizer.mjs'
 import { absenceSpan, allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool, stretchLimits } from './workspace-calendar.mjs'
 
 // Schedule times are local wall-clock values stored as if they were UTC.
@@ -90,21 +90,32 @@ export function savedShifts(db,workspace,clock) {
     return [...changed.length?planOnce(changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
-  // A new plan for a team, unless keeping what people know leaves no more places open and passes the usual limit less often.
+  // Planning a team again. People keep the schedule they know unless another plan is worth moving them for: first a plan
+  // around the shifts they have, then one from the start.
   function replanned(team) {
-    const fresh=plan(undefined,null,team),limits=stretchLimits(workspace.tasks(everything).filter(task=>task.team_id===team))
-    if(!limits)return fresh
-    const started=db.prepare('SELECT * FROM saved_shifts WHERE starts<=? AND stops>?').all(now(),now()-2*dayMs).map(parse)
+    const inputs=planInputs(workspace.shiftOverrides(everything)),of=rows=>rows.filter(row=>row.team_id===team)
+    if(!inputs)return []
+    const tasks=of(inputs[0]),ids=new Set(tasks.map(task=>task.id)),limits=stretchLimits(tasks)
+    const locked=inputs[6].filter(row=>ids.has(row.task_id)),recent=inputs[6].filter(row=>row.team_id===team&&row.stops>now()-2*dayMs)
     const passed=shifts=>{
+      if(!limits)return 0
       const mine=new Map(),book=(id,item)=>mine.set(id,[...mine.get(id)||[],item])
-      for(const row of started)for(const id of row.people)book(id,{start:row.starts,stop:row.stops})
-      for(const shift of shifts)if(shift.task.team_id===team)for(const {id} of shift.people)book(id,shift)
+      for(const row of recent)for(const id of row.people)book(id,{start:row.starts,stop:row.stops})
+      for(const shift of shifts)for(const {id} of shift.people)book(id,shift)
       return [...mine.values()].flatMap(items=>stretchesOf(items,limits.least)).filter(({start,stop})=>stop-start>limits.longest).length
     }
-    const open=shifts=>openCost(shifts.filter(shift=>shift.task.team_id===team))
-    if(!passed(fresh))return fresh
-    const known=plan(undefined,null,null,team)
-    return open(known)<=open(fresh)+1e-6&&passed(known)<passed(fresh)?known:fresh
+    const rate=plan=>{
+      const own=plan.filter(shift=>shift.task.team_id===team)
+      return ratePlan(own,passed(own),{tasks,people:of(inputs[1]),absences:inputs[2],locked})
+    }
+    let best=plan(),rating=rate(best)
+    for(const make of [()=>plan(undefined,null,null,team),()=>plan(undefined,null,team)]){
+      // Nothing could be better enough.
+      if(!worthMoving({open:0,passed:0,uneven:0},rating))break
+      const other=make(),found=rate(other)
+      if(worthMoving(found,rating)){best=other;rating=found}
+    }
+    return best
   }
   // A plan made in advance for exactly this situation is used as it is. Every plan is still checked before it is saved.
   const prepared=new Map()
