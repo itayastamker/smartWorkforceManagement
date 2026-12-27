@@ -290,7 +290,7 @@ function rotationGrid(first,rotation,date){
 export const absenceSpan=({starts,stops,start_date,end_date})=>
   ({starts:starts??Date.parse(start_date+'T00:00Z'),stops:stops??Date.parse(end_date+'T00:00Z')+millisPerDay})
 
-export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],{previous=null,hold=()=>false,activeFirst=false,relax=false,improve=null}={}) {
+export function planCivilianShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],{previous=null,hold=()=>false,activeFirst=false,relax=false,improve=null,fixed=new Map()}={}) {
   const shifts=[]
   const hour=3600000
   const candidates=new Map()
@@ -348,6 +348,11 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
       const first=pathToFirst(task.id).at(-1)
       const grid=rotating.has(task.id)?rotationGrid(taskById.get(first),tasks.filter(other=>pathToFirst(other.id).at(-1)===first),date):null
       const shiftDuration=task.all_present?finish-begin:grid?grid.duration:(task.day_minutes?.get(date)||task.max_shift_minutes||automaticMinutes)*60000
+      const opens=Math.max(begin,lockedUntil.get(task.id)??begin),known=fixed.get(task.id+':'+date)
+      if(known&&!task.all_present&&known[0][0]===opens&&known.at(-1)[1]===finish&&known.every(([start],i)=>!i||start===known[i-1][1])){
+        for(const [start,stop] of known)shifts.push({task,date,start,stop,night:nightMs(start,stop),excused:0,required:task.headcount})
+        continue
+      }
       const beforeBegin=grid?((begin-grid.anchor)%shiftDuration+shiftDuration)%shiftDuration:0
       for(let segment=begin-beforeBegin;segment<finish;segment+=shiftDuration){
         const stop=Math.min(segment+shiftDuration,finish)
@@ -411,6 +416,8 @@ export function planCivilianShifts(tasks,people,absences,end,overrides=[],events
     if(!selected||shift.task.all_present)continue
     shift.pinned=[]
     shift.pinnedCount=Math.min(selected.length,shift.task.headcount)
+    // Places that the manual choice leaves empty wait for a person, not for another plan.
+    shift.empty=shift.task.headcount-shift.pinnedCount
     for(const candidate of candidates.get(shift.task.team_id)||[]){
       if(shift.pinned.length>=shift.task.headcount)break
       const person=candidate.person
@@ -591,8 +598,10 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     const team=staffingPool(workspace.roster(context)).filter(p=>p.team_id===shift.task.team_id)
     return shift.locked?[...team,...shift.people.filter(p=>!team.some(member=>member.id===p.id))]:team
   }
+  // A choice that makes an exception is shown first, and is saved only when it is confirmed.
+  const warning=canCorrect&&account.staffing
   // The people already in the shift come first.
-  const inShift=p=>selected.people.some(member=>member.id===p.id)
+  const inShift=p=>warning&&!warning.reset?warning.people.includes(p.id):selected.people.some(member=>member.id===p.id)
   const staffChoices=canCorrect?choicesFor(selected).sort((a,b)=>inShift(b)-inShift(a)):[]
   const lockNote=selected?.locked&&canEditTask&&!personal?`<p class="muted">המשבצת כבר התחילה ולכן השיבוץ נעול.${canCorrect?' אפשר לתקן ידנית מי עבד בפועל.':''}</p>`:''
   const changes=selected&&canEditTask&&!personal?workspace.shiftChanges(selected):[]
@@ -605,14 +614,15 @@ export function renderWorkspaceCalendar(workspace,account,context,params) {
     ${attendance}${lockNote}
     ${personal?'':`<p>שובצו ${selected.people.length} מתוך ${selected.required}${selected.missing?` · <strong class="workspace-staffing-gap">חסרים: ${selected.missing}</strong>`:''}</p>
     ${selected.people.length?`<ul class="shift-people">${selected.people.map(p=>`<li>${escape(p.first_name)} ${escape(p.last_name)}</li>`).join('')}</ul>`:selected.task.all_present?'<p>אין משתתפים משובצים.</p>':'<p>המשבצת פנויה.</p>'}`}
-    ${canCorrect?`<details class="shift-edit-options"${params?.has('staffError')?' open':''}><summary>${selected.locked?'תיקון השיבוץ':selected.missing?'השלמת כוח אדם':'עריכת כוח אדם'}</summary>
+    ${canCorrect?`<details class="shift-edit-options"${params?.has('staffError')||warning?' open':''}><summary>${selected.locked?'תיקון השיבוץ':selected.missing?'השלמת כוח אדם':'עריכת כוח אדם'}</summary>
     <form method="post" action="/calendar/staffing"><input type="hidden" name="staff" value="${selected.task.id}">
     <input type="hidden" name="starts" value="${selected.start}"><input type="hidden" name="stops" value="${selected.stop}">
     <input type="hidden" name="shiftDate" value="${selected.date}">
     ${[...viewParams].map(([name,value])=>`<input type="hidden" name="${name}" value="${escape(value)}">`).join('')}
+    ${warning?`<div class="notice warn" role="alert"><p><strong>השינוי עוד לא נשמר.</strong> ${escape(warning.text)}</p><button class="primary" name="${warning.reset?'reset':'confirmed'}" value="${warning.token}">לשמור בכל זאת</button></div>`:''}
     <fieldset${staffChoices.length>searchFrom?` data-filter-list="${pageSize}"`:''}><legend>בחירת עובדים למשבצת</legend>${staffChoices.length>searchFrom?'<label class="filter-search" hidden>חיפוש לפי שם<input type="search" maxlength="100" autocomplete="off"></label><p class="list-count" role="status"></p>':''}${staffChoices.map(p=>
       `<label><input type="checkbox" name="person" value="${escape(p.id)}"${inShift(p)?' checked':''}> ${escape(p.first_name)} ${escape(p.last_name)}</label>`).join('')||'<p>אין עובדים משויכים לצוות הזה.</p>'}</fieldset>
-    <button class="primary">שמירת כוח אדם</button>${selected.manual&&!selected.locked?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
+    <button${warning?'':' class="primary"'}>שמירת כוח אדם</button>${selected.manual&&!selected.locked?'<button name="reset" value="1">חזרה לשיבוץ אוטומטי</button>':''}
     </form></details>`:''}${changeLog}</dialog>`:''
   const events=personal?workspace.personalEvents(context,startKey,endKey):workspace.events(context,startKey,endKey).filter(belongs)
   const absences=workspace.approvedAbsences(account.id,personal?{role:'employee'}:context,startKey,endKey).filter(belongs)

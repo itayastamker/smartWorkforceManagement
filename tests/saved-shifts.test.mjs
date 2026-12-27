@@ -410,7 +410,12 @@ test('standby without sleep is active work, so the same people leave open places
 test('a manager can place the same person in a task and in the standby after it, and nowhere closer',t=>{
   const {w,owner}=rotation(t,15,8)
   const find=(task,start)=>w.savedShifts(owner).find(shift=>shift.task.id===task&&shift.start===Date.parse(start))
-  const assign=(shift,id)=>w.setShiftStaffing('owner',owner,data({staff:shift.task.id,starts:shift.start,stops:shift.stop,shiftDate:shift.date,person:id}))
+  // Places that open elsewhere because of the choice are shown first, and then confirmed.
+  const assign=(shift,id)=>{
+    const save=more=>w.setShiftStaffing('owner',owner,data({staff:shift.task.id,starts:shift.start,stops:shift.stop,shiftDate:shift.date,person:id,...more}))
+    const answer=save()
+    return answer?.warning?save({confirmed:answer.warning.token}):answer
+  }
   assert.equal(assign(find(1,'2090-04-07T08:00Z'),'crew05'),undefined)
   assert.equal(assign(find(2,'2090-04-07T16:00Z'),'crew05'),undefined)
   assert.ok(idsOf(find(1,'2090-04-07T08:00Z')).includes('crew05')&&idsOf(find(2,'2090-04-07T16:00Z')).includes('crew05'))

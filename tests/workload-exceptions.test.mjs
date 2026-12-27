@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
-import { limitBreaks, loadOutliers, newBreaks } from '../src/workload-exceptions.mjs'
+import { limitBreaks, loadOutliers, newBreaks, sameBreaks } from '../src/workload-exceptions.mjs'
 
 const hour=3600000
 const at=text=>Date.parse(text+'Z')
@@ -55,6 +55,13 @@ test('a long stretch and a short rest are listed from now on, and only for that 
   assert.equal(limitBreaks(w,w.context('manager')).length,2)
   assert.deepEqual(limitBreaks(w,w.context('other')),[])
   assert.deepEqual(limitBreaks(w,owner,2),[])
+})
+
+test('one known break does not hide a second one that touches the same hours',()=>{
+  const item=(start,stop)=>({kind:'stretch',person:{id:'a'},start,stop,length:20})
+  const old=item(16,36),before=item(0,20),after=item(24,44)
+  assert.deepEqual(newBreaks([old],[before,after]),[before])
+  assert.equal(sameBreaks([before,after],[old]).get(after),old)
 })
 
 test('only a new or a worse break counts as news',()=>{
@@ -199,18 +206,23 @@ test('an approved exception stays as planned, and is asked about again only when
   const {db,w,owner,create,assign}=tightRotation(t)
   const [item]=limitBreaks(w,owner),before=people(w)
   const form=more=>data({kind:item.kind,person:item.person.id,start:item.start,length:item.length,...more})
-  assert.equal(w.approvalOf(item),null)
+  const approval=(...items)=>w.approvalsFor(items).get(items[0])
+  assert.equal(approval(item),undefined)
   assert.match(w.approveException('owner',owner,form({length:item.length+1})),/הלוח השתנה/)
   assert.match(w.approveException('crew05',w.context('crew05'),form()),/אין הרשאה/)
   assert.match(w.approveException('other',w.context('other'),form()),/הלוח השתנה/)
   assert.equal(w.approveException('manager',w.context('manager'),form()),undefined)
   assert.deepEqual(people(w),before)
-  assert.equal(w.approvalOf(item).by,'manager Sample')
-  assert.equal(w.approvalOf({...item,length:item.length-hour}).by,'manager Sample')
-  assert.equal(w.approvalOf({...item,length:item.length+hour}),null)
-  assert.equal(w.approvalOf({...item,start:item.stop+hour,stop:item.stop+20*hour}),null)
+  assert.equal(approval(item).by,'manager Sample')
+  assert.equal(approval({...item,length:item.length-hour}).by,'manager Sample')
+  assert.equal(approval({...item,length:item.length+hour}),undefined)
+  assert.equal(approval({...item,start:item.stop+hour,stop:item.stop+20*hour}),undefined)
+  // One approval is for one stretch. Another one that touches the same hours has to be decided on.
+  const earlier={...item,start:item.start-16*hour,stop:item.stop-16*hour},later={...item,start:item.start+8*hour,stop:item.stop+8*hour}
+  assert.equal(approval(earlier,later),undefined)
+  assert.equal(approval(later,earlier).by,'manager Sample')
   assert.equal(w.approveException('owner',owner,form({undo:1})),undefined)
-  assert.equal(w.approvalOf(item),null)
+  assert.equal(approval(item),undefined)
   assert.deepEqual(people(w),before)
 })
 
@@ -234,13 +246,20 @@ test('a declined exception leaves an empty place that planning keeps empty until
   assert.ok(now().missing===1&&!has())
   // Back to automatic planning, the same person still does not return to it.
   const slot={staff:shift.task.id,date:shift.date,starts:shift.start,stops:shift.stop}
-  assert.equal(w.setShiftStaffing('manager',manager,data({...slot,reset:1})),undefined)
+  const back=w.setShiftStaffing('manager',manager,data({...slot,reset:1}))
+  if(back)assert.equal(w.setShiftStaffing('manager',manager,data({...slot,reset:back.warning.token})),undefined)
   assert.ok(!has())
   // Choosing them by hand is a new decision, and it counts.
   const chosen=data(slot)
   for(const {id} of now().people.slice(0,now().required-1))chosen.append('person',id)
   chosen.append('person',item.person.id)
-  const answer=w.setShiftStaffing('manager',manager,chosen)
+  let answer=w.setShiftStaffing('manager',manager,chosen)
+  if(answer?.warning){
+    // Nothing is saved before the confirmation, so the refusal still holds.
+    assert.equal(w.refusals().length,1)
+    chosen.set('confirmed',answer.warning.token)
+    answer=w.setShiftStaffing('manager',manager,chosen)
+  }
   if(answer===undefined){
     assert.ok(has())
     assert.equal(w.refusals().length,0)
@@ -267,4 +286,69 @@ test('an empty place is filled with someone who gets no exception from it',t=>{
   assert.deepEqual(w.placesToFill(owner),[])
   assert.equal(missing(w),0)
   assert.deepEqual(limitBreaks(w,owner),[])
+})
+
+for(const leaving of [0,2,3,4])test(`an empty place outlives a new plan where shift lengths are automatic, also when ${leaving} people leave the team`,t=>{
+  // 15 hours a day give shifts of 3:45, and a new plan for fewer people prefers 4 hours.
+  const {db,w,owner,create}=fixture(t,12),manager=w.context('manager')
+  const daily={durationMode:'automatic',ceilingHours:4,fromTime:'07:00',toTime:'22:00',start:'2090-04-08',end:'2090-04-14'}
+  create({...daily,title:'Guard',headcount:2})
+  create({...daily,title:'Gate',headcount:1})
+  const hoursOf=()=>w.savedShifts(owner).map(shift=>[shift.task.id,shift.start,shift.stop].join(':')).sort()
+  const slots=hoursOf(),saved=w.savedShifts(owner)
+  assert.ok(saved.some(shift=>(shift.stop-shift.start)%hour))
+  // Two active shifts with a short rest between them, as an older version may have saved them.
+  const [first,,second]=saved.filter(shift=>shift.task.id===1&&shift.date==='2090-04-09'),id=first.people[0].id
+  if(!second.people.some(person=>person.id===id))
+    db.prepare('UPDATE saved_shifts SET people=? WHERE task_id=1 AND starts=?').run(JSON.stringify([id,second.people[1].id]),second.start)
+  const item=limitBreaks(w,owner).find(item=>item.person.id===id&&item.kind==='rest')
+  const option=w.solutions('manager',manager,{kind:'rest',personId:id,start:item.start}).options.find(option=>option.opens)
+  assert.equal(w.applySolution('manager',manager,data({kind:'rest',person:id,start:item.start,token:option.token})),undefined)
+  const [{shift}]=w.placesToFill(manager),place=`${shift.task.id}:${shift.start}:${shift.stop}`
+  const now=()=>w.savedShifts(owner).find(other=>other.task.id===shift.task.id&&other.start===shift.start&&other.stop===shift.stop)
+  const sameDay=()=>hoursOf().filter(key=>slots.includes(key)&&key.startsWith(shift.task.id+':')).length
+  const gone=w.roster(owner).filter(person=>/^crew/.test(person.id)&&person.id!==id&&!shift.people.some(other=>other.id===person.id)).slice(0,leaving)
+  for(const person of gone)db.prepare('DELETE FROM account_memberships WHERE account_id=?').run(person.id)
+  for(let round=0;round<2;round++){
+    assert.equal(typeof w.replan('manager',manager,data({team:1})),'number')
+    assert.equal(now()?.missing,1)
+    assert.ok(!now().people.some(person=>person.id===id))
+    assert.equal(w.placesToFill(manager).length,1)
+  }
+  if(leaving)return
+  assert.ok(sameDay()>=4)
+  // Also when what the plan was made from is no longer known, as after an update.
+  db.prepare('DELETE FROM team_plan_inputs').run()
+  const others=people(w),[free]=w.freeFor('manager',manager,w.placesToFill(manager)[0].shift)
+  assert.ok(free)
+  assert.equal(w.fillPlace('manager',manager,data({place,person:free.id})),undefined)
+  assert.deepEqual([...people(w)].filter(([key,ids])=>others.get(key)!==ids).map(([key])=>key),[`${shift.task.id}:${shift.start}`])
+  assert.equal(typeof w.replan('manager',manager,data({team:1})),'number')
+  assert.ok(now().people.some(person=>person.id===free.id))
+  assert.equal(now().missing,0)
+  // Taking one person off by hand works in the same hours too.
+  const hand=now(),left=hand.people[0].id,form=()=>data({staff:hand.task.id,date:hand.date,starts:hand.start,stops:hand.stop,person:left})
+  assert.equal(w.setShiftStaffing('manager',manager,form()),undefined)
+  assert.equal(now().missing,1)
+})
+
+test('a choice by hand that makes an exception is shown before it is saved',t=>{
+  const {w,owner}=tightRotation(t),manager=w.context('manager')
+  let asked=null,form=null
+  for(const shift of w.savedShifts(owner).filter(shift=>!shift.locked)){
+    const free=w.roster(owner).filter(person=>person.role==='employee'&&!shift.people.some(({id})=>id===person.id))
+    for(const person of free.slice(0,4)){
+      form=data({staff:shift.task.id,date:shift.date,starts:shift.start,stops:shift.stop})
+      for(const {id} of shift.people.slice(1))form.append('person',id)
+      form.append('person',person.id)
+      const before=people(w),answer=w.setShiftStaffing('manager',manager,form)
+      if(!answer?.warning){if(answer===undefined)break;continue}
+      assert.deepEqual(people(w),before)
+      if(/חריגה חדשה/.test(answer.warning.text)){asked=answer.warning;break}
+    }
+    if(asked)break
+  }
+  assert.ok(asked)
+  form.set('confirmed',asked.token)
+  assert.equal(w.setShiftStaffing('manager',manager,form),undefined)
 })

@@ -49,9 +49,19 @@ export function limitBreaks(workspace,context,team=null) {
 
 // Breaks that were not there before a change, or that became worse by it.
 export function newBreaks(before,after) {
-  const worse=(a,b)=>a.kind==='rest'?a.length<b.length:a.length>b.length
-  return after.filter(item=>!before.some(old=>old.kind===item.kind&&old.person.id===item.person.id&&
-    old.start<=item.stop&&old.stop>=item.start&&!worse(item,old)))
+  const known=sameBreaks(after,before)
+  return after.filter(item=>!known.has(item))
+}
+// Which earlier break each of these is. One that got worse, or that is mostly at another time, is a new one, and an
+// earlier break stands for one break only.
+export function sameBreaks(items,earlier) {
+  const pairs=items.flatMap(item=>earlier.filter(old=>old.kind===item.kind&&old.person.id===item.person.id&&
+    old.start<=item.stop&&old.stop>=item.start&&(item.kind==='rest'?item.length>=old.length:item.length<=old.length))
+    .map(old=>({item,old,shared:Math.min(item.stop,old.stop)-Math.max(item.start,old.start)}))
+    .filter(({shared})=>shared>=(item.stop-item.start)/2)).sort((a,b)=>b.shared-a.shared)
+  const result=new Map(),used=new Set()
+  for(const {item,old} of pairs)if(!result.has(item)&&!used.has(old)){result.set(item,old);used.add(old)}
+  return result
 }
 
 export const middleOf=values=>{

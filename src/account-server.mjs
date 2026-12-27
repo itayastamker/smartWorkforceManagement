@@ -73,12 +73,17 @@ const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name 
 function noticeText(message){
   return esc(message).replace(/\b(\d{2})\/(\d{2})\/(\d{4})\b/g,'<bdi>$1.$2.$3</bdi>').replace(/\b(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})\b/g,'<bdi>$3.$2.$1</bdi> בשעה <bdi>$4</bdi>')
 }
+const withApprovals=breaks=>{
+  const approvals=workspace.approvalsFor(breaks)
+  return breaks.map(item=>({...item,approval:approvals.get(item)||null}))
+}
+const undecided=context=>withApprovals(limitBreaks(workspace,context)).filter(item=>!item.approval)
 function actionAlerts(account,context){
   const queue=context.role==='manager'?workspace.staffingQueue(context):[]
   const invites=workspace.pendingInvites(account.id)
   // Limits that wait for this commander. The main manager gets the ones of teams that have nobody else to decide.
   const led=context.role==='owner'?new Set(workspace.roster(context).filter(person=>person.role==='manager').map(person=>person.team_id)):null
-  const breaks=['manager','owner'].includes(context.role)&&context.rights.includes('staff')?limitBreaks(workspace,context).filter(item=>!led?.has(item.person.team_id)&&!workspace.approvalOf(item)):[]
+  const breaks=['manager','owner'].includes(context.role)&&context.rights.includes('staff')?undecided(context).filter(item=>!led?.has(item.person.team_id)):[]
   return (queue.length?`<a class="action-alert" href="/events?draft=${queue[0].id}"><span>ממתינות לשיבוץ · ${queue.length} · ${esc(queue[0].title)}</span></a>`:'')+
     (breaks.length?`<a class="action-alert" href="/workload#exceptions"><span>${breaks.length===1?'חריגה אחת בעומס מחכה':`${breaks.length} חריגות בעומס מחכות`} להחלטה שלך</span></a>`:'')+
     (invites.length?`<a class="action-alert" href="/notifications"><span>זימונים שממתינים לתשובתך · ${invites.length}</span></a>`:'')
@@ -475,7 +480,7 @@ function teamFigures(members){
 const shownExceptions=5
 // The top of the workload page: only the people who stand out, what is usual in their team, and where to look.
 function renderExceptions(account,context,params,team){
-  const breaks=limitBreaks(workspace,context,team?.id??null).map(item=>({...item,approval:workspace.approvalOf(item)})),{from,to,checked,found:loads}=loadOutliers(workspace,account,context,team)
+  const breaks=withApprovals(limitBreaks(workspace,context,team?.id??null)),{from,to,checked,found:loads}=loadOutliers(workspace,account,context,team)
   if(!checked&&!breaks.length)return ''
   const wide=context.role==='owner',inHours=value=>`<bdi>${hours.format(value)}</bdi>`
   const absences=breaks.length?workspace.approvedAbsences(account.id,context,...[Math.min(...breaks.map(item=>item.start)),Math.max(...breaks.map(item=>item.stop))].map(value=>new Date(value).toISOString().slice(0,10))):[]
@@ -1238,11 +1243,13 @@ return async function handle(req,res,url,sessionHash,session) {
       if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
       if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))
+      if(path==='/calendar/staffing'&&error?.warning)account.staffing=error.warning
       if(path==='/calendar/staffing'){
         const query=new URLSearchParams({mode:data.get('mode')||'day',date:parseDateInput(data.get('date'))||'',scope:data.get('scope')||''})
         for(const key of ['from','to'])if(data.has(key))query.set(key,data.get(key))
         if(!error)return redirect(res,'/calendar?'+query)
         for(const key of ['staff','starts','stops'])query.set(key,data.get(key)||'')
+        if(error.warning)return respond(res,200,'calendar','',account,query)
         query.set('staffError','1')
         return respond(res,400,'calendar',error,account,query)
       }

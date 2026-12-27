@@ -70,13 +70,13 @@ export function savedShifts(db,workspace,clock) {
   // Shifts that have started keep their recorded people. Only later shifts are planned.
   // They keep the people they have now unless a rule, an open place or a real difference in load needs a change.
   // With "fresh", the shifts of that team are planned as if nobody had seen them yet. "again" plans a team around the
-  // shifts people know, also when nothing it depends on has changed.
-  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null,again=null) {
+  // shifts people know, also when nothing it depends on has changed. "kept" leaves a team exactly as it is saved.
+  function plan(overrides=workspace.shiftOverrides(everything),released=null,fresh=null,again=null,kept=null) {
     const inputs=planInputs(overrides,released,fresh)
     if(!inputs)return []
     // A team whose tasks, people, leave, activities and manual choices are the same keeps its saved shifts exactly.
     const digests=digestsOf(inputs),saved=new Map(savedDigests.all().map(row=>[row.team_id,row.digest]))
-    const same=new Set([...digests].filter(([team,digest])=>team!==fresh&&team!==again&&saved.get(team)===digest).map(([team])=>team))
+    const same=new Set([...digests].filter(([team,digest])=>team===kept||team!==fresh&&team!==again&&saved.get(team)===digest).map(([team])=>team))
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
     // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
     const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
@@ -149,9 +149,32 @@ export function savedShifts(db,workspace,clock) {
       .all().map(row=>[row.account_id,localNow(Date.parse(row.at.replace(' ','T')+'Z'))]))
     const previous=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(moment).map(parse)
       .filter(row=>keyOf(row)!==released&&row.team_id!==fresh)
+    const fixed=fixedHours(tasks,[...overrides.map(keyOf),...released?[released]:[]])
     return [tasks,workspace.roster(everything).map(person=>({...person,joined:joined.get(person.id)})),
       [...workspace.approvedAbsences(null,everything,first,last),...workspace.refusals()],last,overrides,
-      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment),soon:moment+dayMs}]
+      workspace.eventAssignments(everything,'0001-01-01',last),locked,previous,{settled:settledUntil(moment),soon:moment+dayMs,fixed}]
+  }
+  // A manual choice belongs to one shift, so the task keeps its hours on that day whatever else is planned again.
+  // Tasks that hand people on to each other keep them together.
+  function fixedHours(tasks,chosen) {
+    const byId=new Map(tasks.map(task=>[task.id,task])),links=rotationLinks(tasks),hours=new Map(),days=new Set(),keys=new Set(chosen)
+    const head=id=>{
+      const path=[id]
+      while(links.has(path.at(-1))&&!path.includes(links.get(path.at(-1))))path.push(links.get(path.at(-1)))
+      return path.at(-1)
+    }
+    const rows=db.prepare('SELECT task_id,date,starts,stops FROM saved_shifts WHERE starts>? ORDER BY starts').all(now()).filter(row=>byId.has(row.task_id))
+    for(const row of rows)if(keys.has(keyOf(row)))days.add(head(row.task_id)+':'+row.date)
+    for(const row of rows){
+      const first=byId.get(head(row.task_id)),key=row.task_id+':'+row.date
+      // Hours that the commander set for the task come before the ones that were saved.
+      if(first.max_shift_minutes||!days.has(first.id+':'+row.date))continue
+      if(!hours.has(key))hours.set(key,[])
+      hours.get(key).push([row.starts,row.stops])
+    }
+    const tooLong=[...hours].filter(([key,slots])=>slots.some(([start,stop])=>stop-start>(byId.get(head(Number(key.split(':')[0]))).ceiling_minutes||defaultCeilingMinutes)*60000))
+    for(const [key] of tooLong)hours.delete(key)
+    return hours
   }
 
   // Open places in shifts that have not started, by team.
@@ -163,13 +186,13 @@ export function savedShifts(db,workspace,clock) {
   function explainGaps(team) {
     const gap=db.prepare('SELECT * FROM saved_shifts WHERE starts>? AND missing>0 AND team_id=? ORDER BY starts,task_id').all(now(),team).map(parse)[0]
     if(!gap)return null
-    const [allTasks,allPeople,absences,last,overrides,events,locked]=planInputs(workspace.shiftOverrides(everything))
+    const [allTasks,allPeople,absences,last,overrides,events,locked,,{fixed}]=planInputs(workspace.shiftOverrides(everything))
     const horizon=new Date(gap.starts+13*86400000).toISOString().slice(0,10),end=last<horizon?last:horizon
     const tasks=allTasks.filter(task=>task.team_id===team&&task.start_date<=end)
     const people=allPeople.filter(person=>person.team_id===team)
     const attempt=(changed,extra=0)=>{
       const added=Array.from({length:extra},(_,i)=>({id:`+${i}`,first_name:'',last_name:'',role:'employee',team_id:team}))
-      const shifts=planShifts(changed,[...people,...added],absences,end,overrides,events,locked,[],{quick:true})
+      const shifts=planShifts(changed,[...people,...added],absences,end,overrides,events,locked,[],{quick:true,fixed})
       return {cost:openCost(shifts),places:shifts.reduce((sum,shift)=>sum+shift.missing,0)}
     }
     const current=attempt(tasks)

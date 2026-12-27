@@ -49,3 +49,6 @@ Code that changes the roster, tasks, leave or events outside `accountWorkspace` 
 - A passed limit waits for the decision of whoever may change shifts. Without a decision the schedule stays as planned. People far above their team are information only.
 - Approving (`exception_approvals`) changes nothing in the schedule. It covers the same person and hours until the stretch gets longer or the rest gets shorter, and it can be undone.
 - Not approving takes the person off as few shifts as possible and leaves the places empty. `shift_refusals` keeps automatic planning from putting them back in those hours, without treating them as on leave. Choosing them by hand for that shift removes the refusal. The empty places are listed first on the workload page, with people who can take them without a new exception.
+- One approval covers one exception. Another one of the same person that touches the same hours has to be decided on.
+- A shift with a manual choice keeps its hours, with the rest of that task's day, whatever is planned again. Places that a manual choice leaves empty do not make the planner look for other hours or move other people.
+- A manual choice in the schedule that causes a new exception, or an open place in another shift, is shown first and saved only after a confirmation.

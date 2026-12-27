@@ -920,3 +920,5 @@ dd{margin:0;overflow-wrap:anywhere}
   .authority-bar span{font-size:.84rem}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.shift-edit-options .warn{background:var(--warn-soft);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px}
+.shift-edit-options .warn p{margin:0 0 12px;color:var(--ink)}
