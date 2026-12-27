@@ -711,6 +711,8 @@ a.org-person:hover{border-color:var(--accent)}
 .pilot-invite form,.account-form .pilot-invite form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:12px 0}
 .pilot-invite [data-invite-code]{max-width:24rem;margin-block:6px;font-family:ui-monospace,monospace}
 .pilot-invite{scroll-margin-top:80px;overflow-wrap:anywhere}
+.invite-code+.invite-code{border-top:1px solid var(--line)}
+.invite-joined{display:flex;flex-wrap:wrap;gap:6px 18px;max-height:12rem;overflow:auto;margin:8px 0;padding:0;list-style:none}
 .pilot-links{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:12px;font-weight:500}
 .profile-heading{display:flex;align-items:center;gap:16px;margin-bottom:18px}
 .profile-heading h2{font-size:1.35rem}
@@ -995,7 +997,8 @@ dd{margin:0;overflow-wrap:anywhere}
   .request-scope,.request-scope label{flex:1 1 100%}
   .request-scope select{flex:1;min-width:0}
   .people-toolbar>*,.account-form .people-search{flex:1 1 100%}
-  .authority-bar .primary{flex:none}
+  .authority-bar{flex-wrap:wrap}
+  .authority-bar .primary,.authority-bar .btn{flex:none}
   .org-teams{grid-template-columns:minmax(0,1fr)}
   .workspace-main dl:not(.wl-stats){gap:8px 16px}
   .shift-dialog,.task-editor-dialog,#access-dialog{padding-inline:16px}

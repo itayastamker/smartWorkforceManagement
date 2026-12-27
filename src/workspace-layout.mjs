@@ -17,7 +17,7 @@ export const previewOptions=account=>[{id:'',name:`${account.ownerName} · מנ�
 
 export function renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar,unread,unreadRequests}) {
   const badges={requests:unreadRequests,notifications:unread}
-  const link=([id,label,short])=>`<a href="/${id}"${view===id||id==='people'&&view==='profile'?' aria-current="page"':''}>${icon(id)}<span${short?` data-short="${short}"`:''}>${label}</span>${badges[id]?` <em>${badges[id]}</em>`:''}</a>`
+  const link=([id,label,short])=>`<a href="/${id}"${view===id||id==='people'&&['profile','invite'].includes(view)?' aria-current="page"':''}>${icon(id)}<span${short?` data-short="${short}"`:''}>${label}</span>${badges[id]?` <em>${badges[id]}</em>`:''}</a>`
   const name=`${escapeHtml(account.first_name)} ${escapeHtml(account.last_name)}`
   const role=`<small>${displayRole(context)}${context.team?' · '+escapeHtml(context.team.team_name):''}</small>`
   const person=`<span class="workspace-account-name">${accountAvatar}<span><b>${name}${account.preview?' · בדיקה':''}</b>${role}</span></span>`

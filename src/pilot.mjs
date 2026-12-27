@@ -45,6 +45,15 @@ export function openPilot(directory, limit = 50) {
       space TEXT NOT NULL, team INTEGER NOT NULL, digest TEXT UNIQUE NOT NULL, expires_at INTEGER NOT NULL,
       PRIMARY KEY(space,team)
     );
+    -- The last code of each team that a whole team may use. It works only while its digest is in invitations, so a version
+    -- from before these tables takes it as a code for one person.
+    CREATE TABLE IF NOT EXISTS team_codes (
+      space TEXT NOT NULL, team INTEGER NOT NULL, digest TEXT UNIQUE NOT NULL, expires_at INTEGER NOT NULL,
+      PRIMARY KEY(space,team)
+    );
+    CREATE TABLE IF NOT EXISTS team_code_joins (
+      account_id TEXT PRIMARY KEY REFERENCES logins(account_id), digest TEXT NOT NULL
+    );
   `)
   const spaces = new Map()
   function open(space, create = false) {
@@ -97,17 +106,18 @@ export function openPilot(directory, limit = 50) {
       if (catalog.prepare('SELECT 1 FROM logins WHERE username=?').get(username))
         return {error:'שם המשתמש כבר תפוס. בחרו כינוי אחר.'}
       const digest = code === null ? null : codeHash(code)
-      const invitation = digest && catalog.prepare('SELECT space,team FROM invitations WHERE digest=? AND expires_at>?').get(digest,time())
+      const invitation = digest && catalog.prepare(`SELECT space,team,digest IN (SELECT digest FROM team_codes) AS shared
+        FROM invitations WHERE digest=? AND expires_at>?`).get(digest,time())
       if (digest && !invitation) return {error:invalidInvite}
       if (!invitation && catalog.prepare('SELECT count(DISTINCT space) AS n FROM logins').get().n >= limit)
         return {error:'כל מקומות הניסיון תפוסים כרגע. עדיין אפשר להצטרף לצוות קיים בהזמנה.'}
       const space = invitation?.space ?? randomBytes(16).toString('hex')
       const db = open(space,!invitation)
       const id = randomId()
-      // Consume the invitation, register the login and assign membership together.
+      // Consume the invitation unless it is for a whole team, register the login and assign membership together.
       db.exec('BEGIN IMMEDIATE')
       try {
-        if (invitation && (!active(db,invitation.team) || !db.prepare(`DELETE FROM directory.invitations
+        if (invitation && (!active(db,invitation.team) || !invitation.shared && !db.prepare(`DELETE FROM directory.invitations
             WHERE digest=? AND space=? AND team=? AND expires_at>?`).run(digest,space,invitation.team,time()).changes)) {
           db.exec('ROLLBACK')
           return {error:invalidInvite}
@@ -118,30 +128,50 @@ export function openPilot(directory, limit = 50) {
           db.prepare("INSERT INTO account_memberships VALUES (?,?,'employee')").run(id,invitation.team)
           db.prepare(`INSERT INTO account_membership_history(account_id,actor_id,to_team,to_role)
             SELECT ?,account_id,?,'employee' FROM workspace_owner`).run(id,invitation.team)
+          if (invitation.shared) db.prepare('INSERT INTO directory.team_code_joins VALUES (?,?)').run(id,digest)
         } else {
           db.prepare('INSERT INTO workspace_owner VALUES (1,?)').run(id)
           db.prepare('INSERT INTO account_teams VALUES (1,?)').run(teamName)
           if (samples) addSamples(db,id,today)
+          accountWorkspace(db).syncShifts(id,'roster')
         }
-        accountWorkspace(db).syncShifts(id,'roster')
         db.exec('COMMIT')
-        return {id}
+        // Whoever joins a team gets shifts from a plan that the caller starts, one for everyone who joins at the same time.
+        return {id,joined:invitation?db:null}
       } catch (err) {
         db.exec('ROLLBACK')
         throw err
       }
     },
-    invite(space, actor, team) {
+    // A shared code lets any number of people join until it expires. Any other code is for one person.
+    invite(space, actor, team, shared = false) {
       const db = open(space)
       if (!ownerOf(db,actor) || !active(db,team)) return
       const code = randomBytes(16).toString('base64url')
-      catalog.prepare(`INSERT INTO invitations VALUES (?,?,?,?) ON CONFLICT(space,team)
-        DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at`).run(space,team,codeHash(code),time()+86400)
+      catalog.exec('BEGIN IMMEDIATE')
+      try {
+        for (const table of shared ? ['invitations','team_codes'] : ['invitations'])
+          catalog.prepare(`INSERT INTO ${table} VALUES (?,?,?,?) ON CONFLICT(space,team)
+            DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at`).run(space,team,codeHash(code),time()+86400)
+        catalog.exec('DELETE FROM team_code_joins WHERE digest NOT IN (SELECT digest FROM team_codes)')
+        catalog.exec('COMMIT')
+      } catch (err) {
+        catalog.exec('ROLLBACK')
+        throw err
+      }
       return code
     },
-    pending(space) {
-      return new Set(catalog.prepare('SELECT team FROM invitations WHERE space=? AND expires_at>?')
-        .all(space,time()).map(item=>item.team))
+    // The codes of a workspace by team. A team code that was cancelled stays for a day, to show who had joined with it.
+    codes(space) {
+      const result = new Map(catalog.prepare('SELECT team,expires_at FROM invitations WHERE space=? AND expires_at>?')
+        .all(space,time()).map(({team,expires_at})=>[team,{expires:expires_at}]))
+      const joins = catalog.prepare('SELECT account_id AS id,username FROM team_code_joins JOIN logins USING(account_id) WHERE digest=? ORDER BY team_code_joins.rowid')
+      for (const {team,digest,expires_at,active} of catalog.prepare(`SELECT *,digest IN (SELECT digest FROM invitations) AS active
+        FROM team_codes WHERE space=? AND expires_at>?`).all(space,time())) {
+        const joined = joins.all(digest)
+        if (active || joined.length) result.set(team,{...result.get(team),shared:{active:Boolean(active),joined}})
+      }
+      return result
     },
     revoke(space, actor, team) {
       if (ownerOf(open(space),actor) && Number.isSafeInteger(team))

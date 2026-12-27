@@ -638,6 +638,8 @@ const actionAlerts=document.getElementById('action-alerts')
 const codeField=document.querySelector('[data-invite-code]')
 const copyCode=document.querySelector('[data-copy-code]')
 if(codeField&&copyCode){
+  // Refreshing the page must not send the form again, because a new code would cancel this one.
+  history.replaceState(null,'','/invite')
   copyCode.hidden=false
   copyCode.onclick=async()=>{
     codeField.select()

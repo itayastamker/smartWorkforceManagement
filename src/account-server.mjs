@@ -19,7 +19,7 @@ import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
 import { openPilot } from './pilot.mjs'
-import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations } from './pilot-views.mjs'
+import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations, pilotInviteLink } from './pilot-views.mjs'
 
 import { assistantChanges, outOfDate } from './assistant-changes.mjs'
 import { assistantKeys, readKey } from './assistant-keys.mjs'
@@ -110,7 +110,7 @@ function actionAlerts(account,context){
 function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
   const context = account && workspace.context(account.id)
-  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים',assistant:'עוזר AI'}[view] || 'החשבון שלי') :
+  const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים',assistant:'עוזר AI',invite:'הזמנה לצוות'}[view] || 'החשבון שלי') :
     view==='join'?'הצטרפות לצוות':signup?(pilot?'פתיחת סביבת ניסיון':'יצירת חשבון'):'התחברות'
   const form = account ? renderWorkspace(view,account,context,params) : pilot ? pilotForm(view,params) :
     `<form method="post" action="/${view}">
@@ -260,7 +260,7 @@ function renderDirectory(account,context,params){
       </form></details>`
   }
   const permissions=isOwner||context.role==='manager'?`<div class="authority-bar">
-    <button type="button" class="primary" data-open-access aria-haspopup="dialog" aria-controls="access-dialog">האצלת סמכויות</button>
+    ${pilot&&isOwner&&teams.length?pilotInviteLink(pilot.codes(account.space)):''}<button type="button" class="primary" data-open-access aria-haspopup="dialog" aria-controls="access-dialog">האצלת סמכויות</button>
     <span>ניהול הרשאות לפי מסגרת ותפקיד</span></div>
     <dialog id="access-dialog" aria-labelledby="access-title"${params?.get('panel')==='permissions'?' data-open':''}>
       <div class="access-heading"><h2 id="access-title">האצלת סמכויות</h2><button type="button" data-close-access>סגירה</button></div>
@@ -328,8 +328,7 @@ function renderDirectory(account,context,params){
   const waiting=pageOf(people.filter(p=>p.team_id==null&&matches(p)),params?.get('waiting'))
   const pending=waiting.items.map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
   const archives=workspace.archivedTeams().map(team=>`<article class="account-row"><strong>${esc(team.name)}</strong><form method="post" action="/people/teams/restore"><input type="hidden" name="teamId" value="${team.id}"><button>שחזור צוות</button></form></article>`).join('')
-  const invitations=pilot?pilotInvitations(teams,pilot.pending(account.space),account.issued):''
-  return `${invitations}<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>
+  return `<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>
     ${ownerLed.length?'':`<details class="panel own-team"><summary>פתיחת צוות בניהולי</summary>
       <p>לאנשים שכפופים ישירות אליך, בלי מנהל צוות ביניכם. אפשר למנות בצוות סגן ולתת לו הרשאות, ליצור משימות ולוח, ולאשר בקשות ישירות. הגישה שלך לכל שאר הצוותים לא משתנה. המערכת לא תשבץ אותך למשמרות.</p>
       <form method="post" action="/people/teams"><input type="hidden" name="lead" value="1"><label>שם הצוות<input name="name" maxlength="80" required></label><button class="primary">פתיחת הצוות</button></form>
@@ -1077,6 +1076,7 @@ function renderWorkspace(view,account,context,params) {
     mayMark:context.rights.includes('away'),issued:account.assistantKey,preview:account.preview,site:account.site,done:params?.get('done')})
   if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)
+  if(view==='invite')return pilotInvitations(workspace.teams(),pilot.codes(account.space),account.issued)
   if(view==='profile'){
     const profile=workspace.visibleProfile(account.id,params?.get('id')||'',context)
     return profile?renderPersonProfile(profile,account,context):'<p>הפרופיל אינו זמין.</p>'
@@ -1240,6 +1240,23 @@ async function attempt(operation,account,given,allowed,rounds) {
     }
   }
 }
+// Shifts for people who joined with a code. A whole team can join within seconds, so everyone who joins while a plan is
+// being made shares the next one.
+let joinPlan=null,joinedSince=false
+function planJoined() {
+  joinedSince=true
+  return joinPlan??=(async()=>{
+    while(joinedSince){
+      joinedSince=false
+      const owner=db.prepare('SELECT account_id AS id FROM workspace_owner').get()
+      const {error}=await perform({update:()=>planner.planJoined(owner.id)},owner,new URLSearchParams(),()=>!joinedSince)
+      if(error)console.error('Planning for new members failed',error)
+    }
+  })().catch(error=>console.error('Planning for new members failed',error.message)).finally(()=>{
+    joinPlan=null
+    checks.refresh()
+  })
+}
 // Planning a team again, one run for each team. The page asks when it is done.
 const replans=new Map()
 function startReplan(account,data) {
@@ -1298,13 +1315,13 @@ const workspacePosts={
   '/assistant/approve':{view:'assistant'},'/assistant/reject':{view:'assistant'},'/assistant/keys':{view:'assistant'},'/assistant/keys/revoke':{view:'assistant'},
   '/assistant/back':{view:'assistant',update:(account,context,data)=>planner.endAway(account.id,context,data)},
   ...(pilot?{
-    '/people/invite':{view:'people',ownerOnly:true,update:(account,context,data)=>{
+    '/people/invite':{view:'invite',ownerOnly:true,update:(account,context,data)=>{
       const team=Number(data.get('team'))
-      const code=pilot.invite(account.space,account.id,team)
+      const shared=data.get('shared')==='1',code=pilot.invite(account.space,account.id,team,shared)
       if(!code)return 'יש לבחור צוות פעיל.'
-      account.issued={team,code}
+      account.issued={team,code,shared}
     }},
-    '/people/revoke':{view:'people',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
+    '/people/revoke':{view:'invite',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>planner.setShiftStaffing(account.id,context,data)},
   '/workload/replan':{view:'workload'},
@@ -1360,7 +1377,9 @@ async function serveAssistant(req,res,key) {
   if(!body)return res.writeHead(status).end()
   res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(body))
 }
-return Object.assign(handle,{serveAssistant})
+// The site may have stopped before the last people who joined got shifts.
+if(pilot&&workspace)planJoined()
+return Object.assign(handle,{serveAssistant,planJoined})
 async function handle(req,res,url,sessionHash,session) {
   if(workspace&&req.method==='POST')res.once('close',checks.refresh)
   const path=url.pathname
@@ -1404,6 +1423,10 @@ async function handle(req,res,url,sessionHash,session) {
     if(path==='/workload/replanning'){
       const job=account&&[...replans.values()].find(job=>job.id===url.searchParams.get('id'))
       return res.writeHead(account?200:400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({running:Boolean(job?.running)}))
+    }
+    if(pilot&&path==='/invite'){
+      if(!account)return redirect(res,'/login')
+      return workspace.context(account.id).role==='owner'?respond(res,200,'invite','',account):redirect(res,'/people')
     }
     if(path==='/')return redirect(res,account?'/overview':'/login')
     if(['/overview','/account','/people','/profile','/requests','/calendar','/notifications','/tasks','/events','/workload','/assistant'].includes(path)){
@@ -1505,7 +1528,7 @@ async function handle(req,res,url,sessionHash,session) {
         return redirect(res,'/workload?'+query+'#exceptions')
       }
       if(!error&&path==='/assistant/back')return redirect(res,'/assistant?done=back')
-      if(!error&&path==='/people/invite')return respond(res,200,'people','',account)
+      if(!error&&path==='/people/invite')return respond(res,200,'invite','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
       if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))
       if(path==='/calendar/staffing'&&error?.warning)account.staffing=error.warning
@@ -1560,6 +1583,8 @@ async function handle(req,res,url,sessionHash,session) {
         code:path==='/join'?data.get('code')||'':null,samples:data.has('samples'),
         today:calendarPeriod().current.toISOString().slice(0,10)})
       if(result.error)return respond(res,400,view,result.error,null,retry)
+      // A short plan is ready at once. A longer one goes on while the new member looks around.
+      if(result.joined)await Promise.race([handlerFor(result.joined).planJoined(),new Promise(resolve=>setTimeout(resolve,700))])
       return createSession(res,result.id)
     }
     if(path==='/register'){
@@ -1589,6 +1614,10 @@ async function handle(req,res,url,sessionHash,session) {
 const localDatabase=pilot?null:openAccountDatabase()
 const defaultHandler=createHandler(localDatabase)
 const handlers=new WeakMap()
+function handlerFor(db) {
+  if(!handlers.has(db))handlers.set(db,createHandler(db))
+  return handlers.get(db)
+}
 const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
 export const server=http.createServer(async(req,res)=>{
   try{
@@ -1612,14 +1641,12 @@ export const server=http.createServer(async(req,res)=>{
       if(req.method!=='POST')return res.writeHead(405,{Allow:'POST'}).end()
       const key=readKey(req.headers.authorization),db=key&&(pilot?key.space&&pilot.space(key.space):!key.space&&localDatabase)
       if(!db)return res.writeHead(401,{'WWW-Authenticate':'Bearer'}).end()
-      if(pilot&&!handlers.has(db))handlers.set(db,createHandler(db))
-      return await (pilot?handlers.get(db):defaultHandler).serveAssistant(req,res,key)
+      return await (pilot?handlerFor(db):defaultHandler).serveAssistant(req,res,key)
     }
     const token=/(?:^|;\s*)workforce_session=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1]
     const hash=token&&tokenHash(token)
     const session=pilot?.session(hash)
-    if(session&&!handlers.has(session.db))handlers.set(session.db,createHandler(session.db))
-    const handler=session?handlers.get(session.db):defaultHandler
+    const handler=session?handlerFor(session.db):defaultHandler
     await handler(req,res,url,hash,session)
   }catch(error){
     console.error('Request failed',error.code||error.name)

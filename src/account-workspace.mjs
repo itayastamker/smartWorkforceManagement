@@ -431,6 +431,8 @@ export function accountWorkspace(db,clock=Date.now) {
       finally{watching=null}
     },
     syncShifts:(actor,action)=>shifts.sync(actor,action),
+    // Gives shifts to people who joined with a code. They are already in the team.
+    planJoined:actor=>reschedule(actor,'roster',()=>{}),
     // Runs when a database opens. Automatic tasks from before the ceiling was required get the default one.
     importShifts(){
       atomic(()=>{

@@ -66,8 +66,8 @@ async function fixture(t, max=4) {
     assert.equal(result.location,'/overview')
     return result.cookie
   }
-  async function invite(owner,team=1){
-    const result=await request('/people/invite',owner,{team})
+  async function invite(owner,team=1,extra={}){
+    const result=await request('/people/invite',owner,{team,...extra})
     assert.equal(result.status,200)
     const code=/data-invite-code dir="ltr" readonly value="([A-Za-z0-9_-]{22})"/.exec(result.html)?.[1]
     assert.ok(code)
@@ -94,7 +94,7 @@ test('a first-time owner can correct an unavailable alias without adding samples
   assert.doesNotMatch(retry.html,/name="samples"[^>]*checked/)
   const owner=await register('testlead2','Reception & Services')
   assert.doesNotMatch((await request('/calendar',owner)).html,/משמרת קבלה/)
-  assert.match((await request('/overview',owner)).html,/href="\/people#invite"/)
+  assert.match((await request('/overview',owner)).html,/href="\/invite"/)
 })
 
 test('four live sessions reflect each appointment, work queue, delegation and revocation',async t=>{
@@ -282,6 +282,85 @@ test('one-use invitations handle replacement, revocation, expiry, a simultaneous
   assert.deepEqual(pair.map(r=>r.status).sort(),[303,400])
   assert.equal((await joinBy(code)).status,400)
   assert.match((await request('/people',owner)).html,/אדם אחד בצוות/)
+})
+
+test('a team code lets everyone in until it is cancelled, and shows who joined',async t=>{
+  const {request,register,invite,directory}=await fixture(t,1)
+  const owner=await register('manager1','Pilot',{samples:'on'})
+  const joinBy=(code,username)=>request('/join','',{code,username,password})
+  const code=await invite(owner,1,{shared:'1'})
+  assert.match((await request('/invite',owner)).html,/עדיין אף אחד לא הצטרף/)
+  const names=Array.from({length:12},(_,n)=>'soldier'+n)
+  const joined=await Promise.all(names.map(name=>joinBy(code,name)))
+  assert.deepEqual(joined.map(r=>r.status),Array(12).fill(303))
+  assert.equal((await joinBy(code,'soldier3')).status,400)
+  const page=(await request('/invite',owner)).html
+  assert.match(page,/12 אנשים הצטרפו/)
+  for(const name of names)assert.ok(page.includes(`<bdi>${name}</bdi>`))
+  assert.ok(!page.includes(code))
+  assert.match((await request('/people',owner)).html,/href="\/invite">הזמנה לצוות <span class="status">קוד פעיל/)
+  assert.equal((await request('/invite',joined[0].cookie)).location,'/people')
+  assert.equal((await request('/people/invite',joined[0].cookie,{team:1,shared:'1'})).status,403)
+  // One person's code ends the team code, and the list stays.
+  const single=await invite(owner)
+  assert.equal((await joinBy(code,'late1')).status,400)
+  assert.equal((await joinBy(single,'late1')).status,303)
+  assert.equal((await joinBy(single,'late2')).status,400)
+  assert.match((await request('/invite',owner)).html,/שבוטל[^]*12 אנשים הצטרפו/)
+  const next=await invite(owner,1,{shared:'1'})
+  assert.doesNotMatch((await request('/invite',owner)).html,/12 אנשים/)
+  assert.equal((await joinBy(next,'late3')).status,303)
+  const db=new DatabaseSync(join(directory,'directory.sqlite'))
+  try{db.exec('UPDATE invitations SET expires_at=0; UPDATE team_codes SET expires_at=0')}
+  finally{db.close()}
+  assert.equal((await joinBy(next,'late4')).status,400)
+  const fresh=await invite(owner,1,{shared:'1'})
+  assert.equal((await request('/people/revoke',owner,{team:1})).location,'/invite')
+  assert.equal((await joinBy(fresh,'late5')).status,400)
+})
+
+test('a code made before team codes existed still works, once',async t=>{
+  const {request,register,invite,directory,restart}=await fixture(t)
+  const code=await invite(await register('manager1','Pilot'))
+  const db=new DatabaseSync(join(directory,'directory.sqlite'))
+  try{db.exec('DROP TABLE team_code_joins; DROP TABLE team_codes')}
+  finally{db.close()}
+  await restart()
+  assert.equal((await request('/join','',{code,username:'soldier',password})).status,303)
+  assert.equal((await request('/join','',{code,username:'soldier2',password})).status,400)
+})
+
+test('a whole team that joins a busy rotation at once gets shifts while pages keep opening',{timeout:120000},async t=>{
+  const {request,register,invite,directory}=await fixture(t)
+  const owner=await register('chief','Guards',{samples:'on'})
+  const day=ahead=>new Date(Date.now()+ahead*86400000).toISOString().slice(0,10)
+  const task={team:1,mode:'continuous',start:day(1),end:day(8),fromTime:'07:00',toTime:'07:00',durationMode:'preferred',shiftHours:4}
+  for(const more of [{title:'Patrol',headcount:3},{title:'Standby A',headcount:4,standby:1,sleep:1,follows:2},{title:'Standby B',headcount:4,standby:1,sleep:1,follows:3}])
+    assert.equal((await request('/tasks',owner,{...task,...more})).status,303)
+  const code=await invite(owner,1,{shared:'1'})
+  let done=false,slowest=0
+  const names=Array.from({length:15},(_,n)=>'soldier'+n)
+  const joins=Promise.all(names.map(username=>request('/join','',{code,username,password}))).finally(()=>{done=true})
+  while(!done){
+    const start=performance.now()
+    assert.equal((await request('/calendar',owner)).status,200)
+    slowest=Math.max(slowest,performance.now()-start)
+  }
+  assert.deepEqual((await joins).map(r=>r.status),Array(15).fill(303))
+  const space=(await readdir(directory)).find(name=>/^[0-9a-f]{32}\.sqlite$/.test(name))
+  const db=new DatabaseSync(join(directory,space),{readOnly:true})
+  t.after(()=>db.close())
+  const ids=db.prepare("SELECT id FROM accounts WHERE first_name LIKE 'soldier%'").all().map(row=>row.id)
+  const working=()=>new Set(db.prepare('SELECT people FROM saved_shifts').all().flatMap(row=>JSON.parse(row.people)))
+  for(let tries=0;tries<300&&!ids.every(id=>working().has(id));tries++){
+    const start=performance.now()
+    await request('/calendar',owner)
+    slowest=Math.max(slowest,performance.now()-start)
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  assert.equal(ids.length,15)
+  assert.ok(ids.every(id=>working().has(id)),'someone who joined has no shifts')
+  assert.ok(slowest<2500,`a page waited ${Math.round(slowest)} ms`)
 })
 
 test('a blank workspace can appoint a manager and complete the leave and event cycles',async t=>{
