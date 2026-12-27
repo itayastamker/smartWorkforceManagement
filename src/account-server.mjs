@@ -13,6 +13,7 @@ import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLa
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { limitBreaks, loadOutliers } from './workload-exceptions.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
@@ -467,6 +468,43 @@ function teamFigures(members){
     <span class="wl-range"><span><small>הכי מעט</small> <bdi>${hours.format(low)}</bdi></span> <span><small>הכי הרבה</small> <bdi>${hours.format(high)}</bdi></span></span>`
 }
 
+const shownExceptions=5
+// The top of the workload page: only the people who stand out, what is usual in their team, and where to look.
+function renderExceptions(account,context,params,team){
+  const breaks=limitBreaks(workspace,context,team?.id??null),{from,to,checked,found:loads}=loadOutliers(workspace,account,context,team)
+  if(!checked&&!breaks.length)return ''
+  const wide=context.role==='owner',inHours=value=>`<bdi>${hours.format(value)}</bdi>`
+  const absences=breaks.length?workspace.approvedAbsences(account.id,context,...[Math.min(...breaks.map(item=>item.start)),Math.max(...breaks.map(item=>item.stop))].map(value=>new Date(value).toISOString().slice(0,10))):[]
+  const row=(kind,person,what,why,href,label)=>`<li class="${kind}"><span class="exception-who"><strong>${displayName(person)}</strong>${wide?`<span class="team-chip ${teamTone(person.team_id)}">${esc(person.team_name)}</span>`:''}</span>
+      <span class="exception-what"><strong>${what}</strong><small>${why}</small></span><a class="btn" href="${esc(href)}" aria-label="${label} · ${displayName(person)}">${label}</a></li>`
+  const breakRow=({kind,person,start,stop,length,limit})=>{
+    const times=timeSpan(...[start,stop].map(value=>new Date(value).toISOString().slice(0,16)))
+    const away=new Set(absences.filter(item=>item.team_id===person.team_id&&item.starts<stop&&item.stops>start).map(item=>item.account_id)).size
+    const reason=!away?'':away===1?' אדם אחד מהצוות בהיעדרות בזמן הזה.':` ${away} אנשים מהצוות בהיעדרות בזמן הזה.`
+    return row('bad',person,kind==='stretch'?`${inHours(length/3600000)} שעות ברצף · ${times}`:length?`רק ${inHours(length/3600000)} שעות מנוחה · ${times}`:`אין מנוחה בין משמרות · ${timeSpan(...[start,start].map(value=>new Date(value).toISOString().slice(0,16))).replace(/–[\d:]+/,'')}`,
+      (kind==='stretch'?`הגבול הרגיל בצוות הוא ${limit/3600000} שעות, כולל כוננות.`:`בין משמרות פעילות צריך ${limit/3600000} שעות מנוחה.`)+reason,
+      '/calendar?'+new URLSearchParams({mode:'day',...wide?{scope:'team-'+person.team_id}:{},date:new Date(start).toISOString().slice(0,10)}),'לראות בלוח')
+  }
+  const names={night:'שעות פעילות בלילה',active:'שעות פעילות'}
+  const loadRow=({person,measures,hidden})=>row('warn',person,measures.map(({key,hours:value})=>`${inHours(value)} ${names[key]}`).join(' · '),
+    `הרגיל בצוות: ${measures.map(({key,usual})=>`${inHours(usual)}${measures.length>1?' '+names[key]:''}`).join(', ')}.${hidden?' סך כל השעות רגיל, ולכן זה לא נראה בממוצע.':''}`,
+    `/workload?${new URLSearchParams({mode:'range',scope:wide?'team-'+person.team_id:'all',from,to,open:person.team_id,member:`${person.first_name} ${person.last_name}`})}#load-${person.team_id}`,'לראות פירוט')
+  // A long list opens one page at a time, and the other list stays short.
+  const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to','open'].includes(key))
+  const address=more=>'/workload?'+esc(String(new URLSearchParams([...kept,...Object.entries(more)])))+'#exceptions'
+  const group=(kind,title,items,draw)=>{
+    if(!items.length)return ''
+    const all=params?.get('exceptions')===kind,page=all?pageOf(items,params.get('exceptionPage')):null
+    return `<h3 class="${kind}">${title}</h3><ul>${(page?.items||items.slice(0,shownExceptions)).map(draw).join('')}</ul>${
+      page?renderPager(page,to=>address({exceptions:kind,exceptionPage:to}))+`<a href="${address({})}">להציג פחות</a>`:
+        items.length>shownExceptions?`<a href="${address({exceptions:kind})}">להציג את כל ה־${items.length}</a>`:''}`
+  }
+  const people=new Set([...breaks,...loads].map(item=>item.person.id)).size
+  return `<section class="panel workload-exceptions" id="exceptions" aria-labelledby="exceptions-title" data-partial>
+    <div class="exceptions-head"><h2 id="exceptions-title">חריגים בעומס</h2><span class="muted">${!people?`אין חריגים. נבדקו ${checked} אנשים.`:`${people===1?'אדם אחד':people+' אנשים'} מתוך ${checked}`}</span></div>
+    ${group('bad','מעבר לגבול, מעכשיו והלאה',breaks,breakRow)}${group('warn',`הרבה יותר מהרגיל בצוות, ${dateSpan(from,to)}`,loads,loadRow)}</section>`
+}
+
 function renderWorkload(account,context,params){
   const custom=params?.get('mode')==='range'
   const period=calendarPeriod(custom?null:params)
@@ -582,7 +620,7 @@ function renderWorkload(account,context,params){
   const calendar=custom?'':esc('/calendar?'+new URLSearchParams({mode:period.mode,date:first,...team?{scope}:{}}))
   const summary=personal||!totalHours&&!needed?'':workloadSummary({groups,open,covered,needed,participants:assignedCount,calendar})
   return `<div class="wl-report">
-    ${controls}${replanned}
+    ${controls}${replanned}${personal?'':renderExceptions(account,context,params,team)}
     ${summary}
     <section class="wl-results">
       <div class="wl-heading"><h2>${personal?'השעות שלי':'עומסים לפי צוות'}</h2>

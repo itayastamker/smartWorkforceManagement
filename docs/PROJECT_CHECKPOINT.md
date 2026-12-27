@@ -38,3 +38,10 @@ Code that changes the roster, tasks, leave or events outside `accountWorkspace` 
 - The role stays `owner`, so access to all other teams is unchanged. The roster leaves the owner out, so the planner never assigns them.
 - Requests in that team need one decision, by the owner or by a deputy with the right. Other teams keep both steps.
 - Handing the team over or archiving it ends the membership. The owner never becomes an employee.
+
+## Exceptions in the workload
+
+- `src/workload-exceptions.mjs` finds what the top of the workload page shows. Only people who stand out are listed.
+- Passed limits, from now on: a stretch over the usual limit of the team, standby included, and less than 8 hours of rest between active shifts.
+- Far above the team, over one week back and two ahead: at least 12 active or active night hours, and at least 50 percent, more than the middle of the team. Standby with sleep is not active work here. People are compared only inside their own team.
+- When a change makes someone pass a limit, the team manager gets a notice once. In a team without a manager it goes to the main manager.

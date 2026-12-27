@@ -97,5 +97,31 @@ test('a team of 1,000 keeps one height and opening another team keeps the place'
   await page.goto(origin+'/workload?open=1')
   assert.equal(await page.locator('.workload-team tbody th').count()>=20,true)
   assert.equal(await page.locator('.wl-table.is-long tbody').count(),20)
+  await page.locator('#exceptions',{hasText:'אין חריגים'}).waitFor()
+
+  // Thirty people with far more night hours than the rest show as a short list that opens page by page.
+  const saved=openAccountDatabase(database)
+  try{
+    const today=Date.parse(new Date().toISOString().slice(0,10)+'T00:00Z'),day=86400000
+    saved.prepare("INSERT INTO account_tasks(team_id,title,start_date,end_date,start_time,end_time,created_by) SELECT 1,'לילה',?,?,'00:00','08:00',account_id FROM workspace_owner")
+      .run(new Date(today-5*day).toISOString().slice(0,10),new Date(today-3*day).toISOString().slice(0,10))
+    const ids=Array.from({length:30},(_,n)=>'W-'+String(n+1).padStart(16,'0'))
+    for(const ago of [5,4,3])saved.prepare("INSERT INTO saved_shifts SELECT max(id),?,?,?,1,'לילה',0,0,30,0,0,0,? FROM account_tasks")
+      .run(new Date(today-ago*day).toISOString().slice(0,10),today-ago*day,today-ago*day+day/3,JSON.stringify(ids))
+  }finally{saved.close()}
+  await page.goto(origin+'/workload')
+  const listed=page.locator('#exceptions li')
+  assert.equal(await listed.count(),5)
+  await page.locator('#exceptions>a').click()
+  await page.locator('#exceptions .list-pager',{hasText:'עמוד 1 מתוך 2'}).waitFor()
+  assert.equal(await listed.count(),20)
+  await page.click('#exceptions [data-step=next]')
+  await page.locator('#exceptions .list-pager',{hasText:'עמוד 2 מתוך 2'}).waitFor()
+  assert.equal(await listed.count(),10)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  // The numbers in the detail are the ones in the list.
+  await listed.first().locator('a').click()
+  await page.locator('.workload-team tbody',{hasText:'24'}).first().waitFor()
+  assert.equal(await page.locator('.wl-table tbody .wl-expand').count(),1)
   assert.deepEqual(problems,[])
 })

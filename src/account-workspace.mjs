@@ -1,6 +1,7 @@
 import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
 import { Diary, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
+import { limitBreaks, newBreaks } from './workload-exceptions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 import { localNow, savedShifts } from './saved-shifts.mjs'
@@ -160,11 +161,25 @@ export function accountWorkspace(db,clock=Date.now) {
   }
   function atomic(callback) {
     db.exec('BEGIN IMMEDIATE')
-    try {const result=callback();db.exec('COMMIT');return result}
+    try {
+      const before=limitBreaks(workspace,{role:'owner'}),result=callback()
+      warnOfBreaks(newBreaks(before,limitBreaks(workspace,{role:'owner'})))
+      db.exec('COMMIT')
+      return result
+    }
     catch(error){
       db.exec('ROLLBACK')
       if(error instanceof PlanRefused||error instanceof Unconfirmed)return error.message
       throw error
+    }
+  }
+  // Tells the commander of a team as soon as a change makes someone pass a limit. A team without one is the main manager's.
+  function warnOfBreaks(breaks) {
+    for(const [team,items] of Map.groupBy(breaks,({person})=>person.team_id)){
+      const recipient=managerFor.get(team)?.account_id||owner.get()?.account_id
+      if(!recipient)continue
+      const text=({kind,person,start,length})=>`${nameOf(person.id)}, ${kind==='stretch'?`${inHours(length/hourMs)} שעות ברצף החל מ־`:`מנוחה של ${inHours(length/hourMs)} שעות בלבד מ־`}${readableStamp(new Date(start).toISOString().slice(0,16))}`
+      alert.run(recipient,team,`חריגה בעומס · ${items.slice(0,3).map(text).join('; ')}${items.length>3?`; ועוד ${items.length-3}`:''}. הפירוט במסך חלוקת עומסים.`)
     }
   }
   const nameOf=id=>db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?").get(id).name
