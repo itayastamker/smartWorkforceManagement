@@ -87,6 +87,13 @@ const gapText=({title,starts,stops,missing})=>{
 // What gets worse when a request is approved, one sentence for each problem.
 export const effectWarnings=({gaps,worse})=>[...gaps.slice(0,5).map(gapText),...gaps.length>5?[gaps.length===6?'ועוד משמרת אחת עם חוסר.':`ועוד ${gaps.length-5} משמרות עם חוסר.`]:[],...worse]
 
+// Where places will probably stay open when more than two requests are approved. The hours depend on the order.
+export function roughGaps(gaps) {
+  const day=ms=>new Date(ms).toISOString().slice(0,10).split('-').reverse().join('.')
+  const from=day(Math.min(...gaps.map(gap=>gap.starts))),to=day(Math.max(...gaps.map(gap=>gap.stops))-1)
+  return `צפוי חוסר ב${[...new Set(gaps.map(gap=>`״${gap.title}״`))].join(', ')}, בסביבות ${from===to?from:`${from} עד ${to}`}. המשמרות והשעות תלויות בסדר האישורים, ויופיעו בכל בקשה לפני שמאשרים אותה.`
+}
+
 // The same in a few words, for the row of a request.
 export function effectSummary(effect) {
   if(effect.pending)return {text:'בודק אם יחסרו לוחמים…',tone:''}
@@ -97,7 +104,8 @@ export function effectSummary(effect) {
   const [text,tone]=gaps.length?[`${most===1?'יחסר לוחם אחד':`יחסרו ${most} לוחמים`} ${titles.size===1?`ב״${gaps[0].title}״${gaps.length===1?'':`, ב־${gaps.length} משמרות`}`:`ב־${gaps.length} משמרות`}`,'is-warning']:
     worse.length?['אין חוסר, אבל העומס על הצוות יגדל','is-warning']:
     effect.combining?['אין חוסר לבד. בודק יחד עם בקשות אחרות…','']:
-    together.length?[names.length===1?`חסר רק אם תאושר גם הבקשה של ${names[0]}`:'חסר רק אם יאושרו גם הבקשות האחרות','is-caution']:['אין חוסר','is-fine']
+    together.length?[names.length===1?`חסר רק אם תאושר גם הבקשה של ${names[0]}`:'צפוי חוסר רק אם יאושרו גם הבקשות האחרות','is-caution']:
+    effect.unsure?['אין חוסר לבד','']:['אין חוסר','is-fine']
   return {text:text+(effect.updating?' · מתעדכן…':''),tone}
 }
 
@@ -222,9 +230,32 @@ export function accountWorkspace(db,clock=Date.now) {
   const openLeaves=()=>waitingLeaves.all()
   const besides=request=>openLeaves().filter(r=>r.id!==request.id&&r.team_id===request.team_id&&r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
   // Answers that were worked out in advance, by the schedule and the requests they stand for, and the last one shown for a request.
-  const checks=new Map(),shown=new Map()
+  // "ahead" are answers for the second request of a pair after the first is approved, by the pair they came from.
+  const checks=new Map(),shown=new Map(),ahead=new Map()
   const checkKey=requests=>JSON.stringify([shifts.stateOf(membership.get(requests[0].account_id)?.team_id??requests[0].team_id),
-    ...[...requests].sort((a,b)=>a.id-b.id).map(r=>[r.id,r.leaves_at,r.returns_at])])
+    ...(requests.length===2?requests:[...requests].sort((a,b)=>a.id-b.id)).map(r=>[r.id,r.leaves_at,r.returns_at])])
+  // Two requests are tried one after the other, the way they are approved. Each approval plans around the one before it,
+  // so the order matters, and trying both at once can leave other shifts open. More than two are tried at once, because
+  // every order would take too long. That tells if there will be a gap, but not exactly where.
+  function tryTogether([first,...others]) {
+    if(others.length!==1)return {effect:tryApproval([first,...others])}
+    const compared=compareTeam(first)
+    let next=null
+    const both=()=>tryLeaves(null,[first],()=>{
+      // This is the situation right after the first approval, so the answer and the plan also serve the second one then.
+      const key=checkKey(others),own=compareTeam(others[0])
+      return tryLeaves(null,others,()=>{
+        next={key,effect:own(),plan:shifts.latestPlan()}
+        return compared()
+      })
+    })
+    try{return {effect:both(),next}}
+    catch(error){
+      if(error instanceof PlanRefused)return {effect:{blocked:error.message}}
+      throw error
+    }
+  }
+  const unknown=effect=>Boolean(effect.blocked||effect.failed)
   function answerFor(request) {
     const alone=checks.get(checkKey([request]))?.effect,others=besides(request)
     if(!alone){
@@ -233,7 +264,8 @@ export function accountWorkspace(db,clock=Date.now) {
     }
     if(alone.blocked||alone.failed)return alone
     const together=others.length?checks.get(checkKey([request,...others]))?.effect:{gaps:[]}
-    const effect={...alone,others:others.length,names:others.map(r=>nameOf(r.account_id)),together:together?.gaps||[]}
+    const effect={...alone,others:others.length,names:others.map(r=>nameOf(r.account_id)),together:together?.gaps||[],
+      ...together&&unknown(together)?{unsure:true}:{}}
     if(!together)return {...effect,combining:true}
     shown.set(request.id,effect)
     return effect
@@ -1019,7 +1051,8 @@ export function accountWorkspace(db,clock=Date.now) {
       const effect=tryApproval([request]),others=besides(request)
       if(effect.blocked)return effect
       // Each request may be fine alone and still not fit together with the others.
-      return {...effect,others:others.length,names:others.map(r=>nameOf(r.account_id)),together:others.length?tryApproval([request,...others]).gaps||[]:[]}
+      const together=others.length?tryTogether([request,...others]).effect:{gaps:[]}
+      return {...effect,others:others.length,names:others.map(r=>nameOf(r.account_id)),together:together.gaps||[],...unknown(together)?{unsure:true}:{}}
     },
     // The same answer, worked out in advance. "updating" marks an answer from before the last change,
     // and "combining" one that still misses what happens together with the other open requests.
@@ -1034,8 +1067,10 @@ export function accountWorkspace(db,clock=Date.now) {
     missingChecks() {
       const open=openLeaves().filter(request=>request.returns_at>moment()&&!activityDuring(request))
       const jobs=new Map([...open.map(request=>[request]),...open.map(request=>[request,...besides(request)])]
-        .map(requests=>[checkKey(requests),requests.map(({id})=>id).sort((a,b)=>a-b)]))
-      for(const known of [checks,shifts.prepared])for(const key of known.keys())if(!jobs.has(key))known.delete(key)
+        .map(requests=>[checkKey(requests),requests.length===2?requests.map(({id})=>id):requests.map(({id})=>id).sort((a,b)=>a-b)]))
+      // An answer for after an approval stays as long as the pair it was worked out with.
+      for(const [key,pair] of ahead)if(!jobs.has(pair))ahead.delete(key)
+      for(const known of [checks,shifts.prepared])for(const key of known.keys())if(!jobs.has(key)&&!ahead.has(key))known.delete(key)
       for(const id of shown.keys())if(!open.some(request=>request.id===id))shown.delete(id)
       return [...jobs].filter(([key])=>!checks.has(key)).map(([key,ids])=>({key,ids}))
     },
@@ -1049,15 +1084,21 @@ export function accountWorkspace(db,clock=Date.now) {
     },
     // Tries these requests on a copy of the database.
     checkLeaves(ids) {
-      const requests=openLeaves().filter(row=>ids.includes(row.id))
-      if(requests.length!==ids.length)return null
+      const open=new Map(openLeaves().map(row=>[row.id,row])),requests=ids.map(id=>open.get(id))
+      if(!requests.every(Boolean))return null
       const key=checkKey(requests)
+      if(requests.length>1)return {key,...tryTogether(requests)}
       let plan=null
       const effect=tryApproval(requests,()=>{plan=shifts.latestPlan()})
-      return {key,effect,plan:requests.length===1?plan:null}
+      return {key,effect,plan}
     },
-    keepCheck({key,effect,plan}) {
+    keepCheck({key,effect,plan,next}) {
       checks.set(key,{effect})
+      if(next){
+        checks.set(next.key,{effect:next.effect})
+        shifts.prepared.set(next.key,next.plan)
+        ahead.set(next.key,key)
+      }
       if(plan)shifts.prepared.set(key,plan)
       // Remembers the finished answers, to show them while the next ones are worked out.
       for(const request of openLeaves())answerFor(request)

@@ -8,7 +8,7 @@ import { openAccountDatabase } from './account-db.mjs'
 import { lastResortHours } from './duty-settings.mjs'
 import { defaultCeilingMinutes, defaultOffMinutes, defaultStretchMinutes } from './workspace-calendar.mjs'
 import { leaveChecks } from './leave-check.mjs'
-import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps } from './account-workspace.mjs'
+import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps, roughGaps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
 import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
@@ -329,11 +329,16 @@ function renderEffect(effect,warnings){
   const list=texts=>`<ul>${texts.map(text=>`<li>${esc(text)}</li>`).join('')}</ul>`
   const most=Math.max(0,...together.map(gap=>gap.missing))
   const heading=gaps.length?'אזהרה: האישור יגרום לחוסר בלוחמים':warnings.length?'אזהרה: האישור יכביד על הצוות':
-    most?`אין חוסר לבד, אבל ${most===1?'יחסר לוחם':`יחסרו עד ${most} לוחמים`} אם ${names.length===1?`תאושר גם הבקשה של ${names[0]}`:`יאושרו גם הבקשות של ${names.slice(0,-1).join(', ')} ו${names.at(-1)}`}`:
+    most?`אין חוסר לבד, אבל ${others>1?'צפוי חוסר':most===1?'יחסר לוחם':`יחסרו עד ${most} לוחמים`} אם ${names.length===1?`תאושר אחריה גם הבקשה של ${names[0]}`:`יאושרו גם הבקשות של ${names.slice(0,-1).join(', ')} ו${names.at(-1)}`}`:
     'אם הבקשה תאושר, לא יהיה חוסר'
   const count=others===1?'יש עוד בקשה פתוחה אחת בצוות לאותו זמן':`יש עוד ${others} בקשות פתוחות בצוות לאותו זמן`
-  const all=!others?'':effect.combining?`<p>${count}. בודק מה יקרה אם ${others===1?'שתיהן':'כולן'} יאושרו…</p>`:!together.length?`<p>${count}. גם אם ${others===1?'שתיהן':'כולן'} יאושרו, לא יהיה חוסר.</p>`:
-    `<p>${gaps.length||warnings.length?`${count}. <strong>אם ${others===1?'שתיהן':'כולן'} יאושרו, יהיה חוסר:</strong>`:'החוסר אם כולן יאושרו:'}</p>${list(effectWarnings({gaps:together,worse:[]}))}`
+  const paragraph=text=>`<p>${esc(text)}</p>`
+  const all=!others?'':
+    effect.combining?paragraph(`${count}. בודק מה יקרה אם ${others===1?'שתיהן':'כולן'} יאושרו…`):
+    effect.unsure?paragraph(`${count}. לא הצלחנו לבדוק מה יקרה אם ${others===1?'שתיהן':'כולן'} יאושרו.`):
+    others>1?paragraph(`${count}. ${together.length?`אם כולן יאושרו, ${roughGaps(together)}`:'גם אם כולן יאושרו, לא צפוי חוסר.'}`):
+    !together.length?paragraph(`${count}, של ${names[0]}. גם אם היא תאושר אחרי הבקשה הזו, לא יהיה חוסר.`):
+    `${paragraph(`${count}. אם תאושר הבקשה הזו ואחריה הבקשה של ${names[0]}, יהיה חוסר:`)}${list(effectWarnings({gaps:together,worse:[]}))}`
   return `<section class="leave-effect${warnings.length?' has-warning':most?' has-caution':''}"><h3>${esc(heading)}${effect.updating?' <small>מתעדכן…</small>':''}</h3>
     ${warnings.length?list(warnings):''}<p>${esc(effect.replacements)}</p>${changed?`<p class="muted">${changed===1?'משמרת אחת תשתנה':changed+' משמרות ישתנו'} בלוח של הצוות.</p>`:''}${all}</section>`
 }
