@@ -121,7 +121,8 @@ test('a team of 1,000 keeps one height and opening another team keeps the place'
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   // Shifts that are over cannot be moved, and the page says so instead of offering something.
   await listed.first().locator('a.primary').click()
-  await page.locator('#solutions',{hasText:'לא נמצאה החלפה'}).waitFor()
+  // The page shows the answers before its script has opened them as a dialog that Escape closes.
+  await page.locator('#solutions:modal',{hasText:'לא נמצאה החלפה'}).waitFor()
   await page.keyboard.press('Escape')
   await page.waitForURL(url=>!url.searchParams.has('solve'))
   // The numbers in the detail are the ones in the list.
