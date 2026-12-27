@@ -12,8 +12,8 @@ import { askCopy, attemptOnCopy, leaveChecks, plansAhead } from './leave-check.m
 import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps, roughGaps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { findOptions, matchesName, pageOf, pageSize, personField, renderCount, renderPager, searchFrom } from './people-lists.mjs'
-import { balanceSummary, teamLoad, calendarPeriod, nameInTeam, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
+import { findOptions, matchesName, offerRows, pageOf, pageSize, personField, renderCount, renderPager, searchBox, searchFrom } from './people-lists.mjs'
+import { balanceSummary, teamLoad, calendarPeriod, nameInTeam, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, staffingPool, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { extraPerWeek, limitBreaks, loadOutliers } from './workload-exceptions.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
@@ -121,7 +121,7 @@ function render(view, error = '', account = null, params = null) {
     </form><p class="auth-switch"><a href="/${signup?'login':'register'}">${signup?'כבר יש חשבון? התחברות':'עדיין אין חשבון? הרשמה'}</a></p>`
   const alerts=account?`<div id="action-alerts" role="status" aria-live="polite">${actionAlerts(account,context)}</div>`:''
   const content=`${alerts}${error?`<p class="formError" role="alert">${esc(error)}</p>`:''}${form}`
-  const note=account&&view==='overview'?`נכון להיום, <strong>${dayName.format(calendarPeriod().current)}</strong>, בשעה <bdi>${workspace.moment().slice(11,16)}</bdi>`:''
+  const note=account&&view==='overview'?`<strong>${dayName.format(calendarPeriod().current)}</strong> <span>נכון לשעה <bdi>${workspace.moment().slice(11,16)}</bdi></span>`:''
   const body=account?renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),unreadRequests:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
     <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
@@ -209,6 +209,20 @@ function findPeople(account,context,params){
     const event=workspace.events(context.role==='employee'?{...context,role:'manager'}:context).find(item=>String(item.id)===params.get('event'))
     return event&&mayReplace(context)?findOptions(replacementOptions(context,event),text):null
   }
+  // The search boxes offer only the people that the page itself shows to this account.
+  if(kind==='person'||kind==='load'){
+    if(kind==='load'&&context.role!=='owner'&&!context.rights.includes('workload'))return null
+    if(text.trim().length<2)return []
+    const inside=params.get('team'),scope=kind==='load'?/^team-(\d+)$/.exec(params.get('scope')||'')?.[1]:'',only=inside||scope,roster=workspace.roster(context)
+    const people=(kind==='load'?staffingPool(roster):roster).filter(p=>(p.team_id!=null||kind==='person')&&(!only||String(p.team_id)===only))
+    const kept=[...params].filter(([key,value])=>value&&['mode','date','week','month','scope','from','to'].includes(key))
+    const teams=kind==='load'||inside?[]:context.role==='owner'?workspace.teams():context.team?[{id:context.team.team_id,name:context.team.team_name}]:[]
+    return offerRows([...teams.map(item=>({name:item.name,note:'צוות',href:`/people?openTeam=${item.id}#team-${item.id}`})),
+      ...people.map(p=>{
+        const name=`${p.first_name} ${p.last_name}`
+        return {name,note:inside?'':p.team_name||'ללא שיוך',href:kind==='person'?'/profile?id='+encodeURIComponent(p.id):`/workload?${new URLSearchParams([...kept,['open',p.team_id],['member',name]])}#load-${p.team_id}`}
+      })],text)
+  }
   const team=workspace.teams().find(item=>String(item.id)===params.get('team'))
   if(context.role!=='owner'||!team)return null
   const people=workspace.roster(context)
@@ -286,7 +300,7 @@ function renderDirectory(account,context,params){
     const href=to=>`/people?${esc(String(new URLSearchParams({openTeam:team.id,...member?{member}:{},...show?{show}:{},page:to})))}#team-${team.id}`
     const long=members.length>pageSize
     return `${members.length>searchFrom||members.some(p=>away.has(p.id))?`<form class="list-filters" method="get" action="/people#team-${team.id}" data-results="members-${team.id}"><input type="hidden" name="openTeam" value="${team.id}">
-        <label>חיפוש בצוות<input type="search" name="member" maxlength="100" value="${esc(member)}" placeholder="לפי שם"></label>
+        ${searchBox({label:'חיפוש בצוות',name:'member',value:member,kind:'person',team:team.id})}
         ${showsAbsence?`<label>מי מוצג<select name="show">${[['','כל החברים'],['here','בלי היעדרות כרגע'],['away','בהיעדרות כרגע']].map(([key,label])=>`<option value="${key}"${show===key?' selected':''}>${label}</option>`).join('')}</select></label>`:''}
         <button>חיפוש</button></form>`:''}
       <div id="members-${team.id}" class="list-results" data-partial>${long||member||show?renderCount(page):''}
@@ -323,7 +337,7 @@ function renderDirectory(account,context,params){
   const results=found?.total?`<section class="panel people-results" id="people-results" data-partial><h2>תוצאות החיפוש</h2>${renderCount(found)}
     <ul class="org-members${found.pages>1?' is-long':''}">${found.items.map(p=>`<li>${card(p)}</li>`).join('')}</ul>${renderPager(found,to=>`/people?${esc(String(new URLSearchParams({q:query,page:to})))}`)}</section>`:''
   const tree=results+(cards?`<ul class="people-tree org-teams" id="teams" data-partial>${cards}</ul>`:results?'':`<p class="panel empty">${query?'לא נמצאו אנשים או צוותים שתואמים לחיפוש.':isOwner?'אין צוותים. אפשר ליצור צוות בניהול השיוכים.':'החשבון שלך עדיין לא משויך לצוות.'}</p>`)
-  const search=teams.length?`<form class="people-search" method="get" action="/people"><label>חיפוש לפי שם או צוות<input name="q" maxlength="100" value="${esc(query)}"></label><button>חיפוש</button>${query?'<a class="btn" href="/people">ניקוי</a>':''}</form>`:''
+  const search=teams.length?`<form class="people-search" method="get" action="/people">${searchBox({label:'חיפוש לפי שם או צוות',name:'q',value:query,kind:'person',placeholder:'שתי אותיות מספיקות'})}<button>חיפוש</button>${query?'<a class="btn" href="/people">ניקוי</a>':''}</form>`:''
   if(!isOwner)return `<div class="people-toolbar">${search}${permissions}</div>${tree}`
   const waiting=pageOf(people.filter(p=>p.team_id==null&&matches(p)),params?.get('waiting'))
   const pending=waiting.items.map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
@@ -745,7 +759,9 @@ function renderWorkload(account,context,params){
   // One team is open at a time, and only one page of its people is sent.
   const kept=[...params||[]].filter(([key,text])=>text&&['mode','date','week','month','scope','from','to'].includes(key))
   const address=(id,more={})=>`/workload?${esc(String(new URLSearchParams([...kept,...Object.entries({open:id,...more}).filter(([,text])=>text!=='')])))}#load-${id||'teams'}`
-  const wanted=params?.get('open')??(groups.length===1?String(groups[0].members[0].person.team_id):'')
+  const named=(params?.get('member')||'').trim().slice(0,100)
+  const holder=groups.length===1?groups[0]:named?groups.find(group=>group.members.some(total=>matchesName(total.person,named))):null
+  const wanted=params?.get('open')??String(holder?.members[0].person.team_id??'')
   const orders={name:['לפי שם',null],most:['הכי הרבה שעות',(a,b)=>b.hours-a.hours],least:['הכי מעט שעות',(a,b)=>a.hours-b.hours],night:['הכי הרבה לילה',(a,b)=>b.night-a.night]}
   const memberPage=(id,all)=>{
     const member=(params?.get('member')||'').trim().slice(0,100),order=Object.hasOwn(orders,params?.get('order')||'')?params.get('order'):'name'
@@ -753,7 +769,7 @@ function renderWorkload(account,context,params){
     if(orders[order][1])found.sort(orders[order][1])
     const page=pageOf(found,params?.get('page'))
     return {page,before:all.length>searchFrom?`<form class="list-filters" method="get" action="/workload#load-${id}" data-results="load-people-${id}">${[...kept,['open',id]].map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
-        <label>חיפוש בצוות<input type="search" name="member" maxlength="100" value="${esc(member)}" placeholder="לפי שם"></label>
+        ${searchBox({label:'חיפוש בצוות',name:'member',value:member,kind:'load',team:id})}
         <label>סדר<select name="order">${Object.entries(orders).map(([key,[label]])=>`<option value="${key}"${key===order?' selected':''}>${label}</option>`).join('')}</select></label>
         <button>הצגה</button></form>`:'',pager:renderPager(page,to=>address(id,{member,order:order==='name'?'':order,page:to}))}
   }
@@ -793,6 +809,8 @@ function renderWorkload(account,context,params){
         ${totalHours&&!personal?'<p class="wl-hint">לחיצה על שם מציגה את השעות בכל משימה.</p>':''}${totalHours?`<div class="workload-legend"><span>שעות יום</span><span>שעות לילה</span>${hasEvents?'<span>פעילות חד־פעמית</span>':''}${standbyHours?'<span class="sleep">כוננות עם שינה</span>':''}</div>`:
           '<p class="wl-empty">אין שיבוצים בתקופה שנבחרה</p>'}
       </div>
+      ${groups.length>1&&!personal?`<form class="people-search wl-search" method="get" action="/workload#load-teams">${kept.map(([key,text])=>`<input type="hidden" name="${key}" value="${esc(text)}">`).join('')}
+        ${searchBox({label:'חיפוש אדם בכל הצוותים',name:'member',kind:'load',placeholder:'שתי אותיות מספיקות'})}<button>חיפוש</button></form>`:''}
       ${!personal&&teamsWithoutStaff.size?`<p class="workspace-staffing-gap">אין עובדים לשיבוץ בצוותים הבאים: ${[...teamsWithoutStaff].map(esc).join(', ')}.</p>`:''}
       <div class="wl-teams" id="load-teams"${personal?'':' data-partial'}>${assigned}</div>
     </section>
@@ -1073,7 +1091,7 @@ function renderWorkspace(view,account,context,params) {
   if(view==='calendar')return renderGaps(context,params)+renderWorkspaceCalendar(workspace,account,context,params)
   if(view==='workload')return renderWorkload(account,{...context,role:context.role==='owner'?'owner':context.rights.includes('workload')?'manager':'employee'},params)
   if(view==='assistant')return renderAssistant({changes:changes.list(account.id),keys:assistantKey.list(account.id),away:workspace.urgentAbsences(context),now:workspace.moment(),
-    mayMark:context.rights.includes('away'),issued:account.assistantKey,preview:account.preview,site:account.site,done:params?.get('done')})
+    mayMark:context.rights.includes('away'),issued:account.assistantKey,preview:account.preview,site:account.site,done:params?.get('done'),step:Number(params?.get('step')),failed:account.assistantFailed})
   if(view==='events')return renderEvents(context,params,account.replacements)
   if(view==='people')return renderDirectory(account,context,params)
   if(view==='invite')return pilotInvitations(workspace.teams(),pilot.codes(account.space),account.issued)
@@ -1502,6 +1520,7 @@ async function handle(req,res,url,sessionHash,session) {
         if(path==='/assistant/keys/revoke')return redirect(res,'/assistant'+(assistantKey.revoke(account.id,data.get('key'))?'?done=revoked#connect':''))
         const made=assistantKey.create(account.id,data.get('label')||'',data.get('scope')==='prepare',account.space||null)
         account.assistantKey=made.token
+        account.assistantFailed=Boolean(made.error)
         return respond(res,made.error?400:200,view,made.error||'',account)
       }
       if(path==='/workload/replan'){

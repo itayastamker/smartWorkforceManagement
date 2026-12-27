@@ -303,6 +303,20 @@ test('a large team is sent one page at a time and people are found by name', {ti
   for(const query of [{kind:'deputy',team:1},{kind:'manager',team:1},{kind:'preview'},{kind:'replacement',event:1}])
     assert.equal((await find(query,managerCookie)).status,400)
   assert.equal((await find({kind:'deputy',team:1},'')).status,400)
+  // The search boxes offer matches from all the teams that the viewer sees, from the second letter, and say how many more there are.
+  const offers=async(query,cookie)=>(await find(query,cookie)).json()
+  assert.deepEqual(await offers({kind:'person',q:'p'}),[])
+  const many=await offers({kind:'person',q:'pe'})
+  assert.equal(many.length,9)
+  assert.match(many[8].name,/992/)
+  const [exact]=await offers({kind:'person',q:'person 0999'})
+  assert.equal(exact.href,'/profile?id=W-0000000000000999')
+  assert.ok(exact.note)
+  assert.match((await offers({kind:'load',q:'person 0999',mode:'daily'}))[0].href,/^\/workload\?mode=daily&open=1&member=/)
+  assert.equal((await offers({kind:'person',q:'small'})).length,9)
+  assert.deepEqual(await offers({kind:'person',q:'small'},managerCookie),[])
+  assert.deepEqual(await offers({kind:'load',q:'small',team:2},managerCookie),[])
+  assert.equal((await find({kind:'person',q:'small'},'')).status,400)
 })
 
 test('leave requests are divided by team, with the nearest departure first', {timeout: 60000}, async t=>{

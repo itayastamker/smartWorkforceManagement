@@ -532,11 +532,11 @@ function taskRows(days,itemsFor){
 }
 
 // The whole week at a glance: when each task runs and where people are missing. Names are in the day below.
-function renderWeekOverview({days,rows,eventsOn,absencesOn,dayHref,todayKey,shownDay}){
+function renderWeekOverview({days,rows,eventsOn,absencesOn,away,dayHref,todayKey,shownDay}){
   const cells=render=>days.map(date=>`<td data-day="${date}"${date===shownDay?' class="is-shown"':''}>${render(date)}</td>`).join('')
   const bars=items=>items?`<div class="week-bars">${items.map(({window,shift})=>{
-    const missing=shift?.missing||0
-    return `<i style="${onLine(window)}" title="${window.join('–')}${missing?` · חסרים ${missing}`:''}"${missing?' class="has-gap"':shift?'':' class="is-open"'}>${missing?`<b>${missing}</b>`:''}</i>`
+    const missing=shift?.missing||0,note=shift&&away.during(shift)
+    return `<i style="${onLine(window)}"${note?` data-away="${note}"`:` title="${window.join('–')}${missing?` · חסרים ${missing}`:''}"`}${missing?' class="has-gap"':shift?'':' class="is-open"'}>${missing?`<b>${missing}</b>`:''}</i>`
   }).join('')}</div>`:''
   const counted=(label,on)=>days.some(date=>on(date).length)?`<tr class="week-count"><th scope="row">${label}</th>${cells(date=>on(date).length||'')}</tr>`:''
   return `<div class="week-overview${rows.length>10?' is-dense':''}"><table><thead><tr><td></td>${days.map(date=>{
@@ -596,9 +596,15 @@ function awayNotes(absences,reasons){
     return key
   }
   const label=people=>people.length===1?`${escape(fullName(people[0]))} נעדר בזמן הזה`:`${people.length} מהצוות נעדרים בזמן הזה`
+  const inShift=shift=>absences.filter(item=>item.team_id===shift.task.team_id&&item.starts<shift.stop&&item.stops>shift.start)
   return {
+    // The note for a small block in the week table, which has no room for a button.
+    during(shift){
+      const people=inShift(shift)
+      return people.length?noteFor(people):''
+    },
     mark(shift){
-      const people=absences.filter(item=>item.team_id===shift.task.team_id&&item.starts<shift.stop&&item.stops>shift.start)
+      const people=inShift(shift)
       return people.length?`<button type="button" class="away-dot" popovertarget="${noteFor(people)}" aria-label="${label(people)}"></button>`:''
     },
     chip(item,date){
