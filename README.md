@@ -78,14 +78,25 @@ Node.js with its built-in HTTP server and SQLite, HTML rendered on the server, a
 
 | File | What it does |
 | --- | --- |
-| [`account-server.mjs`](src/account-server.mjs) | Sign-in, sessions, pages and form handling |
-| [`account-workspace.mjs`](src/account-workspace.mjs) | Teams, tasks, leave, activities and notices |
+| [`account-server.mjs`](src/account-server.mjs), [`site.mjs`](src/site.mjs) | Starts the server and puts its parts together |
+| [`src/http`](src/http) | Sign-in, sessions, addresses and forms |
+| [`src/pages`](src/pages) | The HTML of each page |
+| [`src/rules`](src/rules) | Teams, tasks, leave, activities and notices, one file for each |
+| [`src/data`](src/data) | The SQL, and nothing else |
 | [`permissions.mjs`](src/permissions.mjs) | What each role may do, and delegation |
 | [`shift-optimizer.mjs`](src/shift-optimizer.mjs), [`schedule-balance.mjs`](src/schedule-balance.mjs) | The planner |
 | [`saved-shifts.mjs`](src/saved-shifts.mjs) | Saves plans, locks past shifts and records changes |
 | [`assistant-tools.mjs`](src/assistant-tools.mjs), [`assistant-changes.mjs`](src/assistant-changes.mjs) | What the AI assistant can ask, and the changes it prepares for approval |
+| [`account-config.mjs`](src/account-config.mjs), [`log.mjs`](src/log.mjs) | Settings, checked at the start, and the log |
 
 Passwords are hashed with scrypt, session tokens are stored hashed, permissions are checked on the server, and forms are accepted only from the site itself.
+
+More about it:
+
+- [Architecture](docs/ARCHITECTURE.md): the parts, how an approval travels through them, and the decisions behind them
+- [Engineering principles](docs/ENGINEERING.md): what the project holds itself to, with the evidence and what is missing
+- [Configuration](docs/CONFIGURATION.md) and [logs, health and monitoring](docs/LOGGING.md)
+- [Examples with curl](docs/API.md)
 
 ## Tests
 
@@ -93,7 +104,7 @@ Passwords are hashed with scrypt, session tokens are stored hashed, permissions 
 node --test tests/*.test.mjs
 ```
 
-More than 100 tests cover the planner, permissions, leave and the HTTP pages. Browser tests fill in the real forms in Chromium. On every push, CI also starts this demo on Linux, Windows and macOS and signs in with each account above. See [development](docs/DEVELOPMENT.md) for the browser tests and for running the site without demo data.
+More than 100 tests cover the planner, permissions, leave and the HTTP pages. Browser tests fill in the real forms in Chromium. On every push, CI also starts this demo on Linux, Windows and macOS and signs in with each account above, and builds and uses the Docker image. See [development](docs/DEVELOPMENT.md) for the browser tests and for running the site without demo data.
 
 ## Known limits
 

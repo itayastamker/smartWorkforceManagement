@@ -1,6 +1,7 @@
 // Why someone's hours are far from their team's, in a few words. Only a cause that accounts for most of the difference
 // is named, and what the leave is for is never part of it.
-import { nameInTeam, nightMs } from './workspace-calendar.mjs'
+import { nameInTeam } from './words.mjs'
+import { nightMs } from './schedule.mjs'
 import { shortDays } from './workspace-ui.mjs'
 
 const hour=3600000,day=24*hour

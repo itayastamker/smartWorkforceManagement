@@ -1,7 +1,6 @@
 *
 !Dockerfile
 !src/
-src/*
-!src/*.mjs
-!src/*.css
-!src/fonts/
+src/**/*.sqlite*
+src/**/*.db*
+src/**/.env*

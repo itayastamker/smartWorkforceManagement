@@ -1,3 +1,17 @@
+import { formats, levels } from './log.mjs'
+
+// Every setting of the server. docs/CONFIGURATION.md explains each one, and a test compares the two.
+export const settings=['ACCOUNT_DB','ACCOUNT_PORT','ACCOUNT_PILOT_DIR','ACCOUNT_PILOT_LIMIT','ACCOUNT_PILOT_REVIEW','ACCOUNT_PUBLIC_ORIGIN',
+  'ACCOUNT_MAIL_KEY','ACCOUNT_MAIL_FROM','ACCOUNT_MAIL_ENDPOINT','ACCOUNT_ASSISTANT','ACCOUNT_DEMO','ACCOUNT_LOG_LEVEL','ACCOUNT_LOG_FORMAT']
+// A misspelled name would otherwise be ignored in silence.
+export const unknownSettings=env=>Object.keys(env).filter(name=>name.startsWith('ACCOUNT_')&&!settings.includes(name))
+
+function choice(env,name,options,usual) {
+  const value=env[name]||usual
+  if(!options.includes(value))throw Error(`${name} must be one of: ${options.join(', ')}`)
+  return value
+}
+
 export function accountConfig(env) {
   const hosting = Boolean(env.RAILWAY_ENVIRONMENT_ID)
   const publicUrl = env.ACCOUNT_PUBLIC_ORIGIN || (hosting && env.RAILWAY_PUBLIC_DOMAIN ? 'https://'+env.RAILWAY_PUBLIC_DOMAIN : '')
@@ -19,5 +33,8 @@ export function accountConfig(env) {
     ? `${env.CODESPACE_NAME}-${port}.${env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}` : null
   // The playground in the browser has no address that an assistant could connect to.
   const assistant = env.ACCOUNT_ASSISTANT !== '0'
-  return {demo, assistant, forwarded, origin, pilotDir, port, host:origin?'0.0.0.0':localHost}
+  const pilotLimit = Number(env.ACCOUNT_PILOT_LIMIT || 50)
+  // Lines for people on a computer of their own, and JSON where a hosting service collects them.
+  const logging = {level:choice(env,'ACCOUNT_LOG_LEVEL',levels,demo?'warn':'info'),format:choice(env,'ACCOUNT_LOG_FORMAT',formats,origin?'json':'text')}
+  return {demo, assistant, forwarded, origin, pilotDir, pilotLimit, logging, port, host:origin?'0.0.0.0':localHost}
 }

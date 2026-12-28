@@ -2,7 +2,7 @@
 // Only the shifts in the answer change. Nothing here saves anything.
 import { createHash } from 'node:crypto'
 import { stretchesOf } from './duty-stretch.mjs'
-import { Diary, restRules } from './workspace-calendar.mjs'
+import { Diary, restRules } from './schedule.mjs'
 import { farAbove, limitBreaks, loadOutliers, shortRests, teamLoads } from './workload-exceptions.mjs'
 
 const hour=3600000,day=24*hour

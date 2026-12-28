@@ -2,7 +2,7 @@
 // effect, and is stored. Only the commander can approve it, on the site, and it is saved only if it still does exactly
 // what was shown. Permissions are those of the same action on the site, checked when it is tried and again when it is made.
 import { createHash } from 'node:crypto'
-import { effectWarnings } from './account-workspace.mjs'
+import { effectWarnings } from './rules/wording.mjs'
 import { limitBreaks, newBreaks } from './workload-exceptions.mjs'
 
 const hour=3600000
@@ -74,16 +74,14 @@ export function tryChange(workspace,{action,actor,fields}) {
 }
 
 // The changes of one workspace. "attempt" runs tryChange on a copy of its database.
-export function assistantChanges(db,workspace,attempt) {
-  const find=db.prepare('SELECT * FROM assistant_changes WHERE id=? AND account_id=?')
-  const settle=db.prepare("UPDATE assistant_changes SET state=?,decided_at=CURRENT_TIMESTAMP WHERE id=? AND account_id=? AND state='pending'")
+export function assistantChanges(store,workspace,attempt) {
   const read=row=>row&&{...row,fields:JSON.parse(row.fields),effect:JSON.parse(row.effect),state:row.state==='pending'&&row.expires_at<=Date.now()?'expired':row.state}
-  const get=(actor,id)=>read(find.get(id,actor))
-  const list=actor=>db.prepare('SELECT * FROM assistant_changes WHERE account_id=? ORDER BY id DESC LIMIT 40').all(actor).map(read)
+  const get=(actor,id)=>read(store.assistant.change(id,actor))
+  const list=actor=>store.assistant.changes(actor).map(read)
   const pending=actor=>list(actor).filter(row=>row.state==='pending').reverse()
   return {
     get,list,pending,attempt,
-    waiting:actor=>db.prepare("SELECT count(*) AS count FROM assistant_changes WHERE account_id=? AND state='pending' AND expires_at>?").get(actor,Date.now()).count,
+    waiting:actor=>store.assistant.waiting(actor,Date.now()).count,
     async prepare(actor,action,title,fields) {
       const full=()=>this.waiting(actor)>=mostPending&&{error:`כבר מחכות ${mostPending} הצעות לאישור. צריך לאשר או לדחות חלק מהן באתר.`}
       if(full())return full()
@@ -91,17 +89,16 @@ export function assistantChanges(db,workspace,attempt) {
       if(tried.error)return tried
       // Others may have been prepared while this one was tried.
       if(full())return full()
-      const {id}=db.prepare('INSERT INTO assistant_changes(account_id,action,fields,title,effect,digest,expires_at) VALUES (?,?,?,?,?,?,?) RETURNING id')
-        .get(actor,action,JSON.stringify(tried.fields),title,JSON.stringify(tried.effect),tried.digest,Date.now()+lifetime)
+      const {id}=store.assistant.addChange(actor,action,JSON.stringify(tried.fields),title,JSON.stringify(tried.effect),tried.digest,Date.now()+lifetime)
       return get(actor,id)
     },
-    close:(actor,id,state)=>settle.run(state,id,actor).changes===1,
+    close:(actor,id,state)=>store.assistant.settle(state,id,actor).changes===1,
     // The change itself. It is marked as approved in the same transaction, so it can never be made twice.
     make(target,actor,change) {
       let stale=false
       const error=workspace.withCheck((before,after)=>{
         if(digestOf(differences(before,after))!==change.digest){stale=true;return outOfDate}
-        return settle.run('approved',change.id,actor).changes===1?undefined:'ההצעה כבר טופלה.'
+        return store.assistant.settle('approved',change.id,actor).changes===1?undefined:'ההצעה כבר טופלה.'
       },()=>call(target,change.action,actor,new URLSearchParams(change.fields)))
       if(typeof error==='number'||error===undefined)return
       return {stale:stale||Boolean(error.warning||error.preview),error:error.warning||error.preview?outOfDate:String(error)}
@@ -111,7 +108,7 @@ export function assistantChanges(db,workspace,attempt) {
       const fields=change.fields.filter(([name])=>!['confirmed','replace'].includes(name))
       const tried=await attempt({action:change.action,actor,fields})
       if(tried.error)return tried.error
-      db.prepare("UPDATE assistant_changes SET fields=?,effect=?,digest=? WHERE id=? AND state='pending'").run(JSON.stringify(tried.fields),JSON.stringify(tried.effect),tried.digest,change.id)
+      store.assistant.updateChange(JSON.stringify(tried.fields),JSON.stringify(tried.effect),tried.digest,change.id)
     }
   }
 }

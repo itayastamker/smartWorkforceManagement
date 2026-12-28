@@ -1,6 +1,7 @@
 // What a commander should notice in the workload without reading every table: limits that are passed, and people who
 // carry far more than their own team. Teams do different tasks, so nobody is compared with another team.
-import { allowsSleep, workloadTotals } from './workspace-calendar.mjs'
+import { allowsSleep } from './schedule.mjs'
+import { workloadTotals } from './workload.mjs'
 
 const hour=3600000,day=24*hour
 const restBetween=8*hour

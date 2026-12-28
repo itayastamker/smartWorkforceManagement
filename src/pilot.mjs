@@ -273,6 +273,10 @@ export function openPilot(directory, limit = 50) {
       if (ownerOf(open(space),actor) && Number.isSafeInteger(team))
         catalog.prepare('DELETE FROM invitations WHERE space=? AND team=?').run(space,team)
     },
+    // Throws when the directory cannot be read.
+    assertReadable() {
+      catalog.prepare('SELECT 1 FROM logins LIMIT 1').get()
+    },
     close() {
       for (const db of spaces.values()) db.close()
       catalog.close()
