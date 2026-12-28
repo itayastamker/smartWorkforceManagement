@@ -1003,7 +1003,7 @@ function untilLeave(r,now){
 }
 
 // What the schedule holds for the person once their leave was cancelled or ended early.
-function afterCancel(r){
+function afterCancel(r,moved){
   const steps=workspace.history(r.id),last=steps.at(-1)
   if(!['cancelled','shortened'].includes(last?.action))return ''
   // The hours that were freed: all of the leave, or what was left of it when it ended early.
@@ -1011,9 +1011,10 @@ function afterCancel(r){
   const own=workspace.savedShifts({role:'owner'},{person:r.account_id}).filter(shift=>shift.start<until&&shift.stop>from)
   const day=ms=>new Date(ms).toISOString().slice(0,10)
   const name=esc(r.first_name+' '+r.last_name)
-  return `<section class="leave-effect" role="status"><h3>${last.action==='cancelled'?'היציאה בוטלה':'היציאה הסתיימה'} והלוח עודכן</h3>${own.length?`<h4>המשמרות של ${name} בזמן שהתפנה</h4>
+  return `<section class="leave-effect" role="status"><h3>${last.action==='cancelled'?'היציאה בוטלה':'היציאה הסתיימה'}${moved?' והלוח עודכן':''}</h3>
+    <p>${moved?moved===1?'משמרת אחת השתנתה.':`${moved} משמרות השתנו.`:'אף משמרת לא השתנתה.'}</p>${own.length?`<h4>המשמרות של ${name} בזמן שהתפנה</h4>
     <ul class="effect-rows">${own.slice(0,8).map(shift=>`<li><strong>${esc(shift.task.title)}</strong> <span>${shortDay.format(new Date(day(shift.start)+'T12:00Z'))}</span> <bdi dir="ltr">${shiftClock(shift.start,day(shift.start))}–${shiftClock(shift.stop,day(shift.start))}</bdi></li>`).join('')}</ul>${own.length>8?`<p>ועוד ${own.length-8} משמרות.</p>`:''}`:
-    `<p>כרגע אין ל${name} משמרות בזמן שהתפנה. אפשר לשבץ ידנית בלוח, או לתכנן מחדש את הצוות במסך <a href="/workload">חלוקת עומסים</a>.</p>`}
+    `<p>כרגע אין ל${name} משמרות בזמן שהתפנה, כי לא נמצאה משמרת שכדאי להעביר בלי לפגוע במנוחה או באיזון. אפשר לשבץ ידנית בלוח, או לתכנן מחדש את הצוות במסך <a href="/workload">חלוקת עומסים</a>.</p>`}
     <p><a href="/calendar?mode=day&amp;date=${day(from)}">לפתוח את היום הזה בלוח הזמנים</a></p></section>`
 }
 
@@ -1070,7 +1071,7 @@ function renderRequests(account,context,params){
     const cancel=!r.cancelled&&r.account_id===account.id&&['review','final','approved'].includes(r.status)&&!(over&&r.status==='approved')?`<form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}"><button>${r.status==='approved'&&r.leaves_at<now?'חזרתי מוקדם, אפשר לשבץ אותי מעכשיו':'ביטול בקשה'}</button></form>`:''
     // Taking back a leave that was approved says first what will happen, because the person already counts on it.
     const under=r.leaves_at<now,takeBack=workspace.mayCancel(context,r)?`<details class="cancel-leave"><summary>${under?'סיום היציאה עכשיו':'ביטול היציאה'}</summary><form method="post" action="/requests/cancel"><input type="hidden" name="requestId" value="${r.id}">
-      <p>${under?'הזמן שכבר עבר יישאר רשום, ומעכשיו אפשר יהיה לשבץ':'היציאה תוסר מהלוח, ואפשר יהיה שוב לשבץ בזמן הזה'} את ${esc(r.first_name)} ${esc(r.last_name)}. המשמרות יתעדכנו מיד, ומי שהמשמרות שלו ישתנו יקבל הודעה.</p>
+      <p>${under?'הזמן שכבר עבר יישאר רשום, ומעכשיו אפשר יהיה לשבץ':'היציאה תוסר מהלוח, ואפשר יהיה שוב לשבץ בזמן הזה'} את ${esc(r.first_name)} ${esc(r.last_name)}. אם צריך להזיז משמרות, הלוח יתעדכן מיד, ומי שהמשמרות שלו ישתנו יקבל הודעה.</p>
       <label>סיבה (לא חובה, תוצג בהודעה)<input name="why" maxlength="300" autocomplete="off"></label><button class="danger">${under?'כן, לסיים עכשיו':'כן, לבטל את היציאה'}</button></form></details>`:''
     const steps=workspace.history(r.id),advice=r.cancelled||over?null:requestAdvice(r.status,steps)
     const history=requestSteps(steps).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
@@ -1090,7 +1091,7 @@ function renderRequests(account,context,params){
       <span class="request-dates">${leavePoint('יציאה',r.leaves_at,now)} ${leavePoint('חזרה',r.returns_at,now)}</span>
       <span class="request-who"><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong>${showTeam?` <span class="team-chip ${teamTone(r.team_id)}">${esc(r.team_name)}</span>`:''}${ended?'':`<small class="request-until${soon?' is-soon':''}">${untilLeave(r,now)}</small>`}</span>
       <span class="request-basis">${mine(r)&&!over&&(adviceLine||result)?'':`<span class="status ${status==='rejected_initial'?'rejected':status}">${requestLabels[status]}</span>`}${adviceLine}${result}</span></summary>
-      <div class="request-body">${r.id===openId&&params?.get('done')==='cancelled'?afterCancel(r):''}<p class="request-reason"><span>סיבה:</span> ${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>${r.cancelled?'סיבת הביטול':'סיבת הדחייה'}:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect">${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}${takeBack}</div></details></article></li>`
+      <div class="request-body">${r.id===openId&&params?.get('done')==='cancelled'?afterCancel(r,Number(params.get('moved'))):''}<p class="request-reason"><span>סיבה:</span> ${esc(r.reason)}</p>${r.rejection?`<p class="request-rejection"><strong>${r.cancelled?'סיבת הביטול':'סיבת הדחייה'}:</strong> ${esc(r.rejection)}</p>`:''}${onDuty}${waiting}${effect?`<div data-live="effect">${renderEffect(effect,warnings)}</div>`:''}${history?`<details><summary>היסטוריית החלטות</summary><ol>${history}</ol></details>`:''}${controls}${cancel}${takeBack}</div></details></article></li>`
   }
   const titles={mine:'מחכות לאישור שלך',others:context.role==='employee'?'מחכות להחלטה':'מחכות להחלטה של אחרים',ahead:'מאושרות, עוד לא הסתיימו'}
   // Teams show the nearest requests. The rest open in the list of that team.
@@ -1598,7 +1599,7 @@ async function handle(req,res,url,sessionHash,session) {
       if(!error&&path==='/people/invite')return respond(res,200,'invite','',account)
       if(!error&&pilot&&path==='/people/teams/archive')pilot.revoke(account.space,account.id,Number(data.get('teamId')))
       // A commander sees what the cancellation did to the schedule. The person's own page stays as it was.
-      if(!error&&path==='/requests/cancel'&&fresh.role!=='employee')return redirect(res,'/requests?'+new URLSearchParams({open:data.get('requestId'),done:'cancelled'}))
+      if(!error&&path==='/requests/cancel'&&fresh.role!=='employee')return redirect(res,'/requests?'+new URLSearchParams({open:data.get('requestId'),done:'cancelled',moved:data.get('moved')||'0'}))
       if(!error&&path==='/notifications/reply')return redirect(res,'/notifications?answered='+encodeURIComponent(data.get('answer')))
       if(path==='/calendar/staffing'&&error?.warning)account.staffing=error.warning
       if(path==='/calendar/staffing'){

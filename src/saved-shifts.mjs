@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { better, evenness } from './after-leave.mjs'
 import { stretchesOf } from './duty-stretch.mjs'
 import { checkPlan, PlanMissing, PlanRefused } from './plan-check.mjs'
 import { openCost, planShifts, ratePlan, worthMoving } from './shift-optimizer.mjs'
@@ -28,7 +29,7 @@ const slotList=slots=>slots.slice(0,3).map(slotText).join(', ')+(slots.length>3?
 const parse=row=>({...row,people:JSON.parse(row.people)})
 
 // The week that is under way a day from now, so from Saturday on the coming week too. People already count on these shifts.
-const dayMs=86400000
+const hour=3600000,dayMs=24*hour
 function settledUntil(moment) {
   const midnight=Math.floor(moment/dayMs)*dayMs+dayMs
   return midnight+(7-new Date(midnight).getUTCDay())*dayMs
@@ -351,9 +352,45 @@ export function savedShifts(db,workspace,clock) {
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
     return problemsIn(planned).some(problem=>problem.team===note.team_id)?null:planned
   }
-  function syncReturn(actor,request) {
-    sync(actor,'leave',beforeLeave(request)||plan())
+  // The coming schedule after a leave was taken back. It may start from the shifts that people know now, from a plan around
+  // them, or from the shifts before the approval if nothing else changed since. Each is also evened out, and the best one
+  // for its number of changes is taken.
+  function planReturn(team,{from,until},request) {
+    const moment=now(),inputs=planInputs(workspace.shiftOverrides(everything))
+    if(!inputs)return []
+    const ownOf=plan=>plan.filter(shift=>shift.task.team_id===team),own=plan=>ownOf(plan).map(shift=>({...shift,task:shift.task.id,people:shift.people.map(({id})=>id)}))
+    const earlier=beforeLeave(request)
+    // It can take a while, so it is made ahead on a copy like any other plan.
+    const key=createHash('sha256').update(JSON.stringify(['return',team,until,earlier&&own(earlier),upcoming(team),Math.floor(moment/hour),[...digestsOf(inputs)]])).digest('hex')
+    const known=[...ready||[],...made||[],...recent].find(plan=>plan.key===key)
+    const tasks=workspace.tasks(everything),people=workspace.roster(everything)
+    const others=plan(undefined,null,null,null,team).filter(shift=>shift.task.team_id!==team)
+    const whole=shifts=>[...others,...shifts].sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+    if(known){
+      const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
+      return whole(known.shifts.map(shift=>({...shift,task:byTask.get(shift.task),people:shift.people.map(id=>byId.get(id))})))
+    }
+    if(ready)throw new PlanMissing([team])
+    const current=keptShifts(tasks.filter(task=>task.team_id===team),people)
+    // What people know now is not enough when the whole team is needed, or when a manual choice holds again.
+    const around=ownOf(plan()),pins=plan=>JSON.stringify(plan.filter(shift=>shift.pinned).map(shift=>[shift.task.id,shift.start,...shift.pinned].join()).sort())
+    const stays=!current.some(shift=>shift.task.all_present)&&pins(current)===pins(around)
+    const plans=[...stays?[current]:[],around,...earlier?[ownOf(earlier)]:[]]
+    const {rate,evenOut}=evenness({team,moment,from,until,plans,current,
+      started:db.prepare('SELECT * FROM saved_shifts WHERE starts<=? AND team_id=?').all(moment,team).map(parse),tasks,people,
+      absences:[...workspace.approvedAbsences(null,everything,'0001-01-01','9999-12-31'),...workspace.refusals()],
+      activities:workspace.eventAssignments(everything,'0001-01-01','9999-12-31')})
+    const rated=[...plans,...plans.flatMap(evenOut)].map(plan=>({plan,rating:rate(plan)}))
+    const best=rated.reduce((a,b)=>better(b.rating,a.rating)?b:a).plan
+    made?.push({key,shifts:own(best)})
+    return whole(best)
+  }
+  // Saves the schedule after a leave was taken back, and returns how many shifts changed.
+  function syncReturn(actor,request,{team_id,from,until}) {
+    const planned=planReturn(team_id,{from,until},request),last=db.prepare('SELECT COALESCE(max(id),0) AS id FROM shift_changes').get().id
+    sync(actor,'leave',planned)
     db.prepare('DELETE FROM leave_plans WHERE request_id=?').run(request)
+    return db.prepare('SELECT count(*) AS n FROM shift_changes WHERE id>?').get(last).n
   }
 
   // The stretches on duty of everyone in the teams whose rotation limits them, one-off activities included.

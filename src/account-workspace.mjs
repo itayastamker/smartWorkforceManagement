@@ -1426,7 +1426,10 @@ export function accountWorkspace(db,clock=Date.now) {
           if(!own)notify([who],id,request,`היציאה שלך (${dates}) בוטלה${by}.${because}`)
           notify(managers,id,request,`${nameOf(who)}: בקשת ההיעדרות (${dates}) בוטלה${by}.${because}`)
         }
-        shifts.syncReturn(id,request)
+        const freed={team_id:membership.get(who)?.team_id??row.team_id,from:Math.max(Date.parse(now+'Z'),Date.parse(row.leaves_at+'Z')),until:Date.parse(row.returns_at+'Z')}
+        const moved=row.status==='approved'?shifts.syncReturn(id,request,freed):0
+        // For the page that answers.
+        data.set('moved',moved)
       })
     }
   }

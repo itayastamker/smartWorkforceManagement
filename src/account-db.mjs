@@ -110,7 +110,7 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     -- What the saved plan of a team was made from. The same input keeps the same plan.
     CREATE TABLE IF NOT EXISTS team_plan_inputs (team_id INTEGER PRIMARY KEY, digest TEXT NOT NULL);
     -- The upcoming shifts of a team right before and right after a leave was approved, with the inputs of the plan after it.
-    -- If the leave is cancelled and nothing else changed, the shifts from before the approval come back.
+    -- If the leave is cancelled and nothing else changed, the shifts from before the approval are one of the options.
     CREATE TABLE IF NOT EXISTS leave_plans (
       request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), team_id INTEGER NOT NULL,
       digest TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL

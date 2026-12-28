@@ -455,11 +455,11 @@ test('a row says in a few words what approving would leave open and who recommen
   assert.equal(requestAdvice('review',[step('submitted')]),null)
 })
 
-test('a commander cancels an approved leave and the schedule from before it comes back',t=>{
-  const {db,w,rows,ask,last,decide,messages,worksOn}=fixture(t)
+test('a commander cancels an approved leave, everyone is told and the work is as even as before',t=>{
+  const {db,w,rows,hours,ask,last,decide,messages,worksOn}=fixture(t)
   const away=rows().find(shift=>shift.date==='2090-04-12').people[0].id
-  const picture=()=>rows().map(shift=>[shift.start,shift.stop,shift.people.map(({id})=>id)])
-  const before=picture(),cancel=(actor,why='')=>w.cancelRequest(actor,data({requestId:last(),why}))
+  const range=()=>{const all=[...hours('2090-04-15').values()];return Math.max(...all)-Math.min(...all)}
+  const before=range(),cancel=(actor,why='')=>w.cancelRequest(actor,data({requestId:last(),why}))
   assert.equal(ask(away,'2090-04-12'),undefined)
   // A request that still waits is decided on, not cancelled, by the commander.
   assert.match(cancel('manager'),/אין הרשאה/)
@@ -468,7 +468,8 @@ test('a commander cancels an approved leave and the schedule from before it come
   const other=people.find(id=>id!==away)
   assert.match(cancel(other),/אין הרשאה/)
   assert.equal(cancel('manager','האירוע נדחה'),undefined)
-  assert.deepEqual(picture(),before)
+  assert.ok(range()<=Math.max(before,4))
+  assert.ok(rows().every(shift=>!shift.missing))
   const [request]=w.requests(away,w.context(away))
   assert.deepEqual([request.cancelled,request.rejection],[1,'האירוע נדחה'])
   assert.match(messages(away),/היציאה שלך .* בוטלה על ידי manager Sample\. סיבה: האירוע נדחה/)
@@ -518,4 +519,73 @@ test('without the right to reject, a team manager cannot cancel a leave, and the
   db.exec("INSERT INTO team_permissions VALUES ('manager',1,'[]') ON CONFLICT(account_id) DO UPDATE SET rights='[]'")
   assert.match(w.cancelRequest('manager',data({requestId:last()})),/אין הרשאה/)
   assert.equal(w.cancelRequest('owner',data({requestId:last()})),undefined)
+})
+
+// Fifteen people on one patrol and two standbys around the clock, eleven of them on duty at any time.
+function rotation(t) {
+  const db=openAccountDatabase(':memory:'),clock={now:Date.parse('2090-04-08T09:00Z')}
+  t.after(()=>db.close())
+  const w=accountWorkspace(db,()=>clock.now),team=Array.from({length:15},(_,i)=>'p'+String(i+1).padStart(2,'0')),owner=()=>w.context('owner')
+  for(const id of ['owner','manager',...team])db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,`${id}@example.test`,id,'Sample','','')
+  db.exec("INSERT INTO workspace_owner VALUES (1,'owner');INSERT INTO account_teams VALUES(1,'Patrols');INSERT INTO account_memberships VALUES('manager',1,'manager')")
+  for(const id of team)db.prepare("INSERT INTO account_memberships VALUES (?,1,'employee')").run(id)
+  assert.equal(w.setApproval('owner',data({team:1,accountId:'manager',enabled:1})),undefined)
+  let follows
+  for(const headcount of [3,4,4]){
+    assert.equal(w.createTask('owner',owner(),data({title:'Duty '+(follows||0),team:1,mode:'continuous',start:'2090-04-09',fromTime:'00:00',end:'2090-04-16',toTime:'00:00',headcount,
+      durationMode:'automatic',ceilingHours:4,...follows?{standby:1,sleep:1,follows}:{}})),undefined)
+    follows=db.prepare('SELECT max(id) AS id FROM account_tasks').get().id
+  }
+  clock.now=Date.parse('2090-04-10T09:00Z')
+  const rows=()=>w.savedShifts(owner()),started=()=>JSON.stringify(rows().filter(shift=>shift.locked))
+  const spread=patrol=>{
+    const all=team.map(id=>rows().filter(shift=>(!patrol||!shift.task.standby)&&shift.people.some(person=>person.id===id)).reduce((sum,shift)=>sum+(shift.stop-shift.start)/3600000,0))
+    return Math.max(...all)-Math.min(...all)
+  }
+  const approve=(id,start,end)=>{
+    assert.equal(w.submitRequest(id,w.context(id),data({start,end,reason:'Family'})),undefined)
+    const manager=w.context('manager'),request=w.requests('manager',manager).find(row=>row.account_id===id&&row.status==='review'&&!row.cancelled)
+    assert.equal(w.decide('manager',manager,data({requestId:request.id,decision:'approve',confirmed:w.leaveEffect('manager',manager,request).token})),undefined)
+    return request.id
+  }
+  const cancel=requestId=>{
+    const form=data({requestId}),known=new Map(rows().map(shift=>[shift.task.id+':'+shift.start,shift.people.map(({id})=>id)]))
+    assert.equal(w.cancelRequest('manager',form),undefined)
+    return {moved:Number(form.get('moved')),places:rows().reduce((sum,shift)=>sum+shift.people.filter(({id})=>!known.get(shift.task.id+':'+shift.start)?.includes(id)).length,0)}
+  }
+  return {db,w,clock,rows,started,spread,approve,cancel,owner}
+}
+
+for(const order of [[0,1],[1,0]])test(`leaves that are cancelled ${order[0]?'last':'first'} first end in an even schedule with few changes`,t=>{
+  const {rows,started,spread,approve,cancel}=rotation(t),before=started()
+  const ids=[approve('p01','2090-04-12','2090-04-13'),approve('p02','2090-04-13','2090-04-14')]
+  cancel(ids[order[0]])
+  const {places}=cancel(ids[order[1]])
+  assert.equal(started(),before)
+  assert.ok(rows().every(shift=>!shift.missing))
+  assert.ok(spread(true)<=8,`patrol ${spread(true)}`)
+  assert.ok(spread()<=12,`all hours ${spread()}`)
+  assert.ok(places<=30,`${places} places changed`)
+})
+
+test('a leave with no kept schedule still gives the person a share of the freed time, and the count is what changed',t=>{
+  const {db,rows,approve,cancel}=rotation(t),id=approve('p03','2090-04-12','2090-04-13')
+  db.exec('DELETE FROM leave_plans')
+  const {moved}=cancel(id)
+  assert.ok(moved>0)
+  assert.ok(rows().some(shift=>['2090-04-12','2090-04-13'].includes(shift.date)&&shift.people.some(person=>person.id==='p03')))
+})
+
+test('a manual choice stays when a leave is cancelled, and holds again for someone who was away',t=>{
+  const {w,owner,rows,ask,last,decide}=fixture(t)
+  const shift=rows().find(shift=>shift.date==='2090-04-13'),chosen=people.find(id=>!rows().some(({date,people})=>['2090-04-12','2090-04-13','2090-04-14'].includes(date)&&people[0].id===id))||shift.people[0].id
+  assert.equal(w.setShiftStaffing('owner',owner,data({staff:shift.task.id,starts:shift.start,stops:shift.stop,shiftDate:shift.date,person:chosen})),undefined)
+  const now=()=>rows().find(row=>row.start===shift.start).people.map(({id})=>id)
+  assert.deepEqual(now(),[chosen])
+  assert.equal(ask(chosen,'2090-04-13'),undefined)
+  const waiting=w.requests('manager',w.context('manager'))[0]
+  assert.equal(w.decide('manager',w.context('manager'),data({requestId:waiting.id,decision:'approve',confirmed:w.leaveEffect('manager',w.context('manager'),waiting).token})),undefined)
+  assert.notDeepEqual(now(),[chosen])
+  assert.equal(w.cancelRequest('manager',data({requestId:last()})),undefined)
+  assert.deepEqual(now(),[chosen])
 })
