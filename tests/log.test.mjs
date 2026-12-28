@@ -93,7 +93,7 @@ test('settings are checked when the server starts, and every one of them is docu
   assert.deepEqual(unknownSettings({ACCOUNT_PROT:'1',ACCOUNT_PORT:'1',PATH:''}),['ACCOUNT_PROT'])
 
   const read=path=>readFile(new URL('../'+path,import.meta.url),'utf8')
-  const files=['demo.mjs',...(await readdir(new URL('../src/',import.meta.url))).filter(name=>name.endsWith('.mjs')).map(name=>'src/'+name)]
+  const files=['demo.mjs',...(await readdir(new URL('../src/',import.meta.url),{recursive:true})).filter(name=>name.endsWith('.mjs')).map(name=>'src/'+name.replaceAll('\\','/'))]
   const code=(await Promise.all(files.map(read))).join('\n')
   const used=new Set([...code.matchAll(/\benv\.([A-Z][A-Z_]+)/g),...code.matchAll(/choice\(env,'([A-Z_]+)'/g)].map(match=>match[1]))
   const [page,example]=await Promise.all([read('docs/CONFIGURATION.md'),read('.env.example')])
@@ -139,7 +139,7 @@ test('the running server logs refusals and failures without the details of anyon
   const failure=await logged('Request failed')
   assert.deepEqual([failure.request,failure.level,failure.path,failure.error],[id,'error','/login','ERR_SQLITE_ERROR'])
   assert.match(failure.reason,/no such table/)
-  assert.match(failure.at[0],/src\/account-server\.mjs:\d+$/)
+  assert.match(failure.at[0],/src\/data\/accounts\.mjs:\d+$/)
   assert.equal((await fetch(origin+'/healthz')).status,503)
 
   server.kill('SIGTERM')

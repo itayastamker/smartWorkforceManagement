@@ -1,7 +1,6 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
-COPY src/*.mjs src/*.css ./src/
-COPY src/fonts ./src/fonts
+COPY src ./src
 ENV NODE_ENV=production ACCOUNT_PILOT_DIR=/data
 EXPOSE 3014
 # The server says that it is well only when its database answers.
