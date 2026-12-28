@@ -71,23 +71,26 @@ for(const name of (process.env.PLAYGROUND_BROWSERS||'chromium').split(' '))for(c
   for(const [field,value] of Object.entries({start:inDays(6),fromTime:'10:00',end:inDays(6),toTime:'18:00',reason}))await site.locator(`form[action="/requests"] [name=${field}]`).fill(value)
   await press(site.getByRole('button',{name:'הגשת בקשה'}))
   await site.locator('.request',{hasText:reason}).waitFor({state:'attached'})
-  const request=async(role,label)=>{
+  const request=async(role,label,text=reason)=>{
     await as(role)
     await menu('requests')
-    const card=site.locator('.request',{hasText:reason})
+    const card=site.locator('.request',{hasText:text})
     await card.waitFor({state:'attached'})
     await card.evaluate(row=>{for(let part=row.querySelector('.request-card');part;part=part.parentElement?.closest('details'))part.open=true})
-    await visitor.waitForFunction(reason=>{
+    await visitor.waitForFunction(text=>{
       const rows=[...document.querySelector('#stage iframe:not(.coming)').contentDocument.querySelectorAll('.request')]
-      return !rows.find(row=>row.textContent.includes(reason)).querySelector('[data-waiting]')
-    },reason)
+      return !rows.find(row=>row.textContent.includes(text)).querySelector('[data-waiting]')
+    },text)
     const button=card.locator(`button[value=${label}]`).last()
     // An absence that leaves a place open is approved from a fold with a warning.
-    if(!await button.isVisible())await card.locator('details:not([open])',{has:button}).last().locator('summary').first().click()
+    if(!await button.isVisible())await card.locator('details:not([open])',{has:site.locator(`button[value=${label}]`)}).last().locator('summary').first().click()
     await press(button)
   }
   await request('manager','forward')
   await request('owner','approve')
+  // This one always leaves shifts open, so it always takes the warning.
+  await request('owner','approve','הילה מור')
+  assert.equal(await site.locator('.request',{hasText:'הילה מור'}).locator('button[value=approve]').count(),0)
   await as('soldier')
   await menu('requests')
   assert.match(await site.locator('.request',{hasText:reason}).textContent(),/אושר/)
