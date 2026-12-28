@@ -433,3 +433,17 @@ test('an owner opens a team of their own, appoints a deputy and approves its req
   assert.match((await request('/requests',clerk.cookie)).html,/מאושרת/)
   for(const path of ['/calendar?scope=team-2','/tasks?new=1','/workload','/events','/profile?id='+clerk.id])assert.equal((await request(path,owner)).status,200)
 })
+
+test('a team larger than the limit on failed attempts joins with one code within a minute',{timeout:60000},async t=>{
+  const {request,register,invite}=await fixture(t),code=await invite(await register('biglead','Big'),1,{shared:1})
+  const waiting=Array.from({length:130},(_,index)=>'member'+index),statuses=[]
+  // The count starts again every minute, so all of them have to fit in less than that.
+  await Promise.all(Array.from({length:8},async()=>{
+    for(let username=waiting.pop();username;username=waiting.pop())statuses.push((await request('/join','',{username,code,password})).status)
+  }))
+  assert.equal(statuses.filter(status=>status===303).length,130)
+  // Wrong passwords still run into the limit.
+  const wrong=[]
+  for(let index=0;index<13;index++)wrong.push((await request('/login','',{identifier:'member1',password:'not-the-password'})).status)
+  assert.equal(wrong.at(-1),429)
+})

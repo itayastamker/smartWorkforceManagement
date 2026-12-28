@@ -140,7 +140,7 @@ summary::-webkit-details-marker{display:none}
 .reject-request[open]{flex-basis:100%}
 .status.cancelled{background:var(--sunken);color:var(--muted)}
 .team-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:20px;background:var(--tone-bg);color:var(--tone-ink);font-size:.84rem;font-weight:500;text-decoration:none;white-space:nowrap}
-.team-chip::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--tone)}
+.team-chip::before{flex:none;content:"";width:8px;height:8px;border-radius:50%;background:var(--tone)}
 .workspace-staffing-gap{color:var(--bad-ink);font-weight:600}
 .account-form form{display:grid;gap:14px;max-width:580px}
 .account-form label{display:grid;gap:5px;font-weight:500;min-width:0}
@@ -327,6 +327,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .week-overview thead .is-today b{display:grid;place-items:center;min-width:28px;height:28px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
 .week-overview thead [aria-current]{box-shadow:inset 0 -3px var(--accent);background:var(--accent-soft);color:var(--accent-ink);font-weight:600}
 .week-overview tbody th{padding:0 14px;border-inline-start:4px solid var(--tone,transparent);font-size:.88rem;line-height:1.2;font-weight:500;text-align:start;overflow-wrap:anywhere}
+/* A long name is whole in the tooltip and in the day below. */
+.week-overview tbody th span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .week-overview tbody td{height:23px;padding:0 7px;border-inline-start:1px solid var(--line)}
 /* Many tasks take lower rows, so that all of them are seen together with the day. */
 .week-overview.is-dense{max-height:500px}
@@ -382,15 +384,15 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .line-time{font-size:.8rem;font-variant-numeric:tabular-nums;white-space:nowrap}
 .line-names{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--lines);overflow:hidden;font-weight:600}
 .line-names .is-me{border-radius:3px;background:var(--tone);color:var(--surface);padding-inline:3px}
-.line-names span{white-space:nowrap}
+.line-names span{display:inline-block;max-width:calc(100% - .5em);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 .line-lane small{display:block}
 @container (max-width:240px){.line-lane .line-names{font-size:.76rem}}
-@container (max-width:170px){.line-lane .line-names span{white-space:normal;overflow-wrap:anywhere}}
+@container (max-width:170px){.line-lane .line-names span{display:inline;white-space:normal;overflow-wrap:anywhere}.line-lane .has-gap .line-time span{display:none}}
 /* Too short for a name: the number of people. The names are in the tooltip and behind a click. */
 .line-few{display:none}
 @container (max-width:58px){.line-lane .workspace-shift-link{display:grid;place-items:center;padding:2px}.line-lane :is(.line-head,.line-names){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.line-lane .line-few{display:block;font-size:1rem;font-weight:700}.workspace-main .line-lane .away-dot{top:auto;bottom:0;inset-inline:0;margin-inline:auto}}
 @container (min-width:106px) and (max-width:215px){.line-lane .workspace-shift-link{padding-inline:6px}.line-lane .line-names{font-size:.76rem}}
-@container (max-width:105px){.line-lane .line-time span{display:none}.line-lane .workspace-shift-link{padding-inline:5px}.line-lane .line-names span{white-space:normal}}
+@container (max-width:105px){.line-lane .line-time span{display:none}.line-lane .workspace-shift-link{padding-inline:5px}.line-lane .line-names span{white-space:normal}.line-lane .has-gap .line-head{max-height:2.7em}}
 .line-now{position:absolute;inset-block:0;inset-inline-start:var(--from);z-index:2;width:2px;opacity:.55;background:var(--accent);pointer-events:none}
 /* Someone of the team is on approved leave during this shift. The dot is small, the area that answers to a finger is not. */
 .workspace-main .away-dot{position:absolute;top:0;inset-inline-end:3px;display:grid;place-items:center;width:24px;height:24px;min-height:0;padding:0;border:0;border-radius:50%;background:none;box-shadow:none;cursor:help}
@@ -576,7 +578,7 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .request-none{margin:0 0 16px;color:var(--good-ink);font-weight:500}
 .request-team{margin-bottom:24px;scroll-margin-top:80px}
 .request-team>h3{display:flex;align-items:center;gap:10px;margin:0 4px 10px;font-size:1.15rem;scroll-margin-top:80px}
-.request-team>h3::before{content:"";width:11px;height:11px;border-radius:50%;background:var(--tone)}
+.request-team>h3::before{flex:none;content:"";width:11px;height:11px;border-radius:50%;background:var(--tone)}
 .request-team>h3 small{color:var(--muted);font-weight:400}
 .request-mine{margin-bottom:24px}
 .request-list{list-style:none;margin:0;padding:0}
@@ -936,6 +938,10 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
   .home-columns{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:800px){
+  .team-chip{max-width:100%;border-radius:14px;white-space:normal}
+  .wl-person>th:first-child{min-width:104px;padding-inline-start:28px}
+  .wl-person .wl-expand{margin-inline:-26px 6px}
+  @media(max-width:360px){.wl-table{padding-inline:10px}.workspace-hours :is(th,td){padding-inline:4px}.wl-person>th:first-child{min-width:92px}.workspace-hours thead small{white-space:normal}}
   input:not([type=checkbox]),select,textarea{font-size:16px;min-height:46px}
   button,.btn,.workspace-main summary{min-height:44px}
   h1{font-size:1.5rem}
@@ -1041,7 +1047,7 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
   .line-lane .line-few{display:none}
   .line-lane .line-names:empty{display:none}
   .line-lane .line-names:not(:empty){display:block}
-  .workspace-week:not(.workspace-calendar-day) .workspace-shift-link:has(>.standby-label){grid-template-columns:86px max-content minmax(0,1fr)}
+  .workspace-week:not(.workspace-calendar-day) .workspace-shift-link:has(>.standby-label){grid-template-columns:86px minmax(0,max-content) minmax(72px,1fr)}
   .workspace-week:not(.workspace-calendar-day) .workspace-shift-link>.standby-label{grid-column:3;grid-row:1}
   .task-dates,.task-attendance-standard,.task-special,.task-standby{grid-template-columns:minmax(0,1fr)}
   .task-joined-note{grid-column:1}

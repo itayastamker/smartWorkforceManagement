@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
+import { assistantChanges } from '../src/assistant-changes.mjs'
 import { checkLeaves } from '../src/leave-check.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
 import { planShifts } from '../src/shift-optimizer.mjs'
@@ -192,4 +193,28 @@ test('stopping an outdated check does not stop the work that comes after it',asy
   stop.abort()
   for(const answer of await Promise.all(wanted))assert.ok(answer.effect)
   await Promise.all(outdated)
+})
+
+test('team 2 comes before team 10, also in the list of people',t=>{
+  const {db,w}=team(t,{people:1})
+  for(const [id,name] of [[2,'צוות 10'],[3,'צוות 2'],[4,'צוות 1']]){
+    db.prepare('INSERT INTO account_teams VALUES (?,?)').run(id,name)
+    db.prepare("INSERT INTO accounts VALUES (?,?,?,'Sample','aa','bb')").run('of'+id,`of${id}@example.test`,'of'+id)
+    db.prepare("INSERT INTO account_memberships VALUES (?,?,'employee')").run('of'+id,id)
+  }
+  const order=['צוות 1','צוות 2','צוות 10']
+  assert.deepEqual(w.teams().map(row=>row.name).filter(name=>name!=='Guards'),order)
+  assert.deepEqual(w.roster({role:'owner'}).map(row=>row.team_name).filter(name=>name!=='Guards'),order)
+  db.close()
+})
+
+test('changes that an assistant prepares at the same moment do not pass the limit of what may wait',async t=>{
+  const {db,w}=team(t,{people:1}),changes=assistantChanges(db,w,async()=>{
+    await new Promise(resolve=>setImmediate(resolve))
+    return {fields:[],effect:{},digest:'x'}
+  })
+  const made=await Promise.all(Array.from({length:30},(_,index)=>changes.prepare('owner','createTask','T'+index,[])))
+  assert.equal(made.filter(change=>change.error).length,10)
+  assert.equal(changes.waiting('owner'),20)
+  db.close()
 })

@@ -1,3 +1,4 @@
+import { teamOrder } from './people-lists.mjs'
 import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
 import { Diary, nameInTeam, defaultCeilingMinutes, restRules, stretchLimits } from './workspace-calendar.mjs'
@@ -512,13 +513,15 @@ export function accountWorkspace(db,clock=Date.now) {
       return {accountId:id,rights:rights.read(id),role:owner.get()?.account_id===id?'owner':team?.role||'employee',team,deputy}
     },
     roster(context) {
-      return db.prepare(`
+      const rows=db.prepare(`
         SELECT a.id,a.first_name,a.last_name,m.team_id,m.role,EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.account_id=a.id) AS deputy,t.name AS team_name,d.photo IS NOT NULL AS has_photo FROM accounts a
         LEFT JOIN account_memberships m ON m.account_id=a.id LEFT JOIN account_teams t ON t.id=m.team_id
         LEFT JOIN account_profile_details d ON d.account_id=a.id
         WHERE a.id NOT IN (SELECT account_id FROM workspace_owner) AND (?='owner' OR m.team_id=?)
         ORDER BY t.name,CASE m.role WHEN 'manager' THEN 0 ELSE 1 END,a.first_name,a.last_name
       `).all(context.role,context.team?.team_id??null)
+      const places=new Map([...new Set(rows.map(row=>row.team_name))].sort((a,b)=>teamOrder(a||'',b||'')).map((name,index)=>[name,index]))
+      return rows.sort((a,b)=>places.get(a.team_name)-places.get(b.team_name))
     },
     visibleProfile(viewer,target,context) {
       return db.prepare(`
@@ -535,7 +538,7 @@ export function accountWorkspace(db,clock=Date.now) {
         WHERE a.id=? AND (a.id=? OR ?='owner' OR m.team_id=?)
       `).get(target,viewer,context.role,context.team?.team_id??null)
     },
-    teams:()=>db.prepare('SELECT id,name FROM account_teams WHERE id NOT IN (SELECT team_id FROM account_team_archives) ORDER BY name').all(),
+    teams:()=>db.prepare('SELECT id,name FROM account_teams WHERE id NOT IN (SELECT team_id FROM account_team_archives) ORDER BY name').all().sort((a,b)=>teamOrder(a.name,b.name)),
     archivedTeams:()=>db.prepare(`SELECT t.id,t.name,a.archived_at FROM account_team_archives a
       JOIN account_teams t ON t.id=a.team_id ORDER BY a.archived_at DESC,t.name`).all(),
     membershipHistory(id) {

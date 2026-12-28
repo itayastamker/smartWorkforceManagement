@@ -12,7 +12,7 @@ import { askCopy, attemptOnCopy, leaveChecks, plansAhead } from './leave-check.m
 import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestLabels, requestSteps, roughGaps } from './account-workspace.mjs'
 import { escapeHtml as esc, brand, previewOptions, renderWorkspaceLayout, roleLabels as roles, displayRole } from './workspace-layout.mjs'
 import { clockStamp, icon, recentStamp, teamTone, dateSpan, timeSpan, utcStamp } from './workspace-ui.mjs'
-import { findOptions, matchesName, offerRows, pageOf, pageSize, personField, renderCount, renderPager, searchBox, searchFrom } from './people-lists.mjs'
+import { findOptions, matchesName, offerRows, pageOf, pageSize, personField, renderCount, renderPager, searchBox, searchFrom, teamOrder } from './people-lists.mjs'
 import { balanceSummary, teamLoad, calendarPeriod, nameInTeam, nightEndClock, nightHours, nightStartClock, renderWorkspaceCalendar, shiftClock, shiftLink, staffingPool, workloadTotals, taskMinutesInPeriod } from './workspace-calendar.mjs'
 import { extraPerWeek, limitBreaks, loadOutliers, middleOf } from './workload-exceptions.mjs'
 import { loadReasons } from './load-reasons.mjs'
@@ -57,6 +57,12 @@ function rateLimited(key) {
   const count = (attempts.get(key) || 0) + 1
   attempts.set(key,count)
   return count > 12
+}
+// Only failures count. A whole team may sign in or join within a minute.
+function forgetAttempt(key) {
+  if(!attempts.has(key))return
+  totalAttempts--
+  attempts.set(key,attempts.get(key)-1)
 }
 
 // Saving takes a while on a slow disk. When a whole team joins together, pages of other people open between one save and the next.
@@ -163,7 +169,7 @@ function renderTaskRows(tasks,rights,confirmId) {
       <form method="post" action="/tasks/staffing"><input type="hidden" name="taskId" value="${task.id}"><label>עובדים נדרשים למשמרת
       <input name="headcount" type="number" min="1" max="20" value="${task.headcount||1}" required></label><button>שמירת שיבוץ</button></form></details>`:''
     return `<article id="task-${task.id}" class="panel task-card task-record"><div class="record-main"><h2>${esc(task.title)}</h2><p><span class="team-chip ${teamTone(task.team_id)}">${esc(task.team_name)}</span> ${timing}</p>
-      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount} עובדים בו־זמנית${task.sleep?' · כוננות עם שינה':task.standby?' · כוננות':''} · ${task.follows_task_id?`עוברים אליה ישר מ״${esc(task.follows_title)}״`:task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:`משך משמרת אוטומטי, עד ${(task.ceiling_minutes||defaultCeilingMinutes)/60} שעות לאדם`}`:'שיבוץ טרם הופעל'}</p></div>
+      <p class="record-note">${task.all_present?'השתתפות כל הנוכחים בצוות':task.headcount?`${task.headcount===1?'עובד אחד':`${task.headcount} עובדים`} בו־זמנית${task.sleep?' · כוננות עם שינה':task.standby?' · כוננות':''} · ${task.follows_task_id?`עוברים אליה ישר מ״${esc(task.follows_title)}״`:task.max_shift_minutes?`משך מועדף: ${task.max_shift_minutes/60} שעות`:`משך משמרת אוטומטי, עד ${(task.ceiling_minutes||defaultCeilingMinutes)/60} שעות לאדם`}`:'שיבוץ טרם הופעל'}</p></div>
       <div class="record-actions">${rights.includes('editTask')&&!confirmation?`<a class="btn" href="/tasks?edit=${task.id}#task-editor">עריכת משימה</a>`:''}${staffing}${remove}</div>${confirmation}</article>`
   }).join('')||'<p class="panel empty">אין משימות בתצוגה.</p>'
 }
@@ -1101,7 +1107,7 @@ function renderRequests(account,context,params){
   const pastOpen=['rejected','cancelled'].includes(selected)||params?.has('past')||groups.past.some(r=>r.id===openId)
   const past=groups.past.length?`<details class="panel request-past"${pastOpen?' open':''}><summary>נדחו, בוטלו והסתיימו · ${groups.past.length}</summary><div id="requests-past" data-partial>${paged('past',showTeam)}</div></details>`:''
   const scope=isOwner&&teamNames.size>1?`<form class="request-scope" method="get" action="/requests" data-auto-submit>${selected==='all'?'':`<input type="hidden" name="filter" value="${selected}">`}
-    <label>צוות<select name="team"><option value="">כל הצוותים</option>${[...teamNames].sort((a,b)=>a[1].localeCompare(b[1],'he')).map(([id,name])=>`<option value="${id}"${id===team?' selected':''}>${esc(name)}</option>`).join('')}</select></label>
+    <label>צוות<select name="team"><option value="">כל הצוותים</option>${[...teamNames].sort((a,b)=>teamOrder(a[1],b[1])).map(([id,name])=>`<option value="${id}"${id===team?' selected':''}>${esc(name)}</option>`).join('')}</select></label>
     ${team?'':`<label>תצוגה<select name="view"><option value="team">לפי צוות</option><option value="time"${byTeam?'':' selected'}>לפי זמן, כל הצוותים יחד</option></select></label>`}<button>הצגה</button></form>`:''
   const links={...kept};delete links.filter
   return `${submit}<div class="request-toolbar"><nav class="view-modes workspace-request-filters" aria-label="סינון בקשות">${requestFilters.map(([key,label])=>
@@ -1626,6 +1632,7 @@ async function handle(req,res,url,sessionHash,session) {
         code:path==='/join'?data.get('code')||'':null,samples:data.has('samples'),
         today:calendarPeriod().current.toISOString().slice(0,10)})
       if(result.error)return respond(res,400,view,result.error,null,retry)
+      if(path==='/join')forgetAttempt(key)
       // A short plan is ready at once. A longer one goes on while the new member looks around.
       if(result.joined)await Promise.race([handlerFor(result.joined).planJoined(),new Promise(resolve=>setTimeout(resolve,700))])
       await turnToSave()
@@ -1647,6 +1654,7 @@ async function handle(req,res,url,sessionHash,session) {
     const actual=await derive(validLength?password:'',candidate?.salt||dummySalt,64)
     const expected=candidate?Buffer.from(candidate.verifier,'hex'):Buffer.alloc(64)
     if(!timingSafeEqual(actual,expected)||!candidate||!validLength)return respond(res,401,view,'פרטי ההתחברות שגויים.')
+    forgetAttempt(key)
     return createSession(res,candidate.id)
   }catch(error){
     if(multipart&&error instanceof TypeError)return res.writeHead(400).end()
