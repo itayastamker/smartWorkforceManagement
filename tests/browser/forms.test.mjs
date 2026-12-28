@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const password='synthetic-pilot-pass'
+const details=name=>({firstName:name,lastName:'Sample',email:name+'@example.test'})
 
 test('sign-up, invitation, leave approval and notices work through real browser forms',{timeout:120000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workforce-browser-'))
@@ -41,7 +42,7 @@ test('sign-up, invitation, leave approval and notices work through real browser 
     await page.waitForURL(origin+'/overview')
     return page
   }
-  async function invited(username){
+  async function invited(firstName){
     await owner.goto(origin+'/people')
     await owner.click('.authority-bar a[href="/invite"]')
     await owner.click('#invite button.primary')
@@ -50,9 +51,9 @@ test('sign-up, invitation, leave approval and notices work through real browser 
     await owner.waitForURL(origin+'/invite')
     await owner.reload()
     await owner.locator('.invite-code',{hasText:'קוד פעיל לצוות שלם'}).waitFor()
-    return visitor('/join',{code,username})
+    return visitor('/join',{code,...details(firstName)})
   }
-  const owner=await visitor('/register',{teamName:'צוות קבלה',username:'browser-owner'})
+  const owner=await visitor('/register',{teamName:'צוות קבלה',...details('browser-owner')})
   const manager=await invited('browser-manager')
   const employee=await invited('browser-employee')
 
@@ -229,4 +230,20 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await owner.goto(origin+'/workload?mode=day&date=2090-04-05')
   assert.equal(await owner.locator('.workload-legend .sleep').innerText(),'כוננות עם שינה')
   assert.ok(await owner.locator('.workload-team .wl-person .sleep:not([style="width:0%"])').count()>0)
+
+  // The owner removes a person, who is signed out at once, and then hands over the role.
+  await owner.goto(origin+'/people?openTeam=1')
+  await owner.locator('.org-person-actions summary',{hasText:'browser-employee'}).first().click()
+  await owner.locator('.org-person-actions[open]',{hasText:'browser-employee'}).getByRole('link',{name:'הסרה מהארגון'}).click()
+  await owner.getByRole('button',{name:'אישור הסרה'}).click()
+  await owner.waitForURL(origin+'/people')
+  await employee.goto(origin+'/calendar')
+  assert.equal(employee.url(),origin+'/login')
+  await owner.locator('#owners > summary').click()
+  await owner.locator('#owners select').selectOption({label:'browser-manager Sample · צוות קבלה'})
+  await owner.check('#owners [name=transfer]')
+  await owner.locator('#owners button.primary').click()
+  await owner.waitForURL(origin+'/overview')
+  await manager.goto(origin+'/people')
+  await manager.locator('#owners').waitFor()
 })

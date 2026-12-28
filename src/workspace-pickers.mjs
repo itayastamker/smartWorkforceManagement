@@ -490,8 +490,9 @@ if(invitees){
   search.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault()})
   more.onclick=()=>{limit+=step;paint()}
   let ready=false,ranked=[],version=0,timer
-  const invitedOwner=()=>fields.inviteOwner?.checked?1:0
-  if(fields.inviteOwner)fields.inviteOwner.onchange=summary
+  const owners=[...form.querySelectorAll('[name=inviteOwner]')]
+  const invitedOwner=()=>owners.filter(box=>box.checked).length
+  for(const box of owners)box.onchange=summary
   const needed=()=>Number(fields.needed.value)
   const selected=()=>ranked.filter(c=>c.pick.checked)
   function summary(){
@@ -566,7 +567,7 @@ if(invitees){
   }
   all.onclick=()=>{fields.needed.value=ranked.length+invitedOwner();for(const c of ranked)c.pick.checked=true;paint();summary()}
   form.querySelector('[data-clear]').onclick=()=>{
-    if(fields.inviteOwner)fields.inviteOwner.checked=false
+    for(const box of owners)box.checked=false
     for(const c of ranked)c.pick.checked=c.must.checked=false
     paint()
     summary()

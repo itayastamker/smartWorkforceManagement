@@ -44,7 +44,7 @@ test('pages fit every screen, phone navigation opens and the chosen theme is kep
   const [form,brand]=await Promise.all(['.pilot-form','.auth-side'].map(part=>page.locator(part).boundingBox()))
   assert.ok(form.x>=brand.x+brand.width,'the form should be to the right of the brand panel')
   assert.equal(await page.locator('main a[href="/login"]').first().isVisible(),true)
-  for(const [name,value] of Object.entries({teamName:'צוות קבלה',username:'interface-owner',password:'synthetic-pilot-pass'}))
+  for(const [name,value] of Object.entries({teamName:'צוות קבלה',firstName:'interface',lastName:'owner',email:'interface@example.test',password:'synthetic-pilot-pass'}))
     await page.fill(`[name=${name}]`,value)
   await page.click('button.primary')
   await page.waitForURL(origin+'/overview')

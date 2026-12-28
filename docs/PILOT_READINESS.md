@@ -4,6 +4,8 @@
 
 **Decision.** Ready for a local walkthrough with synthetic civilian examples. Public distribution and use with real staff data are pending. This review applies to the working tree. It does not certify a running hosted service.
 
+> Update, 26 December 2026. Accounts now have a name and email address, optional email confirmation and password recovery, removal of people, and several owners. See "Accounts and access" in the [checkpoint](PROJECT_CHECKPOINT.md). Sending through the real mail service has not been tested.
+
 ## Evidence
 
 `node --test tests/*.test.mjs` passed 40 of 40 tests. The suite exercises the original local workspace and the optional multi-workspace pilot.

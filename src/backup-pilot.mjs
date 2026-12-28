@@ -13,8 +13,9 @@ async function copyDatabase(source, destination, name) {
   const copy = new DatabaseSync(join(destination,name))
   try {
     if (name === 'directory.sqlite') {
-      // A restored service must not resurrect revoked sessions or invitations.
+      // A restored service must not resurrect revoked sessions, invitations or account links.
       copy.exec('PRAGMA secure_delete=ON; DELETE FROM sessions; DELETE FROM invitations;')
+      if (copy.prepare("SELECT 1 FROM sqlite_master WHERE name='account_links'").get()) copy.exec('DELETE FROM account_links')
     }
     if (copy.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ||
         copy.prepare('PRAGMA foreign_key_check').get()) throw Error('Invalid backup')

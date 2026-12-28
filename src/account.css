@@ -641,6 +641,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .notice-list{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
 .notice-list .account-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 20px;padding:12px 20px}
 .account-row+.account-row{border-top:1px solid var(--line)}
+.person-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding-block:10px}
+.person-row form{margin:0 auto 0 0}
 .notice-list p{margin:0;flex:1 1 20rem}
 .notice-list small{color:var(--muted)}
 .notice-list .unread{background:var(--accent-soft)}
