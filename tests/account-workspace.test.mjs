@@ -766,6 +766,20 @@ test('two owners both receive final requests, and a removed manager leaves no ri
   assert.match(w.releaseOwner('other',data({accountId:'other'})),/לפחות מנהל ראשי אחד/)
 })
 
+test('cancelling a leave never puts back someone who was removed since',t=>{
+  const {db,workspace:w}=fixture(t)
+  for(const id of ['spare','extra'])db.exec(`INSERT INTO accounts VALUES ('${id}','${id}@example.test','${id}','Sample','',''); INSERT INTO account_memberships VALUES ('${id}',1,'employee')`)
+  assert.equal(w.createTask('owner',w.context('owner'),data({team:1,title:'Desk',mode:'daily',start:'2090-04-05',end:'2090-04-08',fromTime:'08:00',toTime:'12:00',headcount:2})),undefined)
+  assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
+  assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
+  const approve=()=>w.decide('owner',w.context('owner'),data({requestId:1,decision:'approve',confirmed:w.leaveEffect('owner',w.context('owner'),w.requests('owner',w.context('owner'))[0])?.token||''}))
+  assert.equal(approve(),undefined)
+  assert.equal(w.removePerson('owner',data({accountId:'spare'})),undefined)
+  assert.equal(w.cancelRequest('owner',data({requestId:1})),undefined)
+  const staffed=new Set(w.savedShifts(w.context('owner')).flatMap(shift=>shift.people.map(p=>p.id)))
+  assert.deepEqual([...staffed].sort(),['employee','extra'])
+})
+
 test('each main manager can lead a team, and keeps leading it after giving up the role',t=>{
   const {db,workspace:w}=fixture(t)
   assert.equal(w.createTeam(data({name:'Office',lead:'1'}),'owner'),undefined)
