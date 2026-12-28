@@ -2,7 +2,9 @@
 
 A web application that plans the shifts of several teams, shares the work evenly and handles leave requests. The interface is in Hebrew. The data in the demo is made up.
 
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/itayastamker/smartworkforcemanagement?quickstart=1)
+### ▶ [Try it now](https://itayastamker.github.io/smartWorkforceManagement/) &nbsp;·&nbsp; [לנסות עכשיו](https://itayastamker.github.io/smartWorkforceManagement/)
+
+One press opens the whole system with made-up data, on a computer or a phone. No sign-in, no account and nothing to install. Switch between the main manager, a team manager and a soldier at the top, and change whatever you like: it all happens in your own browser, and refreshing the page starts again.
 
 ![The week of three teams, with today's shifts by the hour](docs/images/calendar.png)
 
@@ -12,7 +14,7 @@ Someone who runs round-the-clock duties has to fill every shift, keep people res
 
 ## Try it
 
-**In the browser, with nothing to install.** Press the Codespaces button above and confirm. A free GitHub account is enough, and the time counts against your own free monthly Codespaces quota. After a minute or two the site opens in a new tab. If it doesn't, open the **Ports** tab and press the globe icon next to "Demo site".
+**In the browser.** [Open the demo](https://itayastamker.github.io/smartWorkforceManagement/). It is the same server code, running inside the page on a database of its own, so nobody else sees what you do. It opens in a few seconds. Only the connection of an [AI assistant](#an-ai-assistant-for-commanders) is missing, because it needs a site on a computer.
 
 **On your computer.** You need [Node.js 24](https://nodejs.org) or newer. There are no packages to install.
 
@@ -34,12 +36,14 @@ Sign in with a button on the page, or with one of these accounts. They exist onl
 
 Every start builds a new database around today's date, so you can change anything. `Ctrl+C` stops the demo and deletes it.
 
+**In GitHub Codespaces.** [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/itayastamker/smartworkforcemanagement?quickstart=1) Opens the code and the running site together, after a minute or two. It needs a free GitHub account, and the time counts against your own monthly quota. If the site doesn't open by itself, open the **Ports** tab and press the globe icon next to "Demo site".
+
 ## A five minute tour
 
 1. **Main manager, "לוח זמנים" (calendar).** The week of all teams. Press a shift to see who is on it and to change them. A small dot marks approved leave in that team at that time, and says who, when and why.
 2. **"בקשות ואישורים" (requests).** The page counts the requests that wait for a decision and shows each as a card, by team. Approved ones are folded below. Hila's was recommended by the team manager, but the page warns that three evening shifts would stay open. Approving it anyway takes a second confirmation.
 3. **"חלוקת עומסים" (workload).** Average, lowest and highest hours in each team. Open a team to see each person.
-4. **Sign out, then team manager, "בקשות ואישורים".** Tamar asks for leave. The page works out what would happen to the schedule and names the replacements. Recommend it, and it moves to the main manager.
+4. **Team manager, "בקשות ואישורים".** Tamar asks for leave. The page works out what would happen to the schedule and names the replacements. Recommend it, and it moves to the main manager.
 5. **Soldier, on a phone-sized window.** The next shifts, an invitation that waits for an answer, and a form for a new request.
 
 The main manager can also switch to any other person from the account menu at the top.
@@ -94,7 +98,7 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 ## Known limits
 
 - A team without spare people has no slack. When two or more are away at once, some of the others can reach 20 hours in a row, standby with sleep included, and places can still stay open. The site warns about it before the leave is approved.
-- Not in use by a real organization, and there is no public hosted version.
+- Not in use by a real organization. The public demo runs only in the visitor's browser. There is no shared hosted version.
 - Hebrew only, and all times are in the Israel time zone.
 - No password recovery and no email. Notices appear only inside the site.
 - Two levels of approval, team manager and main manager. The [requirements](docs/requirements/SRS_EN.md) describe a deeper hierarchy, attachments and templates, which are not built.
@@ -106,9 +110,9 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 
 מערכת לתכנון משמרות של כמה צוותים, לחלוקה הוגנת של העומס ולטיפול בבקשות יציאה. לפני שמנהל מאשר יציאה, הוא רואה אם יחסרו אנשים ומי יחליף.
 
-- **בלי להתקין כלום:** לוחצים על כפתור Codespaces למעלה ומאשרים. צריך חשבון GitHub חינמי. האתר נפתח אחרי דקה או שתיים.
+- **בלחיצה אחת:** [פותחים את ההדגמה](https://itayastamker.github.io/smartWorkforceManagement/) במחשב או בטלפון. אין הרשמה, אין סיסמה ואין מה להתקין. למעלה עוברים בין מנהל ראשי, מנהל צוות וחייל. השינויים נשמרים רק בדפדפן שלך, ורענון מחזיר הכול להתחלה.
 - **על המחשב:** מתקינים Node.js 24, מורידים את הפרויקט ומריצים `node demo.mjs`. האתר נפתח בכתובת `http://localhost:3020/login`.
-- **כניסה:** במסך ההתחברות יש כפתור למנהל ראשי, למנהל צוות ולחייל. כל הנתונים בדויים ונבנים מחדש בכל הפעלה.
+- **כניסה באתר שעל המחשב:** במסך ההתחברות יש כפתור למנהל ראשי, למנהל צוות ולחייל. כל הנתונים בדויים ונבנים מחדש בכל הפעלה.
 - **עוזר AI:** מפקד יכול לחבר את Claude, לשאול על הלוח ולבקש ממנו להכין שינוי. רק אישור של המפקד באתר מבצע אותו.
 
 </div>

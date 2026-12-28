@@ -31,7 +31,7 @@ import { renderAssistant } from './assistant-views.mjs'
 import { accountConfig } from './account-config.mjs'
 import { demoAccounts } from './demo-accounts.mjs'
 
-const {demo, forwarded, origin, pilotDir, port, host}=accountConfig(process.env)
+const {demo, assistant:withAssistant, forwarded, origin, pilotDir, port, host}=accountConfig(process.env)
 const pilot = pilotDir ? openPilot(pilotDir, Number(process.env.ACCOUNT_PILOT_LIMIT || 50)) : null
 const derive = promisify(scrypt)
 const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
@@ -1436,7 +1436,8 @@ async function handle(req,res,url,sessionHash,session) {
   const target=switchable?.find(person=>person.id===previewId)
   const account=canPreview?{...(target||signedIn),preview:Boolean(target),switchable,ownerName:`${signedIn.first_name} ${signedIn.last_name}`}:signedIn
   if(account)account.site=`${origin?'https':'http'}://${req.headers.host}`
-  if((path==='/assistant'||path.startsWith('/assistant/'))&&account&&!isCommander(workspace.context(account.id)))return req.method==='GET'?redirect(res,'/overview'):res.writeHead(403).end()
+  if(account)account.assistant=withAssistant
+  if((path==='/assistant'||path.startsWith('/assistant/'))&&account&&(!withAssistant||!isCommander(workspace.context(account.id))))return req.method==='GET'?redirect(res,'/overview'):res.writeHead(403).end()
   if(req.method==='GET'){
     if(path==='/assistant/workforce.mcpb'){
       if(!account)return redirect(res,'/login')
@@ -1687,6 +1688,7 @@ export const server=http.createServer(async(req,res)=>{
     if(!req.url.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\'))return res.writeHead(400).end()
     const url=new URL(req.url,'http://localhost')
     if(url.pathname==='/mcp'){
+      if(!withAssistant)return res.writeHead(404).end()
       // Apps on this computer send no Origin. A web page does, and none may use this address.
       if(req.headers.origin!==undefined)return res.writeHead(403).end()
       if(req.method!=='POST')return res.writeHead(405,{Allow:'POST'}).end()
