@@ -543,7 +543,7 @@ function renderWeekOverview({days,rows,eventsOn,absencesOn,away,dayHref,todayKey
     const day=asDate(date)
     return `<th scope="col" data-day="${date}"${date===shownDay?' class="is-shown"':''}><a href="${dayHref(date)}"${date===shownDay?' aria-current="true"':''}${date===todayKey?' class="is-today"':''} aria-label="${dayTitle.format(day)}"><span>${weekday.format(day).replace('יום ','')}</span> <b>${day.getUTCDate()}</b></a></th>`
   }).join('')}</tr></thead><tbody>${rows.map(({task,days:byDay})=>
-    `<tr class="${teamTone(task.team_id)}"><th scope="row" title="${escape(task.title)}">${escape(task.title)}</th>${cells(date=>bars(byDay.get(date)))}</tr>`).join('')}
+    `<tr class="${teamTone(task.team_id)}"><th scope="row" title="${escape(task.title)}"><span>${escape(task.title)}</span></th>${cells(date=>bars(byDay.get(date)))}</tr>`).join('')}
     ${counted('פעילויות',eventsOn)}${counted('היעדרויות',absencesOn)}</tbody></table></div>`
 }
 
@@ -560,7 +560,7 @@ function renderDayLine({date,rows,eventsOn,absencesOn,away,shiftHref,todayKey,se
     if(others>0)names.push(`<span>ועוד ${others}</span>`)
     const title=[window.join('–'),escape(task.title),[...shift.people.slice(0,pageSize).map(p=>escape(fullName(p))),...others>0?['ועוד '+others]:[]].join(', ')||'ללא משובצים',...shift.missing?['חסרים לשיבוץ: '+shift.missing]:[]].join(' · ')
     return `<li class="workspace-shift-card${shift.missing?' has-gap':''}${mark?' has-away':''}" style="${onLine(window)}"><a class="workspace-shift-link" href="${shiftHref(shift)}" title="${title}"${shift===selected?' aria-current="true"':''}>`+
-      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">חסרים ${shift.missing}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span><span class="line-few" aria-hidden="true">${shift.people.length}</span></a>${mark}</li>`
+      `<span class="line-head">${time}${shift.missing?`<strong class="line-gap">${shift.missing===1?'חסר 1':`חסרים ${shift.missing}`}</strong>`:''}</span><span class="line-names">${names.join(', ')}</span><span class="line-few" aria-hidden="true">${shift.people.length}</span></a>${mark}</li>`
   }
   // Whoever is away while their team has no shift has no box for a dot, so the day itself says it.
   const shifts=present.flatMap(({days})=>days.get(date)).flatMap(({shift})=>shift||[])
