@@ -322,6 +322,8 @@ header .brand{align-self:stretch;margin-bottom:-1px;width:244px;padding-inline:2
 .week-overview thead td{width:var(--label)}
 .week-overview thead>tr>*{position:sticky;top:0;z-index:2;padding:0;background:var(--surface);border-bottom:1px solid var(--line)}
 .week-overview thead a{display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;color:var(--ink);font-weight:400;text-decoration:none}
+/* Beside the menu a narrow window has no room for the day and the date on one line. */
+@media(max-width:1000px){.week-overview thead a{flex-direction:column;gap:0;min-height:54px;line-height:1.25}}
 .week-overview thead a:hover{background:var(--sunken)}
 .week-overview thead b{font-size:1.1rem;font-weight:600}
 .week-overview thead .is-today b{display:grid;place-items:center;min-width:28px;height:28px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
@@ -939,9 +941,10 @@ body:has(.assistant-intro) .action-alert[href="/assistant"]{display:none}
 }
 @media(max-width:800px){
   .team-chip{max-width:100%;border-radius:14px;white-space:normal}
-  .wl-person>th:first-child{min-width:104px;padding-inline-start:28px}
+  .wl-person>th:first-child{min-width:128px;padding-inline-start:28px}
+  .workspace-hours :is(th,td){padding-inline:4px}
   .wl-person .wl-expand{margin-inline:-26px 6px}
-  @media(max-width:360px){.wl-table{padding-inline:10px}.workspace-hours :is(th,td){padding-inline:4px}.wl-person>th:first-child{min-width:92px}.workspace-hours thead small{white-space:normal}}
+  @media(max-width:360px){.wl-table{padding-inline:10px}.wl-person>th:first-child{min-width:92px}.workspace-hours thead small{white-space:normal}}
   input:not([type=checkbox]),select,textarea{font-size:16px;min-height:46px}
   button,.btn,.workspace-main summary{min-height:44px}
   h1{font-size:1.5rem}
