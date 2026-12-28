@@ -15,7 +15,7 @@
 | Onboarding | A new owner creates an empty or prefilled team. An invitee joins the selected team as an employee. | Pilot logins use unique synthetic aliases or account IDs. There is no email verification or password recovery. |
 | Isolation | Two owners using identical team IDs cannot see each other's profiles or change each other's tasks in the tested cases. | Each workspace has a separate SQLite file. The directory maps accounts and sessions. One workspace per account. |
 | Profile pictures | Each person can add or remove their own picture. It is visible to the main manager and their team. | Pictures are real personal data if people upload their own. Agree on consent and deletion before any hosted use. |
-| Invitations | A single code expires in 24 hours, is superseded by a new code for that team and can be revoked. Only one concurrent redemption succeeds. | Codes are distributed manually. The pilot disables account impersonation, ID collection and photo uploads. |
+| Invitations | A code expires in 24 hours, is superseded by a new code for that team and can be revoked. A code for one person works once, also when two people use it at the same moment. A code for a whole team works for everyone who has it, and the main manager sees who joined with it. | Codes are distributed manually. The pilot disables account impersonation, ID collection and photo uploads. |
 | Permissions and requests | Appointments, revocation, forwarding, approval and cancellation work in tested workflows. Simultaneous approval and rejection result in one committed decision. | A team manager is needed to receive employee requests. Owner, manager and employee accounts are distinct. |
 | Scheduling | A confirmed event reserves the participant's time and eight hours of rest. Conflicting leave and event approvals are blocked in both tested orders. Cancellation releases the slot. | The roster can be recalculated from present membership. Historical assignments do not have an immutable ledger. The planner can show unfilled positions. |
 | Recovery | Restart preserved the test session. A separate restore recovered both test workspaces and discarded old sessions and unused codes. | Off-host backup automation, alerting and a hosted restore drill remain open. |
@@ -35,7 +35,7 @@ Before optimization 120 of 300 requests exceeded one second. In this repeat run 
 
 ## Walkthrough before a pilot
 
-1. Follow the [local startup instructions](../README.md). On a phone-sized screen and desktop, create a workspace with samples. Inspect the calendar, assigned names and hours. Check Hebrew direction, dates, narrow-screen navigation, zoom and keyboard operation.
+1. Follow the [local startup instructions](DEVELOPMENT.md). On a phone-sized screen and desktop, create a workspace with samples. Inspect the calendar, assigned names and hours. Check Hebrew direction, dates, narrow-screen navigation, zoom and keyboard operation.
 2. From People, issue a code. In a separate browser profile, join with a synthetic alias. Confirm the owner can appoint that account as manager. Repeat with a fresh code for an employee. Check copying, expired codes and error recovery.
 3. Create a shift and submit an absence. Forward it as manager and approve as owner. Verify calendar, workload and notices. Cancel and verify recalculation. Try the same approval again in a stale tab.
 4. Schedule a one-off event and answer from the invited account. Check both personal and shared calendars. Try a conflicting manual assignment, cancel the event and verify the released time.

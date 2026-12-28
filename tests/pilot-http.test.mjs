@@ -51,7 +51,7 @@ async function fixture(t, max=4, env={}) {
     })
     exited=once(server,'exit')
     const lines=createInterface({input:server.stdout})
-    const [line]=await once(lines,'line',{signal:AbortSignal.timeout(8000)})
+    const [line]=await once(lines,'line',{signal:AbortSignal.timeout(30000)})
     lines.close()
     origin=new URL(line.split(' ').at(-1)).origin
   }
@@ -68,8 +68,8 @@ async function fixture(t, max=4, env={}) {
     assert.equal(result.location,'/overview')
     return result.cookie
   }
-  async function invite(owner,team=1){
-    const result=await request('/people/invite',owner,{team})
+  async function invite(owner,team=1,extra={}){
+    const result=await request('/people/invite',owner,{team,...extra})
     assert.equal(result.status,200)
     const code=/data-invite-code dir="ltr" readonly value="([A-Za-z0-9_-]{22})"/.exec(result.html)?.[1]
     assert.ok(code)
@@ -102,7 +102,7 @@ test('a first-time owner can correct an unavailable alias without adding samples
   assert.doesNotMatch(retry.html,/name="samples"[^>]*checked/)
   const owner=await register('testlead2','Reception & Services')
   assert.doesNotMatch((await request('/calendar',owner)).html,/משמרת קבלה/)
-  assert.match((await request('/overview',owner)).html,/href="\/people#invite"/)
+  assert.match((await request('/overview',owner)).html,/href="\/invite"/)
 })
 
 test('four live sessions reflect each appointment, work queue, delegation and revocation',async t=>{
@@ -138,9 +138,11 @@ test('four live sessions reflect each appointment, work queue, delegation and re
   assert.equal(await queue(deputy),0)
   assert.doesNotMatch((await request('/requests',deputy.cookie)).html,/Synthetic workshop/)
   assert.equal((await decide(deputy,1)).status,400)
+  assert.equal((await setRights('approve')).status,400)
+  assert.equal((await request('/people/approval',owner,{team:1,accountId:manager.id,enabled:1})).status,303)
   assert.equal((await setRights('approve')).status,303)
   assert.equal(await queue(deputy),1)
-  assert.match((await request('/requests',deputy.cookie)).html,/אישור ישיר/)
+  assert.match((await request('/requests',deputy.cookie)).html,/אישור סופי</)
   assert.equal((await postRequest(deputy,'2090-05-13')).status,303)
   assert.equal(await queue(deputy),1)
   assert.equal((await decide(deputy,2)).status,400)
@@ -287,7 +289,88 @@ test('one-use invitations handle replacement, revocation, expiry, a simultaneous
   const pair=await Promise.all([joinBy(code,'worker1'),joinBy(code,'worker2')])
   assert.deepEqual(pair.map(r=>r.status).sort(),[303,400])
   assert.equal((await joinBy(code)).status,400)
-  assert.match((await request('/people',owner)).html,/1 חברי צוות/)
+  assert.match((await request('/people',owner)).html,/אדם אחד בצוות/)
+})
+
+test('a team code lets everyone in until it is cancelled, and shows who joined',async t=>{
+  const {request,register,invite,directory}=await fixture(t,1)
+  const owner=await register('manager1','Pilot',{samples:'on'})
+  const joinBy=(code,username)=>request('/join','',{code,...person(username),password})
+  const code=await invite(owner,1,{shared:'1'})
+  assert.match((await request('/invite',owner)).html,/עדיין אף אחד לא הצטרף/)
+  const names=Array.from({length:12},(_,n)=>'soldier'+n)
+  const joined=await Promise.all(names.map(name=>joinBy(code,name)))
+  assert.deepEqual(joined.map(r=>r.status),Array(12).fill(303))
+  assert.equal((await joinBy(code,'soldier3')).status,400)
+  const page=(await request('/invite',owner)).html
+  assert.match(page,/12 אנשים הצטרפו/)
+  for(const name of names)assert.ok(page.includes(`<bdi>${name} Sample</bdi>`))
+  assert.ok(!page.includes(code))
+  assert.match((await request('/people',owner)).html,/href="\/invite">הזמנה לצוות <span class="status">קוד פעיל/)
+  assert.equal((await request('/invite',joined[0].cookie)).location,'/people')
+  assert.equal((await request('/people/invite',joined[0].cookie,{team:1,shared:'1'})).status,403)
+  // One person's code ends the team code, and the list stays.
+  const single=await invite(owner)
+  assert.equal((await joinBy(code,'late1')).status,400)
+  assert.equal((await joinBy(single,'late1')).status,303)
+  assert.equal((await joinBy(single,'late2')).status,400)
+  assert.match((await request('/invite',owner)).html,/שבוטל[^]*12 אנשים הצטרפו/)
+  const next=await invite(owner,1,{shared:'1'})
+  assert.doesNotMatch((await request('/invite',owner)).html,/12 אנשים/)
+  assert.equal((await joinBy(next,'late3')).status,303)
+  const db=new DatabaseSync(join(directory,'directory.sqlite'))
+  try{db.exec('UPDATE invitations SET expires_at=0; UPDATE team_codes SET expires_at=0')}
+  finally{db.close()}
+  assert.equal((await joinBy(next,'late4')).status,400)
+  const fresh=await invite(owner,1,{shared:'1'})
+  assert.equal((await request('/people/revoke',owner,{team:1})).location,'/invite')
+  assert.equal((await joinBy(fresh,'late5')).status,400)
+})
+
+test('a code made before team codes existed still works, once',async t=>{
+  const {request,register,invite,directory,restart}=await fixture(t)
+  const code=await invite(await register('manager1','Pilot'))
+  const db=new DatabaseSync(join(directory,'directory.sqlite'))
+  try{db.exec('DROP TABLE team_code_joins; DROP TABLE team_codes')}
+  finally{db.close()}
+  await restart()
+  assert.equal((await request('/join','',{code,...person('soldier'),password})).status,303)
+  assert.equal((await request('/join','',{code,...person('soldier2'),password})).status,400)
+})
+
+test('a whole team that joins a busy rotation at once gets shifts while pages keep opening',{timeout:120000},async t=>{
+  const {request,register,invite,directory}=await fixture(t)
+  const owner=await register('chief','Guards',{samples:'on'})
+  const day=ahead=>new Date(Date.now()+ahead*86400000).toISOString().slice(0,10)
+  const task={team:1,mode:'continuous',start:day(1),end:day(8),fromTime:'07:00',toTime:'07:00',durationMode:'preferred',shiftHours:4}
+  for(const more of [{title:'Patrol',headcount:3},{title:'Standby A',headcount:4,standby:1,sleep:1,follows:2},{title:'Standby B',headcount:4,standby:1,sleep:1,follows:3}])
+    assert.equal((await request('/tasks',owner,{...task,...more})).status,303)
+  const code=await invite(owner,1,{shared:'1'})
+  let done=false,slowest=0
+  const names=Array.from({length:15},(_,n)=>'soldier'+n)
+  const joins=Promise.all(names.map(username=>request('/join','',{code,...person(username),password}))).finally(()=>{done=true})
+  while(!done){
+    const start=performance.now()
+    assert.equal((await request('/calendar',owner)).status,200)
+    slowest=Math.max(slowest,performance.now()-start)
+  }
+  assert.deepEqual((await joins).map(r=>r.status),Array(15).fill(303))
+  const space=(await readdir(directory)).find(name=>/^[0-9a-f]{32}\.sqlite$/.test(name))
+  const db=new DatabaseSync(join(directory,space),{readOnly:true,timeout:5000})
+  // It waits while the site saves, and is closed before the folder is removed, as Windows requires.
+  try{
+    const ids=db.prepare("SELECT id FROM accounts WHERE first_name LIKE 'soldier%'").all().map(row=>row.id)
+    const working=()=>new Set(db.prepare('SELECT people FROM saved_shifts').all().flatMap(row=>JSON.parse(row.people)))
+    for(let tries=0;tries<300&&!ids.every(id=>working().has(id));tries++){
+      const start=performance.now()
+      await request('/calendar',owner)
+      slowest=Math.max(slowest,performance.now()-start)
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
+    assert.equal(ids.length,15)
+    assert.ok(ids.every(id=>working().has(id)),'someone who joined has no shifts')
+    assert.ok(slowest<2500,`a page waited ${Math.round(slowest)} ms`)
+  }finally{db.close()}
 })
 
 test('a blank workspace can appoint a manager and complete the leave and event cycles',async t=>{
@@ -303,7 +386,7 @@ test('a blank workspace can appoint a manager and complete the leave and event c
   assert.equal((await request('/requests',employee.cookie,{start:'2090-04-05',end:'2090-04-06',reason:'Test course'})).status,303)
   assert.equal((await request('/requests/review',lead.cookie,{requestId:1,decision:'forward'})).status,303)
   assert.equal((await request('/requests/review',owner,{requestId:1,decision:'approve'})).status,303)
-  assert.match((await request('/overview',owner)).html,/אנשים נעדרים באישור<\/small><strong>0/)
+  assert.match((await request('/overview',owner)).html,/נעדרים היום<\/small><strong>0/)
   const ownerId=(await request('/account',owner)).html.match(/W-[0-9A-F]{16}/)[0]
   const event={team:1,title:'Workshop meeting',start:'2090-04-07',end:'2090-04-07',fromTime:'10:00',toTime:'12:00',audience:'selected',participant:employee.id,inviteOwner:ownerId,needed:2}
   assert.equal((await request('/events',lead.cookie,event)).status,303)
@@ -514,4 +597,43 @@ test('accounts created before email sign-in keep their username, history and own
   assert.equal((await request('/people/teams',session.cookie,{name:'Second team'})).status,303)
   assert.equal((await request('/account/email',session.cookie,{email:'lead@example.test',current:password})).status,303)
   assert.equal((await request('/login','',{identifier:'lead@example.test',password})).status,303)
+})
+
+test('an owner opens a team of their own, appoints a deputy and approves its requests in one step',async t=>{
+  const {request,register,invite}=await fixture(t)
+  const owner=await register('chief','Reception')
+  assert.match((await request('/people',owner)).html,/פתיחת צוות בניהולי/)
+  assert.equal((await request('/people/teams',owner,{name:'Office',lead:'1'})).status,303)
+  const page=(await request('/people',owner)).html
+  assert.doesNotMatch(page,/פתיחת צוות בניהולי/)
+  assert.match(page,/Office<\/strong><small>מנהל · chief/)
+  assert.match((await request('/overview',owner)).html,/מנהל ראשי · Office/)
+  const add=async username=>{
+    const {cookie}=await request('/join','',{...person(username),password,code:await invite(owner,2)})
+    return {cookie,id:(await request('/account',cookie)).html.match(/W-[0-9A-F]{16}/)[0]}
+  }
+  const aide=await add('aide'),clerk=await add('clerk')
+  assert.equal((await request('/people/deputy',owner,{team:2,accountId:aide.id})).status,303)
+  assert.match((await request('/people?panel=permissions',owner)).html,/בניהול ישיר של המנהל הראשי.*סגן · aide/s)
+  assert.match((await request('/people',clerk.cookie)).html,/מנהל · chief/)
+  assert.equal((await request('/requests',clerk.cookie,{start:'2090-05-05',end:'2090-05-06',reason:'Test course'})).status,303)
+  assert.match((await request('/overview',owner)).html,/בקשות לטיפול<\/small><strong>1/)
+  assert.match((await request('/requests',owner)).html,/value="approve">אישור<\/button>/)
+  assert.equal((await request('/requests/review',owner,{requestId:1,decision:'approve'})).status,303)
+  assert.match((await request('/requests',clerk.cookie)).html,/מאושרת/)
+  for(const path of ['/calendar?scope=team-2','/tasks?new=1','/workload','/events','/profile?id='+clerk.id])assert.equal((await request(path,owner)).status,200)
+})
+
+test('a team larger than the limit on failed attempts joins with one code within a minute',{timeout:60000},async t=>{
+  const {request,register,invite}=await fixture(t),code=await invite(await register('biglead','Big'),1,{shared:1})
+  const waiting=Array.from({length:130},(_,index)=>'member'+index),statuses=[]
+  // The count starts again every minute, so all of them have to fit in less than that.
+  await Promise.all(Array.from({length:8},async()=>{
+    for(let username=waiting.pop();username;username=waiting.pop())statuses.push((await request('/join','',{...person(username),code,password})).status)
+  }))
+  assert.equal(statuses.filter(status=>status===303).length,130)
+  // Wrong passwords still run into the limit.
+  const wrong=[]
+  for(let index=0;index<13;index++)wrong.push((await request('/login','',{identifier:'member1',password:'not-the-password'})).status)
+  assert.equal(wrong.at(-1),429)
 })

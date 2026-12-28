@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace } from '../src/account-workspace.mjs'
-import { workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
+import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
+import { teamLoad, workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
 function fixture(t) {
@@ -20,6 +20,12 @@ function fixture(t) {
 
 const data=values=>new URLSearchParams(values)
 const absence=data({start:'2090-04-05',end:'2090-04-06',reason:'Synthetic course'})
+
+// Approves a request as the page does, with the confirmation that a warning asks for.
+const approve=(w,actor,requestId)=>{
+  const context=w.context(actor),effect=w.leaveEffect(actor,context,w.requests(actor,context).find(row=>row.id===requestId))
+  return w.decide(actor,context,data({requestId,decision:'approve',confirmed:effect.token}))
+}
 
 test('confirmed event reserves rest and shift hours for both automatic and manual staffing until cancelled',t=>{
   const {workspace:w}=fixture(t)
@@ -41,7 +47,7 @@ test('confirmed event reserves rest and shift hours for both automatic and manua
   assert.equal(shifts()[0].missing,0)
 })
 
-test('an approved absence after an invitation prevents accepting it but permits declining it',t=>{
+test('an approved absence declines an earlier invitation',t=>{
   const {workspace:w}=fixture(t)
   const manager=w.context('manager')
   const event=data({team:1,start:'2090-04-05',end:'2090-04-05',title:'Training',fromTime:'10:00',toTime:'12:00'})
@@ -50,7 +56,7 @@ test('an approved absence after an invitation prevents accepting it but permits 
   assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
   assert.equal(w.decide('owner',w.context('owner'),data({requestId:1,decision:'approve'})),undefined)
   assert.ok(w.replyToInvite('employee',data({eventId:1,answer:'accepted'})))
-  assert.equal(w.replyToInvite('employee',data({eventId:1,answer:'declined'})),undefined)
+  assert.equal(w.eventResponses(1)[0].status,'declined')
 })
 
 test('leave approval preserves a conflicting event until an authorized cancellation',t=>{
@@ -61,7 +67,7 @@ test('leave approval preserves a conflicting event until an authorized cancellat
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
   const approve=()=>w.decide('owner',owner,data({requestId:1,decision:'approve'}))
-  assert.match(approve(),/פעילות מאושרת/)
+  assert.match(approve(),/employee Sample.*Training/)
   assert.equal(w.requests('owner',owner)[0].status,'final')
   assert.equal(w.events(owner).length,1)
   assert.equal(w.cancelEvent(owner,data({eventId:1})),undefined)
@@ -100,7 +106,44 @@ test('automatic duration uses available staff while a preferred duration is save
   const automatic={...task,max_shift_minutes:null}
   assert.deepEqual(hours(plan(automatic)),[4,4])
   assert.deepEqual(plan(automatic).map(shift=>shift.people[0].id),['employee','second'])
-  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[8])
+  assert.deepEqual(hours(plan(automatic,[{account_id:'second',start_date:fields.start,end_date:fields.end}])),[4,4])
+})
+
+test('an automatic schedule never exceeds the ceiling set for one person',t=>{
+  const {db,workspace:w}=fixture(t)
+  const add=id=>db.exec(`INSERT INTO accounts VALUES ('${id}','${id}@example.test','${id}','Sample','',''); INSERT INTO account_memberships VALUES ('${id}',1,'employee')`)
+  for(const id of ['b','c'])add(id)
+  const owner=w.context('owner')
+  const guard={title:'Guard',team:1,mode:'continuous',start:'2090-04-05',end:'2090-04-08',fromTime:'00:00',toTime:'00:00',headcount:1,durationMode:'automatic'}
+  const longest=()=>Math.max(...w.savedShifts(owner).map(shift=>(shift.stop-shift.start)/3600000))
+  assert.equal(w.createTask('owner',owner,data(guard)),undefined)
+  // Without an answer the ceiling is four hours. It cannot be removed.
+  assert.equal(longest(),4)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,240)
+  for(const ceilingHours of ['','0.5','8.5','3.2','x'])assert.match(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours})),/תקרה/)
+  const capped=data({...guard,taskId:1,ceilingHours:5})
+  assert.equal(w.editTask('owner',owner,capped),undefined)
+  // Five shifts of 4.8 hours a day fit three people with 8 hours of rest.
+  const shifts=w.savedShifts(owner)
+  assert.ok(longest()<=5)
+  assert.ok(shifts.every(shift=>!shift.missing))
+  const lastEnd=new Map()
+  for(const shift of shifts)for(const {id} of shift.people){
+    assert.ok(shift.start-(lastEnd.get(id)??-Infinity)>=8*3600000)
+    lastEnd.set(id,shift.stop)
+  }
+  // Three-hour shifts do not. The shortage is shown and the ceiling still holds.
+  assert.equal(w.editTask('owner',owner,data({...guard,taskId:1,ceilingHours:3})),undefined)
+  assert.equal(longest(),3)
+  assert.ok(w.savedShifts(owner).some(shift=>shift.missing))
+  // An editor without the staffing right cannot drop the ceiling.
+  assert.equal(w.setPermissions('owner',data({team:1,accountId:'manager',target:'manager',right:'editTask'})),undefined)
+  assert.equal(w.editTask('manager',w.context('manager'),data({...guard,taskId:1})),undefined)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,180)
+  // Choosing the shift length replaces the ceiling.
+  assert.equal(w.editTask('owner',owner,data({...guard,taskId:1,durationMode:'preferred',shiftHours:6,ceilingHours:5})),undefined)
+  assert.equal(w.tasks(owner)[0].ceiling_minutes,null)
+  assert.equal(longest(),6)
 })
 
 test('two continuous civilian services and office coverage respect capacity across a week boundary',()=>{
@@ -110,7 +153,7 @@ test('two continuous civilian services and office coverage respect capacity acro
   const tasks=[{...continuous,id:1},{...continuous,id:2},
     {...common,id:3,end_date:'2090-04-14',start_time:'08:00',end_time:'22:00'}]
   const shifts=planCivilianShifts(tasks,people,[],'2090-04-15')
-  assert.equal(shifts.length,56)
+  assert.equal(shifts.length,112)
   assert.ok(shifts.every(shift=>shift.missing===0))
   const night=new Map()
   const lastEnd=new Map()
@@ -126,7 +169,7 @@ test('two continuous civilian services and office coverage respect capacity acro
 test('civilian staffing respects overlapping demand, rest, approved leave and personal scope',t=>{
   const {workspace:w}=fixture(t)
   const owner=w.context('owner')
-  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1}
+  const fields={team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'08:00',toTime:'16:00',headcount:1,durationMode:'preferred',shiftHours:8}
   for(const title of ['Office coverage','Parallel support']){
     assert.equal(w.createTask('owner',owner,data({...fields,title})),undefined)
   }
@@ -141,7 +184,7 @@ test('civilian staffing respects overlapping demand, rest, approved leave and pe
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
   assert.match(calendar('employee','personal'),/Office coverage/)
-  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(approve(w,'owner',1),undefined)
   assert.equal((calendar('owner','all').match(/חסרים לשיבוץ: 1/g)||[]).length,3)
   assert.doesNotMatch(calendar('employee','personal'),/Office coverage/)
   assert.equal(w.cancelRequest('employee',data({requestId:1})),undefined)
@@ -195,6 +238,7 @@ test('approval updates the scoped calendar, audit history and notifications unti
   assert.equal(w.unread('manager'),1)
   assert.equal(w.unread('other'),0)
   assert.equal(w.requests('owner',owner).length,0)
+  assert.ok(act('owner',owner,'approve'))
   assert.ok(act('other',other,'forward'))
   assert.equal(act('manager',manager,'forward'),undefined)
   assert.equal(w.unread('owner'),1)
@@ -426,12 +470,16 @@ test('full attendance calendar follows final approval and cancellation without c
   assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
   checkHours(0)
   const approved=view('manager')
+  // The shift carries a dot, and its note says who is away, when and why.
+  assert.match(approved,/class="away-dot" popovertarget="away-1"/)
+  assert.match(approved,/id="away-1" popover[\s\S]*employee Sample[\s\S]*סיבה: Synthetic course/)
   assert.match(approved,/בהיעדרות מאושרת: <bdi>1<\/bdi>/)
   assert.match(approved,/שובצו 1 מתוך 1/)
   assert.doesNotMatch(approved,/חסרים לשיבוץ/)
   assert.doesNotMatch(personal(),/Workshop/)
   assert.equal(w.cancelRequest('employee',data({requestId:1})),undefined)
   assert.match(view('owner'),/בהיעדרות מאושרת: <bdi>0<\/bdi>/)
+  assert.doesNotMatch(view('owner'),/away-dot/)
   assert.match(view('owner'),/שובצו 2 מתוך 2/)
   assert.match(personal(),/Workshop/)
   checkHours(2)
@@ -443,8 +491,7 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   const approve=data({requestId:1,decision:'approve'})
   assert.ok(w.setApproval('manager',grant))
-  assert.equal(w.canApprove('manager'),true)
-  assert.equal(w.setApproval('owner',data({team:1,accountId:'manager',enabled:0})),undefined)
+  assert.equal(w.canApprove('manager'),false)
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.setApproval('owner',grant),undefined)
   assert.equal(w.setApproval('owner',data({team:2,accountId:'other',enabled:1})),undefined)
@@ -456,9 +503,22 @@ test('leave authority is owner-controlled, scoped, revocable and checked at deci
   assert.ok(w.decide('manager',manager,approve))
   assert.equal(w.requests('employee',w.context('employee'))[0].status,'approved')
   assert.equal(w.unread('owner'),1)
-  assert.match(w.notifications('owner')[0].message,/manager Sample.*employee Sample.*2090-04-05/)
+  assert.match(w.notifications('owner')[0].message,/employee Sample.*05\.04\.2090.*manager Sample/)
   db.exec("UPDATE account_memberships SET role='employee' WHERE account_id='manager'; UPDATE account_memberships SET role='manager' WHERE account_id='manager'")
-  assert.equal(w.canApprove('manager'),true)
+  // A new appointment starts without the right.
+  assert.equal(w.canApprove('manager'),false)
+})
+
+test('a person\'s breakdown by task and activity adds up to their totals',t=>{
+  const {workspace:w}=fixture(t)
+  const owner=w.context('owner'),date='2090-04-05',shared={team:1,start:date,end:date,headcount:1}
+  assert.equal(w.createTask('owner',owner,data({...shared,title:'Morning',fromTime:'05:00',toTime:'08:00'})),undefined)
+  assert.equal(w.createEvent('owner',owner,data({...shared,title:'Workshop',fromTime:'20:30',toTime:'23:30',audience:'selected',participant:'employee'})),undefined)
+  const {entries}=workloadTotals(w,{id:'owner'},owner,date,date)
+  const total=entries.find(entry=>entry.person.id==='employee'),items=[...total.items.values()]
+  assert.deepEqual(items.map(item=>[item.title,item.hours,item.night,item.event]).sort(),[['Morning',3,1,false],['Workshop',3,0.5,true]])
+  assert.equal(items.reduce((sum,item)=>sum+item.hours,0),total.hours)
+  assert.equal(items.reduce((sum,item)=>sum+item.night,0),total.night)
 })
 
 test('only invited employees receive the event and cancellation, including in the personal calendar',t=>{
@@ -594,11 +654,10 @@ test('deputy can approve only pending teammate requests with a live chain of aut
   assert.equal(w.canDeputyApprove('employee'),false)
 })
 
-test('an empty team can appoint an unassigned account but never the workspace owner',t=>{
+test('an empty team can appoint an unassigned account but not the manager of another team',t=>{
   const {db,workspace:w}=fixture(t)
   db.exec("INSERT INTO account_teams VALUES(3,'New team'); INSERT INTO accounts VALUES ('free','free@example.test','Free','Sample','','')")
   const appoint=accountId=>w.appointManager('owner',data({team:3,accountId,previousManager:''}))
-  assert.ok(appoint('owner'))
   assert.ok(appoint('other'))
   assert.equal(appoint('free'),undefined)
   assert.equal(w.context('free').role,'manager')
@@ -614,6 +673,7 @@ test('a single permission save replaces all choices and restricts subdelegation'
   }
   const manager=w.context('manager')
   assert.equal(manager.rights.length,11)
+  assert.ok(!manager.rights.includes('approve'))
   w.appointDeputy('owner',data({team:1,accountId:'employee'}))
   assert.ok(save('manager','manager',[]))
   assert.ok(save('other','deputy',['approve']))
@@ -690,17 +750,148 @@ test('removing a person keeps history, closes requests, frees their activity pla
 test('two owners both receive final requests, and a removed manager leaves no rights behind',t=>{
   const {db,workspace:w}=fixture(t)
   assert.equal(w.appointDeputy('owner',data({team:1,accountId:'employee'})),undefined)
-  assert.equal(w.setDeputyApproval('manager',data({team:1,accountId:'employee',enabled:'1'})),undefined)
+  assert.equal(w.setApproval('owner',data({team:1,accountId:'manager',enabled:1})),undefined)
+  assert.equal(w.setDeputyApproval('manager',data({team:1,accountId:'employee',enabled:1})),undefined)
   assert.ok(w.canDeputyApprove('employee'))
   assert.equal(w.appointOwner('owner',data({accountId:'other'})),undefined)
   assert.equal(w.context('other').role,'owner')
   assert.equal(w.context('other').team,undefined)
   assert.equal(w.submitRequest('employee',w.context('employee'),absence),undefined)
   assert.equal(w.decide('manager',w.context('manager'),data({requestId:1,decision:'forward'})),undefined)
-  for(const id of ['owner','other'])assert.match(w.notifications(id)[0].message,/ממתינה לאישור סופי/)
+  for(const id of ['owner','other'])assert.match(w.notifications(id)[0].message,/ממתינה לאישור הסופי שלך/)
   assert.equal(w.removePerson('other',data({accountId:'manager'})),undefined)
   assert.equal(w.canDeputyApprove('employee'),false)
   assert.equal(db.prepare('SELECT count(*) AS n FROM team_permissions').get().n,0)
   assert.equal(w.releaseOwner('other',data({accountId:'owner'})),undefined)
   assert.match(w.releaseOwner('other',data({accountId:'other'})),/לפחות מנהל ראשי אחד/)
+})
+
+test('each main manager can lead a team, and keeps leading it after giving up the role',t=>{
+  const {db,workspace:w}=fixture(t)
+  assert.equal(w.createTeam(data({name:'Office',lead:'1'}),'owner'),undefined)
+  assert.equal(w.appointOwner('owner',data({accountId:'other'})),undefined)
+  assert.equal(w.createTeam(data({name:'Yard',lead:'1'}),'other'),undefined)
+  const [office,yard]=['owner','other'].map(id=>w.context(id).team.team_id)
+  assert.deepEqual(w.ownerLed().map(p=>[p.id,p.led_team]).sort(),[['other',yard],['owner',office]])
+  db.exec(`INSERT INTO accounts VALUES ('clerk','clerk@example.test','clerk','Sample','',''); INSERT INTO account_memberships VALUES ('clerk',${office},'employee')`)
+  const request=date=>w.submitRequest('clerk',w.context('clerk'),data({start:date,end:date,reason:'Synthetic'}))
+  const approve=(id,requestId)=>w.decide(id,w.context(id),data({requestId,decision:'approve'}))
+  // Such a team needs one decision, by the main manager who leads it.
+  assert.equal(request('2090-05-01'),undefined)
+  assert.notEqual(approve('other',1),undefined)
+  assert.equal(approve('owner',1),undefined)
+  assert.equal(w.requests('clerk',w.context('clerk'))[0].status,'approved')
+
+  assert.equal(w.releaseOwner('other',data({accountId:'owner'})),undefined)
+  assert.deepEqual([w.context('owner').role,w.context('owner').team.team_id],['manager',office])
+  assert.equal(request('2090-05-03'),undefined)
+  assert.notEqual(approve('other',2),undefined)
+  assert.equal(w.decide('owner',w.context('owner'),data({requestId:2,decision:'forward'})),undefined)
+  assert.deepEqual(w.waitingFor(w.requests('clerk',w.context('clerk'))[0]).map(p=>p.first_name),['other'])
+
+  // One main manager can take a team from another, who does not become its employee.
+  assert.equal(w.appointOwner('other',data({accountId:'manager'})),undefined)
+  assert.equal(w.appointManager('manager',data({team:yard,accountId:'manager',previousManager:'other'})),undefined)
+  assert.equal(w.context('other').team,undefined)
+  assert.equal(w.context('manager').team.team_id,yard)
+  db.exec("INSERT INTO assistant_keys(account_id,token_hash,label,may_prepare,expires_at) VALUES ('owner','synthetic','Claude',0,1)")
+  assert.equal(w.removePerson('manager',data({accountId:'owner'})),undefined)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM assistant_keys').get().n,0)
+})
+
+test('the main manager can manage one team directly and still manage every other team',t=>{
+  const {db,workspace:w}=fixture(t)
+  const person=(id,team)=>db.exec(`INSERT INTO accounts VALUES ('${id}','${id}@example.test','${id}','Sample','',''); INSERT INTO account_memberships VALUES ('${id}',${team},'employee')`)
+  assert.match(w.createTeam(data({name:'Office',lead:'1'}),'manager'),/רק המנהל הראשי/)
+  assert.equal(w.createTeam(data({name:'Office',lead:'1'}),'owner'),undefined)
+  assert.match(w.createTeam(data({name:'Second office',lead:'1'}),'owner'),/כבר יש צוות/)
+  assert.equal(w.teams().length,3)
+  const own=w.context('owner').team.team_id
+  assert.equal(w.context('owner').role,'owner')
+  for(const id of ['aide','clerk'])person(id,own)
+
+  // The main manager is not put on shifts, even when nobody else is in the team.
+  const day='2090-04-10'
+  for(const team of [own,1])assert.equal(w.createTask('owner',w.context('owner'),data({team,title:'Desk '+team,mode:'daily',start:day,end:day,fromTime:'08:00',toTime:'12:00',headcount:1,durationMode:'preferred',shiftHours:4})),undefined)
+  const shifts=w.savedShifts(w.context('owner'))
+  assert.deepEqual(new Set(shifts.map(shift=>shift.task.team_id)),new Set([own,1]))
+  assert.ok(shifts.every(shift=>shift.people.length===1&&shift.people[0].id!=='owner'))
+  const totals=workloadTotals(w,{id:'owner'},w.context('owner'),day,day,{id:own})
+  assert.deepEqual(totals.entries.map(entry=>entry.person.id).sort(),['aide','clerk'])
+
+  // Requests in this team need one decision. Other teams keep both steps.
+  const request=(id,date)=>w.submitRequest(id,w.context(id),data({start:date,end:date,reason:'Synthetic'}))
+  const decide=(id,requestId,decision)=>w.decide(id,w.context(id),data({requestId,decision}))
+  assert.equal(request('clerk','2090-05-01'),undefined)
+  assert.match(w.notifications('owner')[0].message,/clerk Sample.*ממתינה להחלטה שלך/)
+  assert.equal(decide('owner',1,'approve'),undefined)
+  assert.equal(w.requests('clerk',w.context('clerk'))[0].status,'approved')
+  assert.equal(request('employee','2090-05-01'),undefined)
+  assert.notEqual(decide('owner',2,'approve'),undefined)
+  assert.equal(w.requests('owner',w.context('owner')).some(r=>r.id===2),false)
+  assert.equal(decide('manager',2,'forward'),undefined)
+  assert.equal(decide('owner',2,'approve'),undefined)
+
+  // The deputy works as in any team and is limited to it.
+  assert.equal(w.appointDeputy('owner',data({team:own,accountId:'aide'})),undefined)
+  assert.notEqual(w.setPermissions('owner',data({team:own,target:'manager',accountId:'owner'})),undefined)
+  const rights=data({team:own,target:'deputy',accountId:'aide'})
+  for(const right of ['approve','reject','createEvent'])rights.append('right',right)
+  assert.equal(w.setPermissions('owner',rights),undefined)
+  assert.equal(request('clerk','2090-05-03'),undefined)
+  assert.equal(request('employee','2090-05-03'),undefined)
+  const before=w.notifications('owner').length
+  assert.equal(decide('aide',3,'approve'),undefined)
+  assert.equal(w.notifications('owner').length,before+1)
+  assert.notEqual(decide('aide',4,'approve'),undefined)
+  assert.equal(request('aide','2090-05-05'),undefined)
+  assert.notEqual(decide('aide',5,'approve'),undefined)
+  assert.equal(decide('owner',5,'reject'),undefined)
+
+  // An invitation from the deputy reaches the main manager once.
+  const event={team:own,start:'2090-06-01',end:'2090-06-01',title:'Briefing',fromTime:'10:00',toTime:'11:00',audience:'selected',participant:'clerk',inviteOwner:'owner',needed:2}
+  assert.equal(w.createEvent('aide',w.context('aide'),data(event)),undefined)
+  assert.equal(w.notifications('owner').filter(item=>item.message.includes('Briefing')).length,1)
+  assert.equal(w.replyToInvite('owner',data({eventId:1,answer:'accepted'})),undefined)
+  assert.equal(w.notifications('owner').filter(item=>item.message.startsWith('זימון')).length,1)
+  assert.match(w.createEvent('owner',w.context('owner'),data({...event,start:'2090-06-02',end:'2090-06-02',send:'1',needed:1})),/בניהולך/)
+
+  // Handing the team over does not turn the main manager into an employee of it.
+  assert.equal(w.appointManager('owner',data({team:own,accountId:'clerk',previousManager:'owner'})),undefined)
+  assert.equal(w.context('owner').team,undefined)
+  assert.equal(w.context('owner').role,'owner')
+  assert.deepEqual(w.context('aide').rights,[])
+  assert.equal(w.appointManager('owner',data({team:own,accountId:'owner',previousManager:'clerk'})),undefined)
+  assert.equal(w.context('clerk').role,'employee')
+  assert.match(w.appointManager('owner',data({team:2,accountId:'owner',previousManager:'other'})),/צוות אחד/)
+  assert.match(w.archiveTeam('owner',data({teamId:own})),/עדיין יש בו אנשים/)
+  for(const id of ['aide','clerk'])assert.equal(w.changeMembership('owner',data({accountId:id,team:1,role:'employee',previousTeam:own,previousRole:'employee'}),true),undefined)
+  assert.equal(w.archiveTeam('owner',data({teamId:own})),undefined)
+  assert.equal(w.context('owner').team,undefined)
+})
+
+test('the history says what each person did, and an open request names who it waits for',t=>{
+  const {workspace:w}=fixture(t)
+  const manager=w.context('manager'),owner=w.context('owner')
+  const steps=()=>requestSteps(w.history(1)).map(step=>step.text)
+  const waiting=()=>w.waitingFor(w.requests('employee',w.context('employee'))[0])
+  w.submitRequest('employee',w.context('employee'),absence)
+  assert.deepEqual(waiting().map(p=>p.first_name),['manager'])
+  // The main manager cannot decide before the team manager has.
+  assert.ok(w.decide('owner',owner,data({requestId:1,decision:'approve'})))
+  assert.ok(w.decide('owner',owner,data({requestId:1,decision:'reject'})))
+  assert.equal(w.decide('manager',manager,data({requestId:1,decision:'forward'})),undefined)
+  assert.deepEqual(waiting().map(p=>p.first_name),['owner'])
+  // The team manager's part is over once the request was passed on.
+  assert.ok(w.decide('manager',manager,data({requestId:1,decision:'approve'})))
+  assert.ok(w.decide('manager',manager,data({requestId:1,decision:'reject'})))
+  assert.equal(w.decide('owner',owner,data({requestId:1,decision:'approve'})),undefined)
+  assert.equal(waiting(),null)
+  assert.deepEqual(steps(),['הוגשה על ידי employee Sample · יציאה 05.04.2090 בשעה 00:00, חזרה 07.04.2090 בשעה 00:00','הומלצה לאישור על ידי manager Sample והועברה לאישור סופי','אושרה סופית על ידי owner Sample'])
+})
+
+test('a team average counts everyone who can be assigned and keeps sleep standby apart',()=>{
+  const member=(hours,standby=0,eventHours=0,assignable=true)=>({hours,standby,eventHours,assignable})
+  assert.deepEqual(teamLoad([member(30,12),member(18,0,6),member(0),member(100,0,100,false)]),
+    {people:3,average:16,tasks:10,standby:4,events:2,low:0,high:30})
 })

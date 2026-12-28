@@ -1,11 +1,13 @@
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from './sqlite.mjs'
 
 export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-accounts.sqlite') {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;')
+  // Views that ignore owners list a notice twice for an owner who also manages a team.
   // Earlier views hid activity notices after a promotion or a transfer, and had no shift notices.
   if(db.prepare(`SELECT 1 FROM sqlite_master WHERE name='workspace_notices' AND sql LIKE '%m.role=''employee''%'
-    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'`).get())
+    OR name='all_workspace_notices' AND sql NOT LIKE '%shift_notices%'
+    OR name='workspace_notices' AND sql NOT LIKE '%workspace_owner%'`).get())
     db.exec('BEGIN IMMEDIATE; DROP VIEW IF EXISTS all_workspace_notices; DROP VIEW IF EXISTS workspace_notices; COMMIT;')
   // Earlier databases allowed a single owner. The views that read the table are created again below.
   if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='workspace_owner' AND sql LIKE '%singleton%'").get())
@@ -21,7 +23,9 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       DROP TABLE single_owner;
       COMMIT;
     `)
+  // One commit for the whole structure. On a slow disk, a commit for each table keeps the first start waiting for seconds.
   db.exec(`
+    BEGIN;
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, first_name TEXT NOT NULL,
       last_name TEXT NOT NULL, salt TEXT NOT NULL, verifier TEXT NOT NULL
@@ -81,6 +85,17 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES account_requests(id),
       actor_id TEXT NOT NULL REFERENCES accounts(id), action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    -- Why a request was rejected, or an approved leave cancelled, when the manager chose to say so.
+    CREATE TABLE IF NOT EXISTS account_request_rejections (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), reason TEXT NOT NULL
+    );
+    -- The exact times of a request. Requests from before this table cover whole days.
+    -- returns_at says T24:00 for a return at midnight, so its date is always the request's end_date.
+    CREATE TABLE IF NOT EXISTS account_request_times (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id),
+      leaves_at TEXT NOT NULL, returns_at TEXT NOT NULL, asked_from TEXT NOT NULL, asked_until TEXT NOT NULL,
+      CHECK(leaves_at<returns_at)
+    );
     CREATE TABLE IF NOT EXISTS account_notifications (
       id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
       request_id INTEGER NOT NULL REFERENCES account_requests(id), message TEXT NOT NULL,
@@ -102,6 +117,32 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       rotation_target INTEGER CHECK(rotation_target BETWEEN 1 AND 100),
       max_shift_minutes INTEGER NOT NULL CHECK(max_shift_minutes BETWEEN 60 AND 480)
+    );
+    CREATE TABLE IF NOT EXISTS account_task_ceilings (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      minutes INTEGER NOT NULL CHECK(minutes BETWEEN 60 AND 480)
+    );
+    CREATE TABLE IF NOT EXISTS account_task_standby (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      follows_task_id INTEGER REFERENCES account_tasks(id) ON DELETE SET NULL CHECK(follows_task_id<>task_id)
+    );
+    -- Standby in which people may sleep. Its hours are assigned hours, but not active duty.
+    CREATE TABLE IF NOT EXISTS account_task_sleep (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
+    );
+    -- What the saved plan of a team was made from. The same input keeps the same plan.
+    CREATE TABLE IF NOT EXISTS team_plan_inputs (team_id INTEGER PRIMARY KEY, digest TEXT NOT NULL);
+    -- The upcoming shifts of a team right before and right after a leave was approved, with the inputs of the plan after it.
+    -- If the leave is cancelled and nothing else changed, the shifts from before the approval come back.
+    CREATE TABLE IF NOT EXISTS leave_plans (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), team_id INTEGER NOT NULL,
+      digest TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL
+    );
+    -- How long people may stay on duty through a rotation, standby included, and how long they are fully off after it.
+    -- Kept with the first task of the rotation. Without a value the default limit applies.
+    CREATE TABLE IF NOT EXISTS account_task_stretch (
+      task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
+      longest_minutes INTEGER CHECK(longest_minutes BETWEEN 60 AND 1440), off_minutes INTEGER CHECK(off_minutes BETWEEN 60 AND 1440)
     );
     CREATE TABLE IF NOT EXISTS account_task_full_attendance (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE
@@ -128,6 +169,41 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS shift_changes_by_shift ON shift_changes(task_id,starts,stops);
+    -- What a commander decided about a limit that the plan had to pass: "exception_approvals" keeps it as planned, and
+    -- "shift_refusals" takes the person off a shift, whose place then waits for someone else.
+    CREATE TABLE IF NOT EXISTS exception_approvals (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+      starts INTEGER NOT NULL, stops INTEGER NOT NULL, length INTEGER NOT NULL,
+      actor_id TEXT REFERENCES accounts(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS exception_approvals_person ON exception_approvals(account_id);
+    CREATE TABLE IF NOT EXISTS shift_refusals (
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      task_id INTEGER NOT NULL REFERENCES account_tasks(id) ON DELETE CASCADE,
+      starts INTEGER NOT NULL, stops INTEGER NOT NULL, actor_id TEXT REFERENCES accounts(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(task_id,starts,stops,account_id)
+    );
+    -- Someone who suddenly cannot come, registered by a commander. For planning it is the same as an approved leave.
+    CREATE TABLE IF NOT EXISTS urgent_absences (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      leaves_at TEXT NOT NULL, returns_at TEXT NOT NULL, actor_id TEXT REFERENCES accounts(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, cancelled_at TEXT, CHECK(leaves_at<returns_at)
+    );
+    CREATE INDEX IF NOT EXISTS urgent_absences_person ON urgent_absences(account_id,returns_at);
+    -- Keys that connect an AI assistant to one account. Only their hashes are kept.
+    CREATE TABLE IF NOT EXISTS assistant_keys (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, token_hash TEXT UNIQUE NOT NULL,
+      label TEXT NOT NULL, may_prepare INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_used_at TEXT
+    );
+    -- Changes that an assistant prepared. Nothing happens until the same person approves them on the site.
+    CREATE TABLE IF NOT EXISTS assistant_changes (
+      id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      action TEXT NOT NULL, fields TEXT NOT NULL, title TEXT NOT NULL, effect TEXT NOT NULL, digest TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected','withdrawn')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, expires_at INTEGER NOT NULL, decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS assistant_changes_person ON assistant_changes(account_id,state);
     CREATE TABLE IF NOT EXISTS account_task_intervals (
       task_id INTEGER PRIMARY KEY REFERENCES account_tasks(id) ON DELETE CASCADE,
       start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK(start_at<end_at)
@@ -202,7 +278,8 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN account_memberships m ON m.account_id=n.account_id
         LEFT JOIN event_participants p ON p.event_id=n.event_id AND p.account_id=n.account_id
         LEFT JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id
-        WHERE m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted';
+        WHERE m.account_id NOT IN (SELECT account_id FROM workspace_owner)
+          AND (m.team_id=e.team_id OR p.account_id IS NOT NULL AND COALESCE(r.status,'accepted')='accepted');
     CREATE VIEW IF NOT EXISTS all_workspace_notices AS
       SELECT * FROM workspace_notices
       UNION ALL SELECT account_id,message,created_at,read_at,id,event_date FROM shift_notices
@@ -215,6 +292,7 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
         JOIN workspace_owner o ON o.account_id=n.account_id
         JOIN event_replies r ON r.event_id=n.event_id AND r.account_id=n.account_id;
     CREATE INDEX IF NOT EXISTS account_events_by_team ON account_events(team_id,start_at,end_at);
+    COMMIT;
   `)
   if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='leave_approvers'").get()){
     db.exec(`
