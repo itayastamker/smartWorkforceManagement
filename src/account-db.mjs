@@ -62,7 +62,7 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
       id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES account_requests(id),
       actor_id TEXT NOT NULL REFERENCES accounts(id), action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
-    -- Why a request was rejected, when the manager chose to say so.
+    -- Why a request was rejected, or an approved leave cancelled, when the manager chose to say so.
     CREATE TABLE IF NOT EXISTS account_request_rejections (
       request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), reason TEXT NOT NULL
     );
@@ -109,6 +109,12 @@ export function openAccountDatabase(path = process.env.ACCOUNT_DB || 'workforce-
     );
     -- What the saved plan of a team was made from. The same input keeps the same plan.
     CREATE TABLE IF NOT EXISTS team_plan_inputs (team_id INTEGER PRIMARY KEY, digest TEXT NOT NULL);
+    -- The upcoming shifts of a team right before and right after a leave was approved, with the inputs of the plan after it.
+    -- If the leave is cancelled and nothing else changed, the shifts from before the approval come back.
+    CREATE TABLE IF NOT EXISTS leave_plans (
+      request_id INTEGER PRIMARY KEY REFERENCES account_requests(id), team_id INTEGER NOT NULL,
+      digest TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL
+    );
     -- How long people may stay on duty through a rotation, standby included, and how long they are fully off after it.
     -- Kept with the first task of the rotation. Without a value the default limit applies.
     CREATE TABLE IF NOT EXISTS account_task_stretch (

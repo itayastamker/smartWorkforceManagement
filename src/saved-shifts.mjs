@@ -182,9 +182,9 @@ export function savedShifts(db,workspace,clock) {
     }
     return digests
   }
-  function keptShifts(tasks,people) {
+  function keptShifts(tasks,people,rows=db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(now())) {
     const byTask=new Map(tasks.map(task=>[task.id,task])),byId=new Map(people.map(person=>[person.id,person]))
-    return db.prepare('SELECT * FROM saved_shifts WHERE starts>?').all(now()).map(parse).filter(row=>byTask.has(row.task_id)).map(row=>({
+    return rows.map(parse).filter(row=>byTask.has(row.task_id)).map(row=>({
       task:byTask.get(row.task_id),date:row.date,start:row.starts,stop:row.stops,night:nightMs(row.starts,row.stops),required:row.required,
       missing:row.missing,excused:row.excused,pinned:row.manual?row.people.filter(id=>byId.has(id)):false,people:row.people.map(id=>byId.get(id)).filter(Boolean)}))
   }
@@ -326,6 +326,36 @@ export function savedShifts(db,workspace,clock) {
     return good===planned?planned:good.sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
 
+  const upcoming=team=>db.prepare('SELECT * FROM saved_shifts WHERE team_id=? AND starts>? ORDER BY starts,task_id,stops').all(team,now())
+  // Saves the plan of an approved leave, and keeps what the team had before it for as long as the leave can be cancelled.
+  function syncLeave(actor,request,team) {
+    const before=upcoming(team)
+    sync(actor,'leave')
+    db.prepare('DELETE FROM leave_plans WHERE request_id IN (SELECT id FROM account_requests WHERE end_date<?)').run(stamp(now()).slice(0,10))
+    const digest=savedDigests.all().find(row=>row.team_id===team)?.digest
+    if(digest)db.prepare('INSERT OR REPLACE INTO leave_plans VALUES (?,?,?,?,?)').run(request,team,digest,JSON.stringify(before),JSON.stringify(upcoming(team)))
+  }
+  // The shifts from before the approval, or null when something else changed since and they no longer fit.
+  // Call after the leave was taken back and before the new plan is saved.
+  function beforeLeave(request) {
+    const note=db.prepare('SELECT * FROM leave_plans WHERE request_id=?').get(request)
+    if(!note||savedDigests.all().find(row=>row.team_id===note.team_id)?.digest!==note.digest)return null
+    const moment=now(),[before,after]=[note.before,note.after].map(rows=>JSON.parse(rows)),ahead=rows=>rows.filter(row=>row.starts>moment)
+    const text=rows=>JSON.stringify(rows.map(row=>[row.task_id,row.starts,row.stops,row.people,row.missing,row.manual]))
+    if(text(ahead(after))!==text(upcoming(note.team_id)))return null
+    // A shift under way must end where it would have ended before, or hours would be left out or covered twice.
+    const running=rows=>JSON.stringify(rows.filter(row=>row.starts<=moment&&row.stops>moment).map(keyOf))
+    if(running(before)!==running(after))return null
+    const tasks=workspace.tasks(everything).filter(task=>task.team_id===note.team_id)
+    const planned=[...plan(undefined,null,null,null,note.team_id).filter(shift=>shift.task.team_id!==note.team_id),...keptShifts(tasks,workspace.roster(everything),ahead(before))]
+      .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
+    return problemsIn(planned).some(problem=>problem.team===note.team_id)?null:planned
+  }
+  function syncReturn(actor,request) {
+    sync(actor,'leave',beforeLeave(request)||plan())
+    db.prepare('DELETE FROM leave_plans WHERE request_id=?').run(request)
+  }
+
   // The stretches on duty of everyone in the teams whose rotation limits them, one-off activities included.
   function stretches(context,{team=null,from='0001-01-01',end='9999-12-31',after=null}={}) {
     const begin=Date.parse(from+'T00:00Z'),finish=Date.parse(end+'T00:00Z')+dayMs,result=new Map()
@@ -463,5 +493,5 @@ export function savedShifts(db,workspace,clock) {
   const needsImport=()=>!db.prepare('SELECT 1 FROM saved_shifts LIMIT 1').get()
   // A database from before this was kept in its present form: its saved plan counts as made from what is there now.
   const inputsKnown=()=>Boolean(db.prepare("SELECT 1 FROM team_plan_inputs WHERE digest LIKE '%:%' LIMIT 1").get())
-  return {prepared,collectPlans,withPlans,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,compare,list,correct,changes,taken,needsImport}
+  return {prepared,collectPlans,withPlans,latestPlan:()=>latest,stateOf,rememberInputs,inputsKnown,outdated,stretches,passedLimits,plan,replanned,openPlaces,explainGaps,sync,syncLeave,syncReturn,compare,list,correct,changes,taken,needsImport}
 }

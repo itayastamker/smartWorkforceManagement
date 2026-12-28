@@ -1380,7 +1380,7 @@ export function accountWorkspace(db,clock=Date.now) {
         if(next==='final')notify([owner.get()?.account_id],id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) הומלצה לאישור על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך. סיבת הבקשה: ${pending.reason}.`)
         if(next!=='approved')return
         const compared=compareTeam({...pending,...span})
-        shifts.sync(id,'leave')
+        shifts.syncLeave(id,request,membership.get(updated.account_id)?.team_id??updated.team_id)
         // The schedule may have changed since the page was opened, so what counts is the plan that is saved now.
         const effect=compared()
         if(effect.token&&data.get('confirmed')!==effect.token){
@@ -1392,26 +1392,41 @@ export function accountWorkspace(db,clock=Date.now) {
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) ${step}.${deputy?' האישור ניתן על ידי סגן הצוות.':''}${later} סיבת הבקשה: ${pending.reason}. ${effect.replacements}`)
       })
     },
+    // An approved leave that is not over can be cancelled by the commander of the team or by the main manager.
+    mayCancel(context,r) {
+      return !r.cancelled&&r.status==='approved'&&r.returns_at>moment()&&r.account_id!==context.accountId&&
+        ['owner','manager'].includes(context.role)&&rights.read(context.accountId).includes('reject')
+    },
     cancelRequest(id,data) {
-      const request=Number(data.get('requestId'))
+      const request=Number(data.get('requestId')),why=data.get('why')?.trim()||''
       if(!Number.isSafeInteger(request))return 'בקשה לא תקינה.'
-      return reschedule(id,'leave',()=>{
-        const row=db.prepare(`SELECT r.team_id,r.status,${leavesAt} AS leaves_at,${returnsAt} AS returns_at FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id WHERE r.id=? AND r.account_id=? AND r.status IN ('review','final','approved')`).get(request,id)
-        const now=moment()
-        if(row?.status==='approved'&&row.leaves_at<now&&!db.prepare('SELECT 1 FROM account_request_cancellations WHERE request_id=?').get(request)){
-          if(row.returns_at<=now)return 'ההיעדרות כבר הסתיימה ונשמרת כפי שהייתה.'
+      if(why.length>300)return 'סיבת הביטול יכולה לכלול עד 300 תווים.'
+      return atomic(()=>{
+        const context=this.context(id),row=this.requests(id,context).find(r=>r.id===request),now=moment()
+        const own=row?.account_id===id,refused='הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
+        if(!row||row.cancelled||!['review','final','approved'].includes(row.status))return refused
+        const started=row.status==='approved'&&row.leaves_at<now
+        if(started&&row.returns_at<=now)return 'ההיעדרות כבר הסתיימה ונשמרת כפי שהייתה.'
+        if(!own&&!this.mayCancel(context,row))return refused
+        const who=row.account_id,by=own?'':` על ידי ${nameOf(id)}`,because=!own&&why?` סיבה: ${why}`:''
+        const managers=[managerFor.get(membership.get(who)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id].filter(other=>other!==who)
+        if(started){
           // The time already spent away stays on record. The person is available again from now.
           const returns_at=closing(now)
           db.prepare('UPDATE account_requests SET end_date=? WHERE id=?').run(returns_at.slice(0,10),request)
           saveTimes(request,row,{leaves_at:row.leaves_at,returns_at})
           log.run(request,id,'shortened')
-          notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,owner.get()?.account_id],id,request,`${nameOf(id)}: חזרה מוקדמת מהיעדרות, ב־${readableStamp(now)}.`)
-          return
+          if(!own)notify([who],id,request,`היציאה שלך הסתיימה${by}, ב־${readableStamp(now)}. מעכשיו אפשר לשבץ אותך.${because}`)
+          notify(managers,id,request,own?`${nameOf(who)}: חזרה מוקדמת מהיעדרות, ב־${readableStamp(now)}.`:`${nameOf(who)}: היציאה הסתיימה${by}, ב־${readableStamp(now)}.${because}`)
+        }else{
+          db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?)').run(request)
+          log.run(request,id,'cancelled')
+          if(!own&&why)db.prepare('INSERT INTO account_request_rejections VALUES (?,?)').run(request,why)
+          const dates=leaveOf(row.leaves_at,row.returns_at)
+          if(!own)notify([who],id,request,`היציאה שלך (${dates}) בוטלה${by}.${because}`)
+          notify(managers,id,request,`${nameOf(who)}: בקשת ההיעדרות (${dates}) בוטלה${by}.${because}`)
         }
-        if(!row||!db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?) ON CONFLICT DO NOTHING').run(request).changes)
-          return 'הבקשה כבר השתנתה או שאין הרשאה לבטל אותה.'
-        log.run(request,id,'cancelled')
-        notify([managerFor.get(membership.get(id)?.team_id??row.team_id)?.account_id,row.status!=='review'&&owner.get()?.account_id],id,request,`${nameOf(id)}: בקשת ההיעדרות (${leaveOf(row.leaves_at,row.returns_at)}) בוטלה.`)
+        shifts.syncReturn(id,request)
       })
     }
   }

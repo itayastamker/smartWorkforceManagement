@@ -149,6 +149,18 @@ test('sign-up, invitation, leave approval and notices work through real browser 
   await manager.locator('.request-past>summary',{hasText:/מאושרות.* · 2$/}).click()
   await manager.locator('article.request .status.approved').nth(1).waitFor()
 
+  // The commander takes one of them back, and sees the shifts that the person has again.
+  const approved=manager.locator('article.request',{has:manager.locator('.status.approved')}).filter({hasText:'יום יציאה'})
+  await approved.locator('.request-row').click()
+  await approved.locator('.cancel-leave summary').click()
+  await approved.locator('[name=why]').fill('היציאה נדחתה')
+  await approved.locator('.cancel-leave button').click()
+  await manager.waitForURL(/done=cancelled/)
+  const taken=manager.locator('article.request',{has:manager.locator('[role=status]')})
+  assert.match(await taken.innerText(),/היציאה בוטלה והלוח עודכן[^]*כוננות כללית[^]*סיבת הביטול: היציאה נדחתה/)
+  await employee.goto(origin+'/notifications')
+  assert.match(await employee.textContent('main'),/היציאה שלך .* בוטלה על ידי .* סיבה: היציאה נדחתה/)
+
   // Taking someone off a shift for an urgent activity needs an explicit approval of the replacement.
   const tomorrow=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jerusalem'}).format(Date.now()+86400000)
   await owner.goto(origin+'/events')
