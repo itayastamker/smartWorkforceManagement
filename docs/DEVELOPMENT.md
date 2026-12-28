@@ -12,13 +12,27 @@ Run `node --test tests/*.test.mjs` for the workspace, HTTP and demo tests.
 
 The browser tests submit real forms in Chromium. Run `npm install --no-save --no-package-lock playwright@1.63.0` and `npx playwright install chromium` once, then `node --test tests/browser/*.test.mjs`.
 
-The server handles authentication, team access, requests, shifts and workload reports. It requires a Node.js runtime and persistent SQLite storage. GitHub Pages cannot run it.
+The server handles authentication, team access, requests, shifts and workload reports. It requires a Node.js runtime and persistent SQLite storage. GitHub Pages cannot run it, and shows the playground below instead.
 
 ## Demo
 
 `node demo.mjs` builds a new database in a temporary folder with `src/demo-data.mjs`, starts the regular server on it at port 3020 (or the next free port) and deletes the folder when it stops. It never opens `workforce-accounts.sqlite`. The accounts in `src/demo-accounts.mjs` exist only there, and `ACCOUNT_DEMO` cannot be combined with the pilot or with hosting.
 
 In GitHub Codespaces, `.devcontainer/devcontainer.json` starts the same command. The server then also accepts the address that Codespaces gives to the demo port.
+
+## Playground in the browser
+
+`playground/` packs the server, the demo data and SQLite into one HTML page. The server runs in a worker of the visitor's browser and the database is in its memory, so there is nothing to host and visitors never meet. `src/` is used as it is. `playground/node/` replaces the few parts of Node.js that it needs, `playground/shell.mjs` shows the pages in a frame and passes links and forms to the worker, and `ACCOUNT_ASSISTANT=0` hides the AI assistant, which needs an address to connect to.
+
+```
+cd playground
+npm ci
+npm run build
+```
+
+Then open `playground/dist/index.html`. The packages are used only for this build. The page's own policy blocks every request to any address.
+
+With Playwright installed as above, `node --test playground/playground.test.mjs` uses the page as a visitor would. CI does it in the engines of Chrome, Safari and Firefox, and a push to main publishes the page to GitHub Pages.
 
 ## Isolated pilot
 

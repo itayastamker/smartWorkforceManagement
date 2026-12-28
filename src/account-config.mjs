@@ -17,5 +17,7 @@ export function accountConfig(env) {
   // GitHub Codespaces shows the demo at an address of its own, which only the person who opened it can reach.
   const forwarded = demo && env.CODESPACE_NAME && env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN
     ? `${env.CODESPACE_NAME}-${port}.${env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}` : null
-  return {demo, forwarded, origin, pilotDir, port, host:origin?'0.0.0.0':localHost}
+  // The playground in the browser has no address that an assistant could connect to.
+  const assistant = env.ACCOUNT_ASSISTANT !== '0'
+  return {demo, assistant, forwarded, origin, pilotDir, port, host:origin?'0.0.0.0':localHost}
 }

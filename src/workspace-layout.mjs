@@ -31,6 +31,6 @@ export function renderWorkspaceLayout({view,title,note,content,account,context,a
     <div class="shell workspace-layout"><aside class="workspace-sidebar" id="appNavigation">
       <nav aria-label="ניווט ראשי">${mainLinks.map(link).join('')}
         <button type="button" class="nav-more" popovertarget="nav-more">${icon('more')}<span>עוד</span></button>
-        <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>(id!=='events'||hasEvents(context))&&(id!=='assistant'||isCommander(context))).map(link).join('')}</div></nav>
+        <div class="nav-rest" id="nav-more" popover>${moreLinks.filter(([id])=>(id!=='events'||hasEvents(context))&&(id!=='assistant'||account.assistant&&isCommander(context))).map(link).join('')}</div></nav>
     </aside><main class="workspace-main account-form"><div class="top"><h1>${escapeHtml(title)}</h1>${note?`<p class="today-line">${note}</p>`:''}</div>${content}</main></div>`
 }
