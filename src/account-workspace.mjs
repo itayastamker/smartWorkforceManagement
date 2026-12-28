@@ -1,3 +1,4 @@
+import { openStore } from './data/store.mjs'
 import { teamOrder } from './people-lists.mjs'
 import { PlanRefused } from './plan-check.mjs'
 import { permissions } from './permissions.mjs'
@@ -25,8 +26,6 @@ const timesOf=(start_at,end_at)=>`${readableStamp(start_at)} עד ${readableStam
 const leaveOf=(leaves_at,returns_at)=>`יציאה ${readableStamp(leaves_at)}, חזרה ${readableStamp(returns_at)}`
 // Midnight closes the day before it, so the last day of a request is always the date of its return.
 const closing=stamp=>stamp.endsWith('T00:00')?new Date(Date.parse(stamp+'Z')-86400000).toISOString().slice(0,10)+'T24:00':stamp
-// The times of request r, whose own row of times is x. Requests without one cover whole days.
-const leavesAt="COALESCE(x.leaves_at,r.start_date||'T00:00')",returnsAt="COALESCE(x.returns_at,r.end_date||'T24:00')"
 
 // Says what a person did in each step of a request, not the state the request moved to.
 export function requestSteps(history) {
@@ -123,58 +122,30 @@ export function accountWorkspace(db,clock=Date.now) {
   // The local moment, in the same form as stored activity times. What is already over is a record and never changes.
   const moment=()=>new Date(localNow(clock())).toISOString().slice(0,16)
   const today=()=>moment().slice(0,10)
-  const ownerSeat=db.prepare('SELECT 1 FROM workspace_owner WHERE account_id=?')
-  const isOwner=id=>Boolean(ownerSeat.get(id??null))
-  const ownerIds=()=>db.prepare('SELECT account_id FROM workspace_owner ORDER BY position').all().map(row=>row.account_id)
-  const removal=db.prepare('SELECT 1 FROM account_removals WHERE account_id=? AND restored_at IS NULL')
-  const account=db.prepare("SELECT id,trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?")
+  const store=openStore(db)
+  const isOwner=id=>Boolean(store.people.ownerSeat(id??null))
+  const ownerIds=()=>store.people.ownerIds().map(row=>row.account_id)
   const rights=permissions(db)
-  const deputySeat=db.prepare('SELECT 1 FROM team_deputies WHERE team_id=? AND account_id=?')
-  const membership = db.prepare(`
-    SELECT m.team_id,m.role,t.name AS team_name FROM account_memberships m JOIN account_teams t ON t.id=m.team_id WHERE m.account_id=?
-  `)
-  const requests = db.prepare(`
-    SELECT r.*,c.request_id IS NOT NULL AS cancelled,(SELECT reason FROM account_request_rejections n WHERE n.request_id=r.id) AS rejection,${leavesAt} AS leaves_at,${returnsAt} AS returns_at,a.first_name,a.last_name,t.name AS team_name FROM account_requests r
-      LEFT JOIN account_request_times x ON x.request_id=r.id
-      JOIN accounts a ON a.id=r.account_id JOIN account_teams t ON t.id=r.team_id
-      LEFT JOIN account_memberships current ON current.account_id=r.account_id
-      LEFT JOIN account_request_cancellations c ON c.request_id=r.id
-    WHERE r.account_id=? OR (?='manager' AND r.team_id=? AND current.team_id=r.team_id) OR (?='deputy' AND r.status='review' AND c.request_id IS NULL AND r.team_id=? AND current.team_id=r.team_id AND current.role='employee')
-      -- The main manager sees what a team manager passed on, not what was settled or still waits in a team.
-      OR (?='owner' AND (r.status IN ('final','rejected') OR (SELECT h.action FROM account_request_history h
-        WHERE h.request_id=r.id AND h.action IN ('final','reassigned') ORDER BY h.id DESC LIMIT 1)='final'))
-    ORDER BY r.id DESC
-  `)
-  const managerFor = db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
-  const log = db.prepare('INSERT INTO account_request_history(request_id,actor_id,action) VALUES (?,?,?)')
-  const publish = db.prepare('INSERT INTO account_notifications(account_id,request_id,message) VALUES (?,?,?)')
   // A main manager may also manage one team. In that team no second approval is needed.
-  const ownerLeads=team=>isOwner(managerFor.get(team)?.account_id)
-  const activeTeam=db.prepare('SELECT id FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)')
-  const membershipLog=db.prepare('INSERT INTO account_membership_history(account_id,actor_id,from_team,to_team,from_role,to_role) VALUES (?,?,?,?,?,?)')
+  const ownerLeads=team=>isOwner(store.teams.managerOf(team)?.account_id)
   function notify(recipients,actor,request,message) {
-    for(const id of new Set(recipients))if(id&&id!==actor)publish.run(id,request,message)
+    for(const id of new Set(recipients))if(id&&id!==actor)store.notices.aboutRequest(id,request,message)
   }
   // Keeps what was asked for, also for a request that had no exact times until now.
   function saveTimes(request,asked,{leaves_at,returns_at}) {
-    db.prepare(`INSERT INTO account_request_times VALUES (?,?,?,?,?)
-      ON CONFLICT(request_id) DO UPDATE SET leaves_at=excluded.leaves_at,returns_at=excluded.returns_at`)
-      .run(request,leaves_at,returns_at,asked.leaves_at,asked.returns_at)
+    store.requests.saveTimes(request,leaves_at,returns_at,asked.leaves_at,asked.returns_at)
   }
-  const alert=db.prepare('INSERT INTO activity_alerts(account_id,team_id,message) VALUES (?,?,?)')
   function announce(event,cancelled=false){
     const message=(cancelled?'ביטול זימון':'זימון')+' · '+event.title+' · '+timesOf(event.start_at,event.end_at)
-    db.prepare(`INSERT INTO event_notices(account_id,event_id,message)
-      SELECT r.account_id,r.event_id,? FROM event_replies r JOIN workspace_owner o ON o.account_id=r.account_id
-      WHERE r.event_id=? AND r.status<>'declined'`).run(message,event.id)
-    db.prepare("INSERT INTO event_notices(account_id,event_id,message) SELECT m.account_id,?,? FROM account_memberships m JOIN event_participants p ON p.account_id=m.account_id LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE m.account_id NOT IN (SELECT account_id FROM workspace_owner) AND p.event_id=? AND (COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND m.team_id=?)").run(event.id,message,event.id,event.team_id)
+    store.notices.tellInvitedOwners(message,event.id)
+    store.notices.tellInvitedMembers(event.id,message,event.id,event.team_id)
   }
   // While a change that someone approved in advance is made, this compares it with what they were shown.
   let watching=null
-  const shiftRows=()=>db.prepare('SELECT team_id,task_id,title,starts,stops,missing,people FROM saved_shifts ORDER BY starts,task_id,stops').all()
+  const shiftRows=()=>store.shifts.savedRows()
     .map(row=>({...row,people:JSON.parse(row.people)}))
   function atomic(callback) {
-    db.exec('BEGIN IMMEDIATE')
+    store.begin()
     try {
       const rows=watching&&shiftRows(),before=limitBreaks(workspace,{role:'owner'}),result=callback()
       if(watching&&typeof result!=='string'){
@@ -182,11 +153,11 @@ export function accountWorkspace(db,clock=Date.now) {
         if(refused)throw new Unconfirmed(refused)
       }
       warnOfBreaks(newsSince(before))
-      db.exec('COMMIT')
+      store.commit()
       return result
     }
     catch(error){
-      db.exec('ROLLBACK')
+      store.rollback()
       if(error instanceof PlanRefused||error instanceof Unconfirmed)return error.effect||error.message
       throw error
     }
@@ -200,18 +171,15 @@ export function accountWorkspace(db,clock=Date.now) {
   // Tells the commander of a team as soon as a change makes someone pass a limit. A team without one is the main manager's.
   function warnOfBreaks(breaks) {
     for(const [team,items] of Map.groupBy(breaks,({person})=>person.team_id)){
-      const lead=managerFor.get(team)?.account_id
-      for(const recipient of lead?[lead]:ownerIds())alert.run(recipient,team,`חריגה בעומס מחכה להחלטה שלך · ${items.slice(0,3).map(breakText).join('; ')}${items.length>3?`; ועוד ${items.length-3}`:''}. אפשר לאשר או לא לאשר במסך חלוקת עומסים.`)
+      const lead=store.teams.managerOf(team)?.account_id
+      for(const recipient of lead?[lead]:ownerIds())store.notices.alert(recipient,team,`חריגה בעומס מחכה להחלטה שלך · ${items.slice(0,3).map(breakText).join('; ')}${items.length>3?`; ועוד ${items.length-3}`:''}. אפשר לאשר או לא לאשר במסך חלוקת עומסים.`)
     }
   }
-  const nameOf=id=>db.prepare("SELECT trim(first_name||' '||last_name) AS name FROM accounts WHERE id=?").get(id).name
-  const approvals=db.prepare(`SELECT p.*,trim(a.first_name||' '||a.last_name) AS by FROM exception_approvals p
-    LEFT JOIN accounts a ON a.id=p.actor_id WHERE p.account_id=? ORDER BY p.id DESC`)
+  const nameOf=id=>store.people.named(id).name
   const outOfDate=()=>new Unconfirmed('הלוח השתנה מאז שההצעה הוצגה, ולכן שום דבר לא נשמר. אפשר לפתוח שוב את החריגה ולבחור מהרשימה המעודכנת.')
   // Changes exactly these places and nothing else. The people in them stay as a manual choice.
   function movePeople(actor,action,moves) {
-    const schedule=shifts.plan(undefined,null,null,null,moves[0].shift.task.team_id),pin=db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
-      ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`)
+    const schedule=shifts.plan(undefined,null,null,null,moves[0].shift.task.team_id)
     const roster=new Map(workspace.roster({role:'owner'}).map(person=>[person.id,person]))
     for(const {shift,out,in:other} of moves){
       const planned=schedule.find(item=>slotKey(item)===slotKey(shift))
@@ -219,9 +187,9 @@ export function accountWorkspace(db,clock=Date.now) {
       planned.people=[...planned.people.filter(({id})=>id!==out?.id),...other?[roster.get(other.id)]:[]]
       planned.pinned=planned.people.map(({id})=>id)
       planned.missing=planned.required-planned.people.length
-      pin.run(shift.task.id,shift.start,shift.stop,JSON.stringify(planned.pinned))
+      store.shifts.pin(shift.task.id,shift.start,shift.stop,JSON.stringify(planned.pinned))
       // Planning later must not put someone back into a shift that the commander took them off.
-      if(!other)db.prepare('INSERT OR IGNORE INTO shift_refusals(account_id,task_id,starts,stops,actor_id) VALUES (?,?,?,?,?)').run(out.id,shift.task.id,shift.start,shift.stop,actor)
+      if(!other)store.shifts.refuse(out.id,shift.task.id,shift.start,shift.stop,actor)
     }
     shifts.sync(actor,action,schedule)
     // If the check before saving had to plan anything else, this is no longer what the commander saw.
@@ -230,13 +198,10 @@ export function accountWorkspace(db,clock=Date.now) {
   }
   // Shows what the new activity does to the schedule. The digest ties the approval to exactly these changes.
   function replacementPreview(event,movable){
-    db.exec('SAVEPOINT replacement')
-    let changed
-    try{
-      const answer=db.prepare("UPDATE event_replies SET status='accepted' WHERE event_id=? AND account_id=?")
-      for(const id of movable)answer.run(event.id,id)
-      changed=shifts.compare()
-    }finally{db.exec('ROLLBACK TO replacement; RELEASE replacement')}
+    const changed=store.trial(()=>{
+      for(const id of movable)store.events.acceptFor(event.id,id)
+      return shifts.compare()
+    })
     const rest=8*3600000,from=Date.parse(event.start_at+'Z')-rest,until=Date.parse(event.end_at+'Z')+rest
     const direct=changed.filter(row=>row.starts<until&&row.stops>from&&row.before.some(id=>movable.includes(id)&&!row.after.includes(id)))
     const names=ids=>ids.map(nameOf)
@@ -246,21 +211,19 @@ export function accountWorkspace(db,clock=Date.now) {
         out:names(row.before.filter(id=>!row.after.includes(id))),in:names(row.after.filter(id=>!row.before.includes(id)))}))
     }
   }
-  const ownerLog=db.prepare('INSERT INTO owner_changes(account_id,actor_id,action) VALUES (?,?,?)')
   function release(actor,id) {
-    db.prepare('DELETE FROM workspace_owner WHERE account_id=?').run(id)
-    ownerLog.run(id,actor,'released')
+    store.people.removeOwner(id)
+    store.people.logOwner(id,actor,'released')
   }
   // Undecided requests are closed, because nobody would be able to decide them.
   function leaveTeam(actor,id) {
-    const current=membership.get(id)
-    const open=db.prepare(`INSERT INTO account_request_cancellations(request_id) SELECT id FROM account_requests
-      WHERE account_id=? AND status IN ('review','final') ON CONFLICT DO NOTHING RETURNING request_id`).all(id)
-    for(const {request_id} of open)log.run(request_id,actor,'cancelled')
+    const current=store.teams.membership(id)
+    const open=store.requests.closeOpen(id)
+    for(const {request_id} of open)store.requests.log(request_id,actor,'cancelled')
     if(!current)return
     // A deputy's rights came from the manager who is leaving.
-    if(current.role==='manager')db.prepare('DELETE FROM team_permissions WHERE team_id=?').run(current.team_id)
-    db.prepare('DELETE FROM account_memberships WHERE account_id=?').run(id)
+    if(current.role==='manager')store.teams.clearPermissions(current.team_id)
+    store.teams.leave(id)
   }
   // Nothing is saved until the manager approves the proposed replacements.
   function withPreview(save){
@@ -287,29 +250,24 @@ export function accountWorkspace(db,clock=Date.now) {
   }
   // Plans the schedule as if these requests were approved, reads the result and takes everything back.
   function tryLeaves(actor,requests,read) {
-    db.exec('SAVEPOINT leave_trial')
-    try{
+    return store.trial(()=>{
       const now=moment()
       for(const r of requests){
         const leaves_at=r.leaves_at<now?now:r.leaves_at
-        db.prepare("UPDATE account_requests SET status='approved',start_date=? WHERE id=?").run(leaves_at.slice(0,10),r.id)
+        store.requests.approveFrom(leaves_at.slice(0,10),r.id)
         saveTimes(r.id,r,{leaves_at,returns_at:r.returns_at})
       }
       shifts.sync(actor,'leave',undefined,false)
       return read()
-    }finally{db.exec('ROLLBACK TO leave_trial; RELEASE leave_trial')}
+    })
   }
-  // Requests that wait for a decision, with the team that would have to fill in.
-  const waitingLeaves=db.prepare(`SELECT r.id,r.account_id,r.team_id,r.status,r.start_date,r.end_date,${leavesAt} AS leaves_at,${returnsAt} AS returns_at
-    FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id
-    WHERE r.status IN ('review','final') AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id) ORDER BY leaves_at,r.id`)
-  const openLeaves=()=>waitingLeaves.all()
+  const openLeaves=()=>store.requests.waiting()
   // One whose time is over can only be rejected, so it does not count.
   const besides=request=>openLeaves().filter(r=>r.id!==request.id&&r.team_id===request.team_id&&r.returns_at>moment()&&r.leaves_at<request.returns_at&&r.returns_at>request.leaves_at)
   // Answers that were worked out in advance, by the schedule and the requests they stand for, and the last one shown for a request.
   // "ahead" are answers for the second request of a pair after the first is approved, by the pair they came from.
   const checks=new Map(),shown=new Map(),ahead=new Map()
-  const checkKey=requests=>JSON.stringify([shifts.stateOf(membership.get(requests[0].account_id)?.team_id??requests[0].team_id),
+  const checkKey=requests=>JSON.stringify([shifts.stateOf(store.teams.membership(requests[0].account_id)?.team_id??requests[0].team_id),
     ...(requests.length===2?requests:[...requests].sort((a,b)=>a.id-b.id)).map(r=>[r.id,r.leaves_at,r.returns_at])])
   // Two requests are tried one after the other, the way they are approved. Each approval plans around the one before it,
   // so the order matters, and trying both at once can leave other shifts open. More than two are tried at once, because
@@ -357,7 +315,7 @@ export function accountWorkspace(db,clock=Date.now) {
   }
   // Remembers a team's schedule now. The function it returns says what became worse since then.
   function compareTeam(request) {
-    const team=membership.get(request.account_id)?.team_id??request.team_id
+    const team=store.teams.membership(request.account_id)?.team_id??request.team_id
     const read=()=>workspace.savedShifts({role:'owner'},{team})
     const before=read(),mine=workspace.savedShifts({role:'owner'},{person:request.account_id}).filter(shift=>!shift.locked)
     return ()=>{
@@ -404,9 +362,9 @@ export function accountWorkspace(db,clock=Date.now) {
   // Someone on approved leave cannot take part, so whoever sent the invitation learns about it now.
   function declineInvites({account_id,leaves_at,returns_at}){
     for(const event of workspace.pendingInvites(account_id).filter(event=>event.start_at<returns_at&&event.end_at>leaves_at)){
-      db.prepare("UPDATE event_replies SET status='declined',answered_at=CURRENT_TIMESTAMP WHERE event_id=? AND account_id=?").run(event.id,account_id)
-      db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=? AND read_at IS NULL').run(account_id,event.id)
-      alert.run(event.created_by,event.team_id,'דחיית זימון עקב היעדרות מאושרת · '+nameOf(account_id)+' · '+event.title)
+      store.events.declineFor(event.id,account_id)
+      store.notices.readUnreadEvent(account_id,event.id)
+      store.notices.alert(event.created_by,event.team_id,'דחיית זימון עקב היעדרות מאושרת · '+nameOf(account_id)+' · '+event.title)
     }
   }
   // Save the resulting schedule in the same transaction as the change that caused it.
@@ -417,21 +375,18 @@ export function accountWorkspace(db,clock=Date.now) {
       return error
     })
   }
-  const addCeilings=()=>db.prepare(`INSERT INTO account_task_ceilings SELECT s.task_id,? FROM account_task_staffing s
-    WHERE s.task_id NOT IN (SELECT task_id FROM account_task_ceilings) AND s.task_id NOT IN (SELECT task_id FROM account_task_coverage)
-      AND s.task_id NOT IN (SELECT task_id FROM account_task_full_attendance)`).run(defaultCeilingMinutes).changes
+  const addCeilings=()=>store.tasks.addMissingCeilings(defaultCeilingMinutes).changes
   // The main manager stops managing the team directly, and does not become one of its employees.
   function stepDown(id,team) {
-    db.prepare('DELETE FROM team_permissions WHERE team_id=?').run(team)
-    db.prepare('DELETE FROM account_memberships WHERE account_id=?').run(id)
+    store.teams.clearPermissions(team)
+    store.teams.leave(id)
   }
   const workspace={
     savedShifts:(context,range)=>shifts.list(context,range),
     shiftChanges:shift=>shifts.changes(shift),
     takenShifts:list=>shifts.taken(list),
     // When each person came to the team they are in now, in local time.
-    joinedTeams:()=>new Map(db.prepare(`SELECT account_id,to_team,max(created_at) AS at FROM account_membership_history
-      WHERE to_team IS NOT from_team GROUP BY account_id`).all().map(row=>[row.account_id,{team:row.to_team,at:localNow(Date.parse(row.at.replace(' ','T')+'Z'))}])),
+    joinedTeams:()=>new Map(store.teams.lastJoined().map(row=>[row.account_id,{team:row.to_team,at:localNow(Date.parse(row.at.replace(' ','T')+'Z'))}])),
     openPlaces:()=>shifts.openPlaces(),
     explainGaps:team=>shifts.explainGaps(team),
     // How long people are on duty without a real break, for the teams that this person can see.
@@ -469,28 +424,27 @@ export function accountWorkspace(db,clock=Date.now) {
     appointManager(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
       return reschedule(actor,'roster',()=>{
-        if(!isOwner(actor)||!activeTeam.get(team)||id===null)return 'אין הרשאה למנות מנהל.'
-        const prior=managerFor.get(team)?.account_id||''
+        if(!isOwner(actor)||!store.teams.active(team)||id===null)return 'אין הרשאה למנות מנהל.'
+        const prior=store.teams.managerOf(team)?.account_id||''
         if(prior!==data.get('previousManager'))return 'מנהל המסגרת השתנה. יש לרענן את הדף.'
         if(prior===id)return
-        const member=id&&membership.get(id),self=id===actor
+        const member=id&&store.teams.membership(id),self=id===actor
         if(self&&member)return 'אפשר לנהל ישירות צוות אחד. בטלו קודם את הניהול הישיר של הצוות הנוכחי.'
         if(id&&!self&&(member?member.team_id!==team||member.role!=='employee':
-          !db.prepare('SELECT 1 FROM accounts WHERE id=? AND id NOT IN (SELECT account_id FROM workspace_owner)').get(id)||removal.get(id)))
+          !store.people.mayManage(id)||store.people.removal(id)))
           return 'יש לבחור אדם מתוך המסגרת או חשבון ללא שיוך.'
         if(isOwner(prior))stepDown(prior,team)
         else if(prior){
-          db.prepare("UPDATE account_memberships SET role='employee' WHERE account_id=?").run(prior)
-          membershipLog.run(prior,actor,team,team,'manager','employee')
+          store.teams.makeEmployee(prior)
+          store.teams.logMembership(prior,actor,team,team,'manager','employee')
         }
         if(id){
-          if(member)db.prepare("UPDATE account_memberships SET role='manager' WHERE account_id=?").run(id)
-          else db.prepare("INSERT INTO account_memberships VALUES (?,?,'manager')").run(id,team)
-          membershipLog.run(id,actor,member?team:null,team,member?'employee':null,'manager')
-          const moved=db.prepare(`UPDATE account_requests SET status='final' WHERE account_id=? AND status='review'
-            AND NOT EXISTS(SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) RETURNING id`).all(id)
+          if(member)store.teams.makeManager(id)
+          else store.teams.addManager(id,team)
+          store.teams.logMembership(id,actor,member?team:null,team,member?'employee':null,'manager')
+          const moved=store.requests.passOn(id)
           for(const r of moved){
-            log.run(r.id,actor,'final')
+            store.requests.log(r.id,actor,'final')
             notify([id],actor,r.id,'בקשת היציאה שלך הועברה למנהל הראשי בעקבות המינוי.')
           }
         }
@@ -506,11 +460,11 @@ export function accountWorkspace(db,clock=Date.now) {
     appointDeputy(actor,data){
       const team=Number(data.get('team')),id=data.get('accountId')
       return atomic(()=>{
-        if(!isOwner(actor)||!activeTeam.get(team)||id===null)return 'אין הרשאה למינוי סגן.'
-        if(!id){db.prepare('DELETE FROM team_deputies WHERE team_id=?').run(team);return}
-        const member=membership.get(id)
+        if(!isOwner(actor)||!store.teams.active(team)||id===null)return 'אין הרשאה למינוי סגן.'
+        if(!id){store.teams.removeDeputy(team);return}
+        const member=store.teams.membership(id)
         if(member?.team_id!==team||member.role!=='employee')return 'יש לבחור עובד מהצוות.'
-        db.prepare('INSERT INTO team_deputies VALUES (?,?) ON CONFLICT(team_id) DO UPDATE SET account_id=excluded.account_id').run(team,id)
+        store.teams.setDeputy(team,id)
       })
     },
     canApprove(id){return this.context(id).role==='manager'&&rights.read(id).includes('approve')},
@@ -520,95 +474,64 @@ export function accountWorkspace(db,clock=Date.now) {
       return atomic(()=>rights.update(actor,fields,'approve'))
     },
     // Teams that main managers manage directly. The roster lists only people who can be assigned.
-    ownerLed:()=>db.prepare(`SELECT m.team_id AS led_team,a.id,a.first_name,a.last_name,'owner' AS role,d.photo IS NOT NULL AS has_photo
-      FROM account_memberships m JOIN workspace_owner o ON o.account_id=m.account_id JOIN accounts a ON a.id=m.account_id
-      LEFT JOIN account_profile_details d ON d.account_id=a.id`).all(),
+    ownerLed:()=>store.teams.ledByOwner(),
     context(id) {
-      const team = membership.get(id)
-      const deputy=team?.role==='employee' && Boolean(deputySeat.get(team.team_id,id))
+      const team = store.teams.membership(id)
+      const deputy=team?.role==='employee' && Boolean(store.teams.deputySeat(team.team_id,id))
       return {accountId:id,rights:rights.read(id),role:isOwner(id)?'owner':team?.role||'employee',team,deputy}
     },
     roster(context) {
-      const rows=db.prepare(`
-        SELECT a.id,a.first_name,a.last_name,m.team_id,m.role,EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.account_id=a.id) AS deputy,t.name AS team_name,d.photo IS NOT NULL AS has_photo FROM accounts a
-        LEFT JOIN account_memberships m ON m.account_id=a.id LEFT JOIN account_teams t ON t.id=m.team_id
-        LEFT JOIN account_profile_details d ON d.account_id=a.id
-        WHERE a.id NOT IN (SELECT account_id FROM workspace_owner)
-          AND a.id NOT IN (SELECT account_id FROM account_removals WHERE restored_at IS NULL) AND (?='owner' OR m.team_id=?)
-        ORDER BY t.name,CASE m.role WHEN 'manager' THEN 0 ELSE 1 END,a.first_name,a.last_name
-      `).all(context.role,context.team?.team_id??null)
+      const rows=store.people.roster(context.role,context.team?.team_id??null)
       const places=new Map([...new Set(rows.map(row=>row.team_name))].sort((a,b)=>teamOrder(a||'',b||'')).map((name,index)=>[name,index]))
       return rows.sort((a,b)=>places.get(a.team_name)-places.get(b.team_name))
     },
     visibleProfile(viewer,target,context) {
-      return db.prepare(`
-        SELECT a.id,a.first_name,a.last_name,m.team_id,t.name AS team_name,
-          CASE WHEN o.account_id IS NOT NULL THEN 'owner' ELSE COALESCE(m.role,'employee') END AS role,
-          EXISTS(SELECT 1 FROM team_deputies dep WHERE dep.team_id=m.team_id AND dep.account_id=a.id) AS deputy,
-          (SELECT removed_at FROM account_removals x WHERE x.account_id=a.id AND x.restored_at IS NULL) AS removed_at,
-          manager.id AS manager_id,manager.first_name AS manager_first_name,manager.last_name AS manager_last_name,
-          d.photo IS NOT NULL AS has_photo
-        FROM accounts a LEFT JOIN account_memberships m ON m.account_id=a.id
-        LEFT JOIN workspace_owner o ON o.account_id=a.id LEFT JOIN account_teams t ON t.id=m.team_id
-        LEFT JOIN account_memberships lead ON lead.team_id=m.team_id AND lead.role='manager'
-        LEFT JOIN accounts manager ON manager.id=lead.account_id
-        LEFT JOIN account_profile_details d ON d.account_id=a.id
-        WHERE a.id=? AND (a.id=? OR ?='owner' OR m.team_id=?)
-      `).get(target,viewer,context.role,context.team?.team_id??null)
+      return store.people.profile(target,viewer,context.role,context.team?.team_id??null)
     },
-    owners:()=>db.prepare(`SELECT a.id,a.first_name,a.last_name,'owner' AS role,d.photo IS NOT NULL AS has_photo
-      FROM workspace_owner o JOIN accounts a ON a.id=o.account_id
-      LEFT JOIN account_profile_details d ON d.account_id=a.id ORDER BY o.position`).all(),
-    ownerChanges:()=>db.prepare(`SELECT c.action,c.created_at,trim(a.first_name||' '||a.last_name) AS name,
-      trim(b.first_name||' '||b.last_name) AS actor FROM owner_changes c JOIN accounts a ON a.id=c.account_id
-      JOIN accounts b ON b.id=c.actor_id ORDER BY c.id DESC LIMIT 10`).all(),
-    removedPeople:()=>db.prepare(`SELECT a.id,a.first_name,a.last_name,x.removed_at FROM account_removals x
-      JOIN accounts a ON a.id=x.account_id WHERE x.restored_at IS NULL ORDER BY x.id DESC`).all(),
-    isRemoved:id=>Boolean(removal.get(id)),
+    owners:()=>store.people.owners(),
+    ownerChanges:()=>store.people.ownerChanges(),
+    removedPeople:()=>store.people.removed(),
+    isRemoved:id=>Boolean(store.people.removal(id)),
     // The account and its history stay. Pilot sign-in details live in another database, so its caller
     // passes a step that runs in the same transaction and may refuse before anything is written.
     removePerson(actor,data,step=()=>{}) {
       const id=data.get('accountId')
       return reschedule(actor,'removal',()=>{
-        const person=account.get(id)
-        if(!isOwner(actor)||!person||removal.get(id))return 'האדם לא נמצא או שכבר הוסר.'
+        const person=store.people.named(id)
+        if(!isOwner(actor)||!person||store.people.removal(id))return 'האדם לא נמצא או שכבר הוסר.'
         if(isOwner(id))return 'כדי להסיר מנהל ראשי, יש לבטל קודם את התפקיד שלו.'
         const refused=step(id)
         if(refused)return refused
         leaveTeam(actor,id)
-        db.prepare('INSERT INTO account_removals(account_id,actor_id) VALUES (?,?)').run(id,actor)
-        db.prepare('DELETE FROM account_sessions WHERE account_id=?').run(id)
-        db.prepare('DELETE FROM assistant_keys WHERE account_id=?').run(id)
+        store.people.remove(id,actor)
+        store.people.endSessions(id)
+        store.people.endKeys(id)
         // Declining keeps the original invitation list. A deleted list would open the activity to the whole team.
-        const upcoming=db.prepare(`SELECT e.* FROM event_participants p JOIN account_events e ON e.id=p.event_id
-          LEFT JOIN event_replies r ON r.event_id=e.id AND r.account_id=p.account_id
-          WHERE p.account_id=? AND e.cancelled_at IS NULL AND e.start_at>? AND COALESCE(r.status,'')<>'declined'`)
-          .all(id,moment())
+        const upcoming=store.events.upcomingOf(id,moment())
         for(const event of upcoming){
-          db.prepare(`INSERT INTO event_replies VALUES (?,?,'declined',CURRENT_TIMESTAMP)
-            ON CONFLICT(event_id,account_id) DO UPDATE SET status='declined',answered_at=CURRENT_TIMESTAMP`).run(event.id,id)
-          if(event.created_by!==id)alert.run(event.created_by,event.team_id,`חסר משתתף עקב הסרה מהארגון · ${person.name} · ${event.title}`)
+          store.events.declineAlways(event.id,id)
+          if(event.created_by!==id)store.notices.alert(event.created_by,event.team_id,`חסר משתתף עקב הסרה מהארגון · ${person.name} · ${event.title}`)
         }
       })
     },
     restorePerson(actor,data,step=()=>{}) {
       const id=data.get('accountId')
       return atomic(()=>{
-        if(!isOwner(actor)||!removal.get(id))return 'האדם לא נמצא ברשימת המוסרים.'
+        if(!isOwner(actor)||!store.people.removal(id))return 'האדם לא נמצא ברשימת המוסרים.'
         const refused=step(id)
         if(refused)return refused
-        db.prepare('UPDATE account_removals SET restored_by=?,restored_at=CURRENT_TIMESTAMP WHERE account_id=? AND restored_at IS NULL').run(actor,id)
+        store.people.restore(actor,id)
       })
     },
     // Transfer appoints the other person and releases the actor in one step.
     appointOwner(actor,data) {
       const id=data.get('accountId')
       return reschedule(actor,'owner',()=>{
-        if(!isOwner(actor)||!account.get(id)||removal.get(id))return 'יש לבחור אדם פעיל מהארגון.'
+        if(!isOwner(actor)||!store.people.named(id)||store.people.removal(id))return 'יש לבחור אדם פעיל מהארגון.'
         if(isOwner(id))return 'האדם שנבחר כבר מנהל ראשי.'
         leaveTeam(actor,id)
-        db.prepare('INSERT INTO workspace_owner(account_id) VALUES (?)').run(id)
-        ownerLog.run(id,actor,'appointed')
+        store.people.addOwner(id)
+        store.people.logOwner(id,actor,'appointed')
         if(data.get('transfer')==='1')release(actor,actor)
       })
     },
@@ -623,27 +546,22 @@ export function accountWorkspace(db,clock=Date.now) {
     rename(id,data) {
       const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim()
       if(!first||!last||first.length>60||last.length>60)return 'יש להזין שם פרטי ושם משפחה באורך תקין.'
-      db.prepare('UPDATE accounts SET first_name=?,last_name=? WHERE id=?').run(first,last,id)
+      store.people.rename(first,last,id)
     },
-    teams:()=>db.prepare('SELECT id,name FROM account_teams WHERE id NOT IN (SELECT team_id FROM account_team_archives) ORDER BY name').all().sort((a,b)=>teamOrder(a.name,b.name)),
-    archivedTeams:()=>db.prepare(`SELECT t.id,t.name,a.archived_at FROM account_team_archives a
-      JOIN account_teams t ON t.id=a.team_id ORDER BY a.archived_at DESC,t.name`).all(),
+    teams:()=>store.teams.all().sort((a,b)=>teamOrder(a.name,b.name)),
+    archivedTeams:()=>store.teams.archived(),
     membershipHistory(id) {
-      return db.prepare(`SELECT h.from_role,h.to_role,h.created_at,previous.name AS from_name,destination.name AS to_name,
-        actor.first_name,actor.last_name FROM account_membership_history h
-        LEFT JOIN account_teams previous ON previous.id=h.from_team JOIN account_teams destination ON destination.id=h.to_team
-        JOIN accounts actor ON actor.id=h.actor_id WHERE h.account_id=? ORDER BY h.id DESC`).all(id)
+      return store.teams.historyOf(id)
     },
     profileDetails(id) {
-      return db.prepare('SELECT identity_number,personal_number,photo IS NOT NULL AS has_photo FROM account_profile_details WHERE account_id=?').get(id)
+      return store.people.details(id)
     },
     registrationDetails(viewer,target) {
       if(viewer!==target&&!isOwner(viewer))return undefined
-      return db.prepare(`SELECT a.email,d.identity_number,d.personal_number FROM accounts a
-        LEFT JOIN account_profile_details d ON d.account_id=a.id WHERE a.id=?`).get(target)
+      return store.people.registration(target)
     },
     profilePhoto(id) {
-      return db.prepare('SELECT photo_type,photo FROM account_profile_details WHERE account_id=? AND photo IS NOT NULL').get(id)
+      return store.people.photo(id)
     },
     async savePhoto(id,data) {
       const remove=data.has('removePhoto'),file=data.get('photo')
@@ -654,8 +572,7 @@ export function accountWorkspace(db,clock=Date.now) {
         photo=Buffer.from(await file.arrayBuffer());type=file.type
         if(!photoMatches(type,photo))return 'תוכן הקובץ אינו תואם לסוג התמונה.'
       }
-      db.prepare(`INSERT INTO account_profile_details(account_id,identity_number,personal_number,photo_type,photo) VALUES (?,'','',?,?)
-        ON CONFLICT(account_id) DO UPDATE SET photo_type=excluded.photo_type,photo=excluded.photo`).run(id,type,photo)
+      store.people.savePhoto(id,type,photo)
     },
     async saveProfile(id,data) {
       const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim()
@@ -670,12 +587,9 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!photoMatches(type,photo))return 'תוכן הקובץ אינו תואם לסוג התמונה.'
       }
       atomic(()=>{
-        db.prepare('UPDATE accounts SET first_name=?,last_name=? WHERE id=?').run(first,last,id)
-        db.prepare(`INSERT INTO account_profile_details(account_id,identity_number,personal_number)
-          VALUES (?,COALESCE(?,''),COALESCE(?,'')) ON CONFLICT(account_id) DO UPDATE SET
-          identity_number=COALESCE(?,account_profile_details.identity_number),personal_number=COALESCE(?,account_profile_details.personal_number)`)
-          .run(id,identity,personal,identity,personal)
-        if(photo||data.has('removePhoto'))db.prepare('UPDATE account_profile_details SET photo_type=?,photo=? WHERE account_id=?').run(type,photo,id)
+        store.people.rename(first,last,id)
+        store.people.saveNumbers(id,identity,personal,identity,personal)
+        if(photo||data.has('removePhoto'))store.people.replacePhoto(type,photo,id)
       })
     },
     createTeam(data,actor=null) {
@@ -683,30 +597,27 @@ export function accountWorkspace(db,clock=Date.now) {
       if(!name||name.length>80)return 'יש להזין שם צוות עד 80 תווים.'
       return atomic(()=>{
         if(lead&&!isOwner(actor))return 'רק המנהל הראשי יכול לפתוח צוות בניהולו.'
-        if(lead&&membership.get(actor))return 'כבר יש צוות בניהולך הישיר.'
-        const team=db.prepare('INSERT INTO account_teams (name) VALUES (?) ON CONFLICT(name) DO NOTHING RETURNING id').get(name)
+        if(lead&&store.teams.membership(actor))return 'כבר יש צוות בניהולך הישיר.'
+        const team=store.teams.create(name)
         if(!team)return 'כבר קיים צוות בשם זה.'
         if(!lead)return
-        db.prepare("INSERT INTO account_memberships VALUES (?,?,'manager')").run(actor,team.id)
-        membershipLog.run(actor,actor,null,team.id,null,'manager')
+        store.teams.addManager(actor,team.id)
+        store.teams.logMembership(actor,actor,null,team.id,null,'manager')
       })
     },
     renameTeam(data) {
       const id=Number(data.get('teamId')),name=data.get('name')?.trim()
       if(!Number.isSafeInteger(id)||!name||name.length>80)return 'יש להזין שם צוות עד 80 תווים.'
-      const result=db.prepare(`UPDATE account_teams SET name=? WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)
-        AND NOT EXISTS (SELECT 1 FROM account_teams WHERE name=? AND id<>?)`).run(name,id,name,id)
+      const result=store.teams.rename(name,id,name,id)
       if(!result.changes)return 'הצוות לא נמצא או שהשם כבר בשימוש.'
     },
     archiveTeam(actor,data) {
       const team=Number(data.get('teamId'))
       if(!isOwner(actor)||!Number.isSafeInteger(team))return 'אין הרשאה למחוק את הצוות.'
       return reschedule(actor,'team',()=>{
-        const alone=!db.prepare('SELECT 1 FROM account_memberships WHERE team_id=? AND account_id<>?').get(team,actor)
+        const alone=!store.teams.hasOthers(team,actor)
         if(alone&&ownerLeads(team))stepDown(actor,team)
-        const result=db.prepare(`INSERT INTO account_team_archives(team_id,actor_id) SELECT id,? FROM account_teams t
-          WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_memberships WHERE team_id=t.id)
-          ON CONFLICT(team_id) DO NOTHING`).run(actor,team)
+        const result=store.teams.archive(actor,team)
         if(!result.changes)return 'הצוות אינו זמין למחיקה. אם עדיין יש בו אנשים, יש להעביר אותם תחילה.'
       })
     },
@@ -714,86 +625,54 @@ export function accountWorkspace(db,clock=Date.now) {
       const team=Number(data.get('teamId'))
       if(!isOwner(actor)||!Number.isSafeInteger(team))return 'אין הרשאה לשחזר את הצוות.'
       return reschedule(actor,'team',()=>{
-        if(!db.prepare('DELETE FROM account_team_archives WHERE team_id=?').run(team).changes)return 'הצוות לא נמצא בארכיון.'
+        if(!store.teams.restore(team).changes)return 'הצוות לא נמצא בארכיון.'
       })
     },
     changeMembership(actor,data,transfer=false) {
       const id=data.get('accountId'),team=Number(data.get('team')),role=data.get('role')
-      if(!isOwner(actor)||isOwner(id)||removal.get(id))return 'אין הרשאה לשנות את השיוך של החשבון הזה.'
+      if(!isOwner(actor)||isOwner(id)||store.people.removal(id))return 'אין הרשאה לשנות את השיוך של החשבון הזה.'
       if(!Number.isSafeInteger(team)||!['employee','manager'].includes(role))return 'יש לבחור צוות ותפקיד תקינים.'
       return reschedule(actor,'roster',()=>{
-        if(!activeTeam.get(team)||!db.prepare('SELECT 1 FROM accounts WHERE id=?').get(id))return 'הצוות או החשבון לא נמצאו.'
-        const current=membership.get(id),lead=managerFor.get(team)
+        if(!store.teams.active(team)||!store.people.exists(id))return 'הצוות או החשבון לא נמצאו.'
+        const current=store.teams.membership(id),lead=store.teams.managerOf(team)
         if(transfer&&(!current||String(current.team_id)!==data.get('previousTeam')||current.role!==data.get('previousRole')))return 'השיוך השתנה. פתחו את הפרופיל מחדש לפני השמירה.'
         if(!transfer&&current)return 'החשבון כבר משויך. אפשר לשנות את השיוך מתוך הפרופיל.'
         if(current?.team_id===team&&current.role===role)return
         if(role==='manager'&&lead&&lead.account_id!==id)return 'כבר קיים מנהל בצוות היעד. כדי למנות מנהל אחר, עדכנו קודם את התפקיד של המנהל הקיים.'
-        db.prepare(`INSERT INTO account_memberships VALUES (?,?,?) ON CONFLICT(account_id)
-          DO UPDATE SET team_id=excluded.team_id,role=excluded.role`).run(id,team,role)
-        membershipLog.run(id,actor,current?.team_id??null,team,current?.role??null,role)
+        store.teams.move(id,team,role)
+        store.teams.logMembership(id,actor,current?.team_id??null,team,current?.role??null,role)
         if(current&&(current.team_id!==team||current.role==='employee'&&role==='manager')){
           const stage=role==='manager'?'final':'review'
-          const moved=db.prepare(`UPDATE account_requests SET team_id=?,status=? WHERE account_id=? AND status IN ('review','final')
-            AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) RETURNING id`).all(team,stage,id)
+          const moved=store.requests.moveOpen(team,stage,id)
           for(const request of moved){
-            log.run(request.id,actor,stage==='final'?'final':'reassigned')
+            store.requests.log(request.id,actor,stage==='final'?'final':'reassigned')
             if(stage==='final')notify([id],actor,request.id,'בקשת היעדרות פתוחה הועברה להחלטה של המנהל הראשי לאחר שינוי התפקיד.')
-            else notify([id,managerFor.get(team)?.account_id],actor,request.id,'בקשת היעדרות פתוחה הועברה לבדיקה ראשונית בצוות החדש.')
+            else notify([id,store.teams.managerOf(team)?.account_id],actor,request.id,'בקשת היעדרות פתוחה הועברה לבדיקה ראשונית בצוות החדש.')
           }
         }
       })
     },
     requests(id,context) {
       const team=context.team?.team_id??null
-      return requests.all(id,context.role==='owner'&&team?'manager':context.role,team,rights.read(id).some(k=>k==='approve'||k==='reject')?'deputy':'',team,context.role)
+      return store.requests.visibleTo(id,context.role==='owner'&&team?'manager':context.role,team,rights.read(id).some(k=>k==='approve'||k==='reject')?'deputy':'',team,context.role)
     },
     unreadRequests(id,context) {
-      const seen=new Map(db.prepare('SELECT request_id,status FROM account_request_views WHERE account_id=?').all(id).map(row=>[row.request_id,row.status]))
+      const seen=new Map(store.requests.seen(id).map(row=>[row.request_id,row.status]))
       return this.requests(id,context).filter(r=>seen.get(r.id)!==(r.cancelled?'cancelled':r.status)).length
     },
     readRequests(id,context) {
       const visible=this.requests(id,context)
       if(!visible.length)return
-      const remember=db.prepare(`INSERT INTO account_request_views VALUES (?,?,?)
-        ON CONFLICT(account_id,request_id) DO UPDATE SET status=excluded.status WHERE status<>excluded.status`)
       atomic(()=>{
-        for(const r of visible)remember.run(id,r.id,r.cancelled?'cancelled':r.status)
+        for(const r of visible)store.requests.markSeen(id,r.id,r.cancelled?'cancelled':r.status)
       })
     },
     approvedAbsences(id,context,start,end) {
-      return db.prepare(`
-        SELECT r.start_date,r.end_date,${leavesAt} AS leaves_at,${returnsAt} AS returns_at,r.account_id,t.id AS team_id,a.first_name,a.last_name,t.name AS team_name,r.id
-        FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id JOIN accounts a ON a.id=r.account_id
-        LEFT JOIN account_memberships current ON current.account_id=r.account_id
-        JOIN account_teams t ON t.id=COALESCE(current.team_id,r.team_id)
-        WHERE r.status='approved' AND r.start_date<=? AND r.end_date>=?
-          AND NOT EXISTS(SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id)
-          AND NOT EXISTS(SELECT 1 FROM account_removals x WHERE x.account_id=r.account_id
-            AND x.restored_at IS NULL AND r.end_date>=substr(x.removed_at,1,10))
-          AND (r.account_id=? OR (?='manager' AND current.team_id=?) OR ?='owner')
-        UNION ALL SELECT substr(u.leaves_at,1,10),substr(u.returns_at,1,10),u.leaves_at,u.returns_at,u.account_id,t.id,a.first_name,a.last_name,t.name,'urgent-'||u.id
-        FROM urgent_absences u JOIN accounts a ON a.id=u.account_id JOIN account_memberships m ON m.account_id=u.account_id JOIN account_teams t ON t.id=m.team_id
-        WHERE u.cancelled_at IS NULL AND substr(u.leaves_at,1,10)<=? AND substr(u.returns_at,1,10)>=?
-          AND (u.account_id=? OR (?='manager' AND m.team_id=?) OR ?='owner')
-        ORDER BY 1,7,8
-      `).all(...[1,2].flatMap(()=>[end,start,id,context.role,context.team?.team_id??null,context.role]))
+      return store.requests.approved(...[1,2].flatMap(()=>[end,start,id,context.role,context.team?.team_id??null,context.role]))
         .map(row=>({...row,starts:Date.parse(row.leaves_at+'Z'),stops:Date.parse(row.returns_at+'Z')}))
     },
     tasks(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT q.*,t.name AS team_name,i.start_at,i.end_at,s.headcount,c.max_shift_minutes,l.minutes AS ceiling_minutes,w.task_id IS NOT NULL AS standby,z.task_id IS NOT NULL AS sleep,b.id AS follows_task_id,b.title AS follows_title,f.task_id IS NOT NULL AS all_present,x.longest_minutes AS stretch_minutes,x.off_minutes FROM account_tasks q JOIN account_teams t ON t.id=q.team_id
-        LEFT JOIN account_task_intervals i ON i.task_id=q.id
-        LEFT JOIN account_task_staffing s ON s.task_id=q.id
-        LEFT JOIN account_task_coverage c ON c.task_id=q.id
-        LEFT JOIN account_task_ceilings l ON l.task_id=q.id
-        LEFT JOIN account_task_standby w ON w.task_id=q.id
-        LEFT JOIN account_task_sleep z ON z.task_id=q.id AND w.task_id IS NOT NULL
-        LEFT JOIN account_tasks b ON b.id=w.follows_task_id AND b.cancelled_at IS NULL AND b.team_id=q.team_id
-          AND b.id NOT IN (SELECT task_id FROM account_task_full_attendance)
-        LEFT JOIN account_task_full_attendance f ON f.task_id=q.id
-        LEFT JOIN account_task_stretch x ON x.task_id=q.id
-        WHERE q.cancelled_at IS NULL AND q.team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND q.start_date<=? AND q.end_date>=? AND (i.end_at IS NULL OR i.end_at>?) AND (?='owner' OR q.team_id=?)
-        ORDER BY q.start_date,COALESCE(substr(i.start_at,12),q.start_time),q.id`).all(end,start,start+'T00:00',context.role,context.team?.team_id??null)
+      return store.tasks.visibleTo(end,start,start+'T00:00',context.role,context.team?.team_id??null)
     },
     saveTask(id,context,data,editId=null) {
       if(!rights.read(id).includes(editId===null?'createTask':'editTask'))return 'אין הרשאה להוסיף או לערוך משימה.'
@@ -855,44 +734,31 @@ export function accountWorkspace(db,clock=Date.now) {
       return reschedule(id,'task',()=>{
         // Existing task rows keep the daily envelope; continuous tasks have exact endpoints in their own table.
         const times=mode==='daily'?[fromTime,toTime]:['00:00','24:00']
-        const task=editId===null?db.prepare(`INSERT INTO account_tasks(team_id,title,start_date,end_date,start_time,end_time,created_by)
-          SELECT id,?,?,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives)
-          RETURNING id`).get(title,start,end,...times,id,team):
-          db.prepare(`UPDATE account_tasks SET team_id=?,title=?,start_date=?,end_date=?,start_time=?,end_time=?
-            WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)
-            AND team_id NOT IN (SELECT team_id FROM account_team_archives)
-            AND EXISTS(SELECT 1 FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives))
-            RETURNING id`).get(team,title,start,end,...times,editId,context.role,context.team?.team_id??null,team)
+        const task=editId===null?store.tasks.create(title,start,end,...times,id,team):
+          store.tasks.update(team,title,start,end,...times,editId,context.role,context.team?.team_id??null,team)
         if(!task)return 'המשימה או הצוות אינם זמינים לעריכה.'
-        if(mode==='continuous')db.prepare(`INSERT INTO account_task_intervals VALUES (?,?,?)
-          ON CONFLICT(task_id) DO UPDATE SET start_at=excluded.start_at,end_at=excluded.end_at`).run(task.id,startAt,endAt)
-        else if(editId!==null)db.prepare('DELETE FROM account_task_intervals WHERE task_id=?').run(task.id)
+        if(mode==='continuous')store.tasks.saveInterval(task.id,startAt,endAt)
+        else if(editId!==null)store.tasks.clearInterval(task.id)
         if(locked)return
-        db.prepare(`INSERT INTO account_task_staffing VALUES (?,?)
-          ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(task.id,headcount)
-        if(durationMode==='preferred')db.prepare(`INSERT INTO account_task_coverage(task_id,max_shift_minutes) VALUES (?,?)
-          ON CONFLICT(task_id) DO UPDATE SET max_shift_minutes=excluded.max_shift_minutes`).run(task.id,shiftHours*60)
-        else if(editId!==null)db.prepare('DELETE FROM account_task_coverage WHERE task_id=?').run(task.id)
-        if(capped)db.prepare(`INSERT INTO account_task_ceilings VALUES (?,?)
-          ON CONFLICT(task_id) DO UPDATE SET minutes=excluded.minutes`).run(task.id,ceilingHours*60)
-        else if(editId!==null)db.prepare('DELETE FROM account_task_ceilings WHERE task_id=?').run(task.id)
-        if(standby)db.prepare(`INSERT INTO account_task_standby VALUES (?,?)
-          ON CONFLICT(task_id) DO UPDATE SET follows_task_id=excluded.follows_task_id`).run(task.id,follows)
-        else if(editId!==null)db.prepare('DELETE FROM account_task_standby WHERE task_id=?').run(task.id)
-        if(sleep)db.prepare('INSERT OR IGNORE INTO account_task_sleep VALUES (?)').run(task.id)
-        else if(editId!==null)db.prepare('DELETE FROM account_task_sleep WHERE task_id=?').run(task.id)
+        store.tasks.saveHeadcount(task.id,headcount)
+        if(durationMode==='preferred')store.tasks.saveShiftLength(task.id,shiftHours*60)
+        else if(editId!==null)store.tasks.clearShiftLength(task.id)
+        if(capped)store.tasks.saveCeiling(task.id,ceilingHours*60)
+        else if(editId!==null)store.tasks.clearCeiling(task.id)
+        if(standby)store.tasks.saveStandby(task.id,follows)
+        else if(editId!==null)store.tasks.clearStandby(task.id)
+        if(sleep)store.tasks.allowSleep(task.id)
+        else if(editId!==null)store.tasks.forbidSleep(task.id)
         if(limited){
           const tasks=this.tasks({role:'owner'})
           let first=tasks.find(item=>item.id===task.id)
           while(first.follows_task_id)first=tasks.find(item=>item.id===first.follows_task_id)
-          db.prepare(`INSERT INTO account_task_stretch VALUES (?,?,?)
-            ON CONFLICT(task_id) DO UPDATE SET longest_minutes=excluded.longest_minutes,off_minutes=excluded.off_minutes`)
-            .run(first.id,...stretch.map(hours=>hours===null?null:hours*60))
+          store.tasks.saveStretch(first.id,...stretch.map(hours=>hours===null?null:hours*60))
         }
-        if(allPresent)db.prepare('INSERT OR IGNORE INTO account_task_full_attendance VALUES (?)').run(task.id)
-        else if(editId!==null)db.prepare('DELETE FROM account_task_full_attendance WHERE task_id=?').run(task.id)
-        if(allPresent)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=?').run(task.id)
-        if(allPresent)db.prepare('UPDATE account_task_standby SET follows_task_id=NULL WHERE follows_task_id=?').run(task.id)
+        if(allPresent)store.tasks.requireEveryone(task.id)
+        else if(editId!==null)store.tasks.releaseEveryone(task.id)
+        if(allPresent)store.shifts.unpinTask(task.id)
+        if(allPresent)store.tasks.detachFollowers(task.id)
       })
     },
     createTask(id,context,data) {
@@ -909,18 +775,13 @@ export function accountWorkspace(db,clock=Date.now) {
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('staff'))return 'אין הרשאה לעדכן את המשימה.'
       if(!/^\d+$/.test(staffing)||headcount<1||headcount>20)return 'יש לבחור בין 1 ל־20 עובדים למשמרת.'
       return reschedule(context.accountId,'staffing',()=>{
-        const result=db.prepare(`INSERT INTO account_task_staffing(task_id,headcount)
-          SELECT id,? FROM account_tasks WHERE id=? AND cancelled_at IS NULL
-            AND (?='owner' OR team_id=?) AND team_id NOT IN (SELECT team_id FROM account_team_archives)
-            AND julianday(end_date)-julianday(start_date)<=365
-          ON CONFLICT(task_id) DO UPDATE SET headcount=excluded.headcount`).run(headcount,id,context.role,context.team?.team_id??null)
+        const result=store.tasks.changeHeadcount(headcount,id,context.role,context.team?.team_id??null)
         if(!result.changes)return 'יש לבחור משימה פעילה של הצוות שלך, בטווח של עד 366 ימים.'
         addCeilings()
       })
     },
     shiftOverrides(context) {
-      return db.prepare(`SELECT o.* FROM account_shift_overrides o JOIN account_tasks t ON t.id=o.task_id
-        WHERE t.cancelled_at IS NULL AND (?='owner' OR t.team_id=?)`).all(context.role,context.team?.team_id??null)
+      return store.shifts.pinned(context.role,context.team?.team_id??null)
         .map(row=>({...row,people:JSON.parse(row.people)}))
     },
     setShiftStaffing(actor,context,data) {
@@ -939,7 +800,7 @@ export function accountWorkspace(db,clock=Date.now) {
         const before=limitBreaks(this,{role:'owner'}),earlier=this.savedShifts({role:'owner'})
         const same=row=>row.task_id===taskId&&row.starts===starts&&row.stops===stops
         // Choosing someone by hand replaces an earlier decision to take them off this shift.
-        if(!clear)for(const id of people)db.prepare('DELETE FROM shift_refusals WHERE account_id=? AND task_id=? AND starts=? AND stops=?').run(id,taskId,starts,stops)
+        if(!clear)for(const id of people)store.shifts.withdrawRefusal(id,taskId,starts,stops)
         const others=this.shiftOverrides({role:'owner'}).filter(row=>!same(row))
         const proposed={task_id:taskId,starts,stops,people}
         const schedule=shifts.plan(clear?others:[...others,proposed],clear?`${taskId}:${starts}:${stops}`:null)
@@ -956,9 +817,8 @@ export function accountWorkspace(db,clock=Date.now) {
         }
         if(!clear&&(planned.pinned.length!==people.length||people.some(id=>clashes(chosenFor(id),{task:{id:taskId},start:starts,stop:stops}))))
           throw new Unconfirmed('אחד העובדים אינו זמין, קיימת חפיפה או מנוחה לא מספקת, או שנבחרו יותר עובדים מהנדרש.')
-        if(clear)db.prepare('DELETE FROM account_shift_overrides WHERE task_id=? AND starts=? AND stops=?').run(taskId,starts,stops)
-        else db.prepare(`INSERT INTO account_shift_overrides VALUES (?,?,?,?)
-          ON CONFLICT(task_id,starts,stops) DO UPDATE SET people=excluded.people`).run(taskId,starts,stops,JSON.stringify(people))
+        if(clear)store.shifts.unpin(taskId,starts,stops)
+        else store.shifts.pin(taskId,starts,stops,JSON.stringify(people))
         shifts.sync(actor,'staffing',schedule)
         // What the choice does to others is shown before it is saved.
         const breaks=newsSince(before),after=this.savedShifts({role:'owner'}),gaps=newGaps(earlier.filter(shift=>!matches(shift)),after.filter(shift=>!matches(shift)))
@@ -976,7 +836,7 @@ export function accountWorkspace(db,clock=Date.now) {
         throw stop
       })
     },
-    mayReplan:(actor,context,team)=>rights.read(actor).includes('staff')&&(context.role==='owner'||context.team?.team_id===team)&&Boolean(activeTeam.get(team)),
+    mayReplan:(actor,context,team)=>rights.read(actor).includes('staff')&&(context.role==='owner'||context.team?.team_id===team)&&Boolean(store.teams.active(team)),
     // Plans the upcoming shifts of a team again. Started shifts and manual choices stay as they are.
     // Returns an error text, or the number of shifts that changed.
     replan(actor,context,data) {
@@ -1005,7 +865,7 @@ export function accountWorkspace(db,clock=Date.now) {
     // The approval of each of these passed limits. "breaks" holds all of a person's, because one approval covers only one.
     approvalsFor(breaks) {
       const rows=[...new Map(breaks.map(({person})=>[person.id,person])).values()].flatMap(person=>
-        approvals.all(person.id).map(row=>({...row,person,start:row.starts,stop:row.stops})))
+        store.shifts.approvalsOf(person.id).map(row=>({...row,person,start:row.starts,stop:row.stops})))
       return sameBreaks(breaks,rows)
     },
     // The schedule stays as it was planned, and the commander is not asked about this again.
@@ -1017,16 +877,13 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!item)throw outOfDate()
         const known=()=>this.approvalsFor(breaks).get(item)
         // An older approval of the same hours must not take the place of the one that is undone.
-        if(data.get('undo')==='1')for(let row=known();row;row=known())db.prepare('DELETE FROM exception_approvals WHERE id=?').run(row.id)
-        else if(!known())db.prepare('INSERT INTO exception_approvals(account_id,kind,starts,stops,length,actor_id) VALUES (?,?,?,?,?,?)').run(personId,item.kind,item.start,item.stop,item.length,actor)
+        if(data.get('undo')==='1')for(let row=known();row;row=known())store.shifts.withdrawApproval(row.id)
+        else if(!known())store.shifts.approve(personId,item.kind,item.start,item.stop,item.length,actor)
       })
     },
     // People of these teams who were marked as unavailable and are not back yet.
     urgentAbsences(context) {
-      return db.prepare(`SELECT u.id,u.account_id,u.leaves_at,u.returns_at,u.created_at,a.first_name,a.last_name,t.name AS team_name,m.team_id
-        FROM urgent_absences u JOIN accounts a ON a.id=u.account_id JOIN account_memberships m ON m.account_id=u.account_id JOIN account_teams t ON t.id=m.team_id
-        WHERE u.cancelled_at IS NULL AND u.returns_at>? AND (?='owner' OR m.team_id=?) ORDER BY u.leaves_at,u.id`)
-        .all(moment(),context.role,context.team?.team_id??null)
+      return store.shifts.urgentAbsences(moment(),context.role,context.team?.team_id??null)
     },
     // Someone fell ill or cannot come. It is planned like an approved leave, for a short time and without a request.
     markAway(actor,context,data) {
@@ -1044,12 +901,12 @@ export function accountWorkspace(db,clock=Date.now) {
           return `${nameOf(id)} כבר בהיעדרות בחלק מהזמן הזה.`
         const blocked=activityDuring(row)
         if(blocked)return blocked
-        db.prepare('INSERT INTO urgent_absences(account_id,leaves_at,returns_at,actor_id) VALUES (?,?,?,?)').run(id,from,row.returns_at,actor)
+        store.shifts.addAbsence(id,from,row.returns_at,actor)
         declineInvites(row)
         const by=nameOf(actor),when=timesOf(from,row.returns_at)
-        alert.run(id,person.team_id,`סומנת כלא זמין על ידי ${by} · ${when}`)
-        for(const other of new Set([managerFor.get(person.team_id)?.account_id,...ownerIds()]))
-          if(other&&other!==actor&&other!==id)alert.run(other,person.team_id,`${nameOf(id)} סומן כלא זמין על ידי ${by} · ${when}`)
+        store.notices.alert(id,person.team_id,`סומנת כלא זמין על ידי ${by} · ${when}`)
+        for(const other of new Set([store.teams.managerOf(person.team_id)?.account_id,...ownerIds()]))
+          if(other&&other!==actor&&other!==id)store.notices.alert(other,person.team_id,`${nameOf(id)} סומן כלא זמין על ידי ${by} · ${when}`)
       })
     },
     // Ends it now, or takes it back when it has not started. The hours that passed stay on record.
@@ -1058,14 +915,14 @@ export function accountWorkspace(db,clock=Date.now) {
       return reschedule(actor,'leave',()=>{
         const row=this.urgentAbsences(context).find(row=>row.id===Number(data.get('absence'))),now=moment()
         if(!row)return 'הסימון כבר הסתיים.'
-        if(row.leaves_at<now)db.prepare('UPDATE urgent_absences SET returns_at=? WHERE id=?').run(closing(now),row.id)
-        else db.prepare('UPDATE urgent_absences SET cancelled_at=CURRENT_TIMESTAMP WHERE id=?').run(row.id)
-        alert.run(row.account_id,row.team_id,`סומנת שוב כזמין על ידי ${nameOf(actor)}`)
+        if(row.leaves_at<now)store.shifts.shortenAbsence(closing(now),row.id)
+        else store.shifts.cancelAbsence(row.id)
+        store.notices.alert(row.account_id,row.team_id,`סומנת שוב כזמין על ידי ${nameOf(actor)}`)
       })
     },
     // Hours in which someone was taken off a shift. For planning they are not available then.
     refusals() {
-      return db.prepare(`SELECT r.*,trim(a.first_name||' '||a.last_name) AS name FROM shift_refusals r JOIN accounts a ON a.id=r.account_id`).all()
+      return store.shifts.refusals()
         .map(row=>({...row,refused:true,start_date:new Date(row.starts).toISOString().slice(0,10),end_date:new Date(row.stops-1).toISOString().slice(0,10)}))
     },
     // Places that are open because a commander took someone off, soonest first.
@@ -1089,18 +946,12 @@ export function accountWorkspace(db,clock=Date.now) {
       const id=Number(data.get('taskId'))
       if(!Number.isSafeInteger(id)||!rights.read(context.accountId).includes('deleteTask'))return 'אין הרשאה להסיר את המשימה.'
       return reschedule(context.accountId,'task',()=>{
-        const result=db.prepare(`UPDATE account_tasks SET cancelled_at=CURRENT_TIMESTAMP
-          WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?)`).run(id,context.role,context.team?.team_id??null)
+        const result=store.tasks.cancel(id,context.role,context.team?.team_id??null)
         if(!result.changes)return 'המשימה כבר אינה פעילה או שאינה שייכת לצוות שלך.'
       })
     },
     pendingInvites(id){
-      return db.prepare(`SELECT e.*,a.first_name,a.last_name FROM event_replies r JOIN account_events e ON e.id=r.event_id
-        JOIN accounts a ON a.id=e.created_by
-        WHERE r.account_id=? AND r.status='pending' AND e.cancelled_at IS NULL
-        AND (EXISTS(SELECT 1 FROM workspace_owner o WHERE o.account_id=r.account_id)
-          OR EXISTS(SELECT 1 FROM account_memberships m WHERE m.account_id=r.account_id AND m.team_id=e.team_id))
-        ORDER BY e.start_at`).all(id)
+      return store.events.invitesOf(id)
     },
     replyToInvite(id,data){
       const eventId=Number(data.get('eventId')),answer=data.get('answer')
@@ -1118,78 +969,41 @@ export function accountWorkspace(db,clock=Date.now) {
           if(this.approvedAbsences(id,{role:'employee'},first,last).some(absence=>absence.starts<stops&&absence.stops>starts))
             return 'לא ניתן לאשר השתתפות בזמן היעדרות מאושרת.'
         }
-        if(answer==='accepted'&&db.prepare(`SELECT 1 FROM event_participants p JOIN account_events e ON e.id=p.event_id
-          LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
-          WHERE p.account_id=? AND e.id<>? AND e.cancelled_at IS NULL AND e.start_at<? AND e.end_at>?
-            AND COALESCE(r.status,'accepted')='accepted'`).get(id,eventId,event.end_at,event.start_at))
+        if(answer==='accepted'&&store.events.conflict(id,eventId,event.end_at,event.start_at))
           return 'כבר אישרת פעילות אחרת בשעות האלה.'
-        db.prepare("UPDATE event_replies SET status=?,answered_at=CURRENT_TIMESTAMP WHERE event_id=? AND account_id=? AND status='pending'").run(answer,eventId,id)
-        db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=?').run(id,eventId)
-        const person=db.prepare('SELECT first_name,last_name FROM accounts WHERE id=?').get(id)
+        store.events.reply(answer,eventId,id)
+        store.notices.readEvent(id,eventId)
+        const person=store.people.fullName(id)
         const result=answer==='accepted'?'אישור השתתפות':'דחיית זימון'
-        alert.run(event.created_by,event.team_id,result+' · '+person.first_name+' '+person.last_name+' · '+event.title)
+        store.notices.alert(event.created_by,event.team_id,result+' · '+person.first_name+' '+person.last_name+' · '+event.title)
       })
     },
     // Everyone invited, including people who declined and still need a replacement.
     eventPeople(eventId){
-      return db.prepare(`SELECT a.id,a.first_name,a.last_name,r.status FROM event_participants p JOIN accounts a ON a.id=p.account_id
-        LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
-        WHERE p.event_id=? ORDER BY COALESCE(r.status,'')='declined' DESC,a.first_name,a.last_name`).all(eventId)
+      return store.events.people(eventId)
     },
     eventResponses(eventId){
-      return db.prepare(`SELECT a.first_name,a.last_name,r.status FROM event_replies r
-        JOIN accounts a ON a.id=r.account_id WHERE r.event_id=? ORDER BY a.first_name,a.last_name`).all(eventId)
+      return store.events.responses(eventId)
     },
     // With a person, only that person's activities are returned, in every team.
     eventAssignments(context,start,end,person=null){
-      return db.prepare(`SELECT a.id,a.first_name,a.last_name,m.role,e.id AS event_id,e.title,e.team_id,t.name AS team_name,e.start_at,e.end_at
-        FROM event_participants p JOIN account_events e ON e.id=p.event_id
-        JOIN accounts a ON a.id=p.account_id JOIN account_teams t ON t.id=e.team_id
-        LEFT JOIN account_memberships m ON m.account_id=a.id AND m.team_id=e.team_id
-        LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
-        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND substr(e.start_at,1,10)<=? AND e.end_at>?
-          AND CASE WHEN ? IS NULL THEN ?='owner' OR e.team_id=? ELSE p.account_id=? END
-          AND COALESCE(r.status,'accepted')='accepted'
-        ORDER BY e.start_at,a.first_name,a.last_name`).all(end,start+'T00:00',person,context.role,context.team?.team_id??null,person)
+      return store.events.assignments(end,start+'T00:00',person,context.role,context.team?.team_id??null,person)
     },
     // A confirmed activity stays on the person's own calendar after a promotion or a transfer.
     personalEvents(context,start,end) {
       const team=context.team?.team_id??null,id=context.accountId
-      return db.prepare(`SELECT e.*,t.name AS team_name,r.status AS my_reply FROM account_events e
-        JOIN account_teams t ON t.id=e.team_id
-        LEFT JOIN event_participants p ON p.event_id=e.id AND p.account_id=?
-        LEFT JOIN event_replies r ON r.event_id=e.id AND r.account_id=p.account_id
-        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND CASE WHEN p.account_id IS NULL
-            THEN ?='employee' AND e.team_id=? AND NOT EXISTS(SELECT 1 FROM event_participants o WHERE o.event_id=e.id)
-            ELSE COALESCE(r.status,'accepted')='accepted' OR r.status='pending' AND (?='owner' OR e.team_id=?) END
-        ORDER BY e.start_at,e.id`).all(id,end,start+'T00:00',context.role,team,context.role,team)
+      return store.events.personal(id,end,start+'T00:00',context.role,team,context.role,team)
     },
     events(context,start='0001-01-01',end='9999-12-31') {
-      return db.prepare(`SELECT e.*,t.name AS team_name,
-        (SELECT status FROM event_replies WHERE event_id=e.id AND account_id=?) AS my_reply,
-        (SELECT needed FROM event_requirements WHERE event_id=e.id) AS needed,
-        CASE WHEN ?<>'employee' THEN (SELECT group_concat(a.first_name||' '||a.last_name, ', ') FROM event_requirements r,json_each(r.mandatory) j JOIN accounts a ON a.id=j.value WHERE r.event_id=e.id) END AS required_names,
-        CASE WHEN ?<>'employee' THEN (SELECT group_concat(a.first_name||' '||a.last_name, ', ')
-          FROM event_participants p JOIN accounts a ON a.id=p.account_id
-          LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
-          WHERE p.event_id=e.id AND COALESCE(r.status,'accepted')='accepted') END AS participants
-        FROM account_events e JOIN account_teams t ON t.id=e.team_id
-        WHERE e.cancelled_at IS NULL AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
-          AND substr(e.start_at,1,10)<=? AND e.end_at>? AND (?='owner' OR e.team_id=?)
-          AND (?<>'employee' OR NOT EXISTS (SELECT 1 FROM event_participants p WHERE p.event_id=e.id)
-            OR EXISTS (SELECT 1 FROM event_participants p WHERE p.event_id=e.id AND p.account_id=?))
-          AND (?<>'employee' OR COALESCE(my_reply,'')<>'declined')
-        ORDER BY e.start_at,e.id`).all(context.accountId??null,context.role,context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null,context.role)
+      return store.events.visibleTo(context.accountId??null,context.role,context.role,end,start+'T00:00',context.role,context.team?.team_id??null,context.role,context.accountId??null,context.role)
     },
     staffingQueue(context){
       if(!context.rights?.includes('fillEvent'))return []
-      return db.prepare("SELECT s.*,t.name AS team_name FROM staffing_requests s JOIN account_teams t ON t.id=s.team_id WHERE closed_at IS NULL AND (?='owner' OR s.team_id=?) ORDER BY start_at").all(context.role,context.team?.team_id??null)
+      return store.events.staffingQueue(context.role,context.team?.team_id??null)
     },
     dismissStaffing(actor,data){
       if(!isOwner(actor))return 'רק המנהל הראשי יכול לבטל בקשה.'
-      if(!db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=? AND closed_at IS NULL').run(Number(data.get('draft'))).changes)return 'הבקשה כבר נסגרה.'
+      if(!store.events.dismissStaffing(Number(data.get('draft'))).changes)return 'הבקשה כבר נסגרה.'
     },
     createEvent(id,context,data) {
       if(!rights.read(id).includes(data.get('draft')?'fillEvent':'createEvent'))return 'אין הרשאה להוסיף פעילות.'
@@ -1212,16 +1026,16 @@ export function accountWorkspace(db,clock=Date.now) {
             return 'הבקשה נסגרה או שפרטיה השתנו. יש לפתוח אותה מחדש.'
         }
         if(data.get('send')){
-          if(draft||current.role!=='owner'||!managerFor.get(team))return 'יש לבחור צוות עם מנהל כדי להעביר אליו את השיבוץ.'
-          const manager=managerFor.get(team).account_id
+          if(draft||current.role!=='owner'||!store.teams.managerOf(team))return 'יש לבחור צוות עם מנהל כדי להעביר אליו את השיבוץ.'
+          const manager=store.teams.managerOf(team).account_id
           if(manager===id)return 'הצוות הזה בניהולך. אפשר לבחור את המשתתפים ולשמור את הפעילות ישירות.'
           if(!rights.read(manager).includes('fillEvent'))return 'יש להעניק למנהל הרשאה לשיבוץ פעילות שהתקבלה.'
-          alert.run(manager,team,'משימה חדשה לשיבוץ · '+title+' · '+readableStamp(startAt)+' · נדרשים '+needed)
-          db.prepare('INSERT INTO staffing_requests(team_id,title,start_at,end_at,needed,created_by) VALUES (?,?,?,?,?,?)').run(team,title,startAt,endAt,needed,id)
+          store.notices.alert(manager,team,'משימה חדשה לשיבוץ · '+title+' · '+readableStamp(startAt)+' · נדרשים '+needed)
+          store.events.askForStaff(team,title,startAt,endAt,needed,id)
           return
         }
         const mode=data.get('audience')||'all'
-        const available=new Set(db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='employee'").all(team).map(row=>row.account_id))
+        const available=new Set(store.teams.employees(team).map(row=>row.account_id))
         const chosen=mode==='all'?[...available]:[...new Set(data.getAll('participant'))]
         const requestReplies=current.role!=='owner'&&!draft
         const invitedOwners=requestReplies?[...new Set(data.getAll('inviteOwner'))]:[]
@@ -1236,19 +1050,16 @@ export function accountWorkspace(db,clock=Date.now) {
         if(!ranked)return 'טווח הפעילות אינו תקין.'
         const blocked=ranked.find(p=>chosen.includes(p.id)&&p.reason&&!p.movable)
         if(blocked)return 'לא ניתן לשבץ את '+nameOf(blocked.id)+' עקב '+blocked.reason+'. יש לרענן את ההמלצות.'
-        const inserted=db.prepare(`INSERT INTO account_events(team_id,title,start_at,end_at,created_by)
-        SELECT id,?,?,?,? FROM account_teams WHERE id=? AND id NOT IN (SELECT team_id FROM account_team_archives) RETURNING *`).get(title,startAt,endAt,id,team)
+        const inserted=store.events.create(title,startAt,endAt,id,team)
         if(!inserted)return 'הצוות שנבחר לא קיים.'
-        const invite=db.prepare('INSERT INTO event_participants VALUES (?,?)')
-        const ask=db.prepare('INSERT INTO event_replies(event_id,account_id) VALUES (?,?)')
         for(const key of chosen){
-          invite.run(inserted.id,key)
-          if(requestReplies)ask.run(inserted.id,key)
+          store.events.addParticipant(inserted.id,key)
+          if(requestReplies)store.events.askParticipant(inserted.id,key)
         }
-        db.prepare('INSERT INTO event_requirements VALUES (?,?,?)').run(inserted.id,chosen.length,JSON.stringify(mandatory))
+        store.events.saveNeeds(inserted.id,chosen.length,JSON.stringify(mandatory))
         const movable=ranked.filter(p=>chosen.includes(p.id)&&p.movable).map(p=>p.id)
         propose(inserted,movable,requestReplies,data)
-        if(draft)db.prepare('UPDATE staffing_requests SET closed_at=CURRENT_TIMESTAMP WHERE id=?').run(Number(draft))
+        if(draft)store.events.closeStaffing(Number(draft))
         announce(inserted)
       }))
     },
@@ -1257,29 +1068,29 @@ export function accountWorkspace(db,clock=Date.now) {
       const eventId=Number(data.get('eventId')),out=data.get('out'),into=data.get('in')
       return withPreview(propose=>reschedule(id,'event',()=>{
         const current=this.context(id)
-        const event=db.prepare(`SELECT * FROM account_events WHERE id=? AND cancelled_at IS NULL
-          AND team_id NOT IN (SELECT team_id FROM account_team_archives)`).get(eventId)
+        const event=store.events.active(eventId)
         if(!event||!current.rights.some(key=>key==='createEvent'||key==='fillEvent')||current.role!=='owner'&&current.team?.team_id!==event.team_id)
           return 'אין הרשאה להחליף משתתפים בפעילות הזאת.'
         if(event.start_at<=moment())return 'הפעילות כבר התחילה, ולכן המשתתפים שלה נעולים.'
-        const people=db.prepare('SELECT p.account_id,r.status FROM event_participants p LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id WHERE p.event_id=?').all(eventId)
+        const people=store.events.answers(eventId)
         const leaving=people.find(person=>person.account_id===out)
         if(!leaving||people.some(person=>person.account_id===into))return 'רשימת המשתתפים השתנתה. יש לרענן את הדף.'
         const chosen=rankStaff(db,this,id,new URLSearchParams({team:event.team_id,start:event.start_at.slice(0,10),end:event.end_at.slice(0,10),
           fromTime:event.start_at.slice(11),toTime:event.end_at.slice(11)}))?.find(person=>person.id===into)
         if(!chosen)return 'יש לבחור מחליף מתוך הצוות.'
         if(chosen.reason&&!chosen.movable)return 'לא ניתן לשבץ את '+nameOf(into)+' עקב '+chosen.reason+'.'
-        for(const table of ['event_replies','event_participants'])db.prepare(`DELETE FROM ${table} WHERE event_id=? AND account_id=?`).run(eventId,out)
-        db.prepare('INSERT INTO event_participants VALUES (?,?)').run(eventId,into)
+        store.events.dropReply(eventId,out)
+        store.events.dropParticipant(eventId,out)
+        store.events.addParticipant(eventId,into)
         const ask=leaving.status!==null&&current.role!=='owner'
-        if(ask)db.prepare('INSERT INTO event_replies(event_id,account_id) VALUES (?,?)').run(eventId,into)
-        const {mandatory}=db.prepare('SELECT mandatory FROM event_requirements WHERE event_id=?').get(eventId)||{}
-        if(mandatory)db.prepare('UPDATE event_requirements SET mandatory=? WHERE event_id=?').run(JSON.stringify(JSON.parse(mandatory).filter(key=>key!==out)),eventId)
+        if(ask)store.events.askParticipant(eventId,into)
+        const {mandatory}=store.events.mandatory(eventId)||{}
+        if(mandatory)store.events.saveMandatory(JSON.stringify(JSON.parse(mandatory).filter(key=>key!==out)),eventId)
         propose(event,chosen.movable?[into]:[],ask,data)
         const when=event.title+' · '+timesOf(event.start_at,event.end_at)
-        db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND event_id=? AND read_at IS NULL').run(out,eventId)
-        if(leaving.status!=='declined')alert.run(out,event.team_id,'הוסרת מהפעילות · '+when)
-        db.prepare('INSERT INTO event_notices(account_id,event_id,message) VALUES (?,?,?)').run(into,eventId,'זימון · '+when)
+        store.notices.readUnreadEvent(out,eventId)
+        if(leaving.status!=='declined')store.notices.alert(out,event.team_id,'הוסרת מהפעילות · '+when)
+        store.notices.aboutEvent(into,eventId,'זימון · '+when)
       }))
     },
     cancelEvent(context,data) {
@@ -1290,44 +1101,38 @@ export function accountWorkspace(db,clock=Date.now) {
         if(event?.end_at<=at)return 'הפעילות כבר הסתיימה והשעות שלה נשמרות בעומסים.'
         // The hours already worked stay in the workload, so an activity under way ends now instead of disappearing.
         if(event?.start_at<at){
-          db.prepare('UPDATE account_events SET end_at=? WHERE id=?').run(at,id)
+          store.events.endAt(at,id)
           const message='הפעילות הסתיימה מוקדם · '+event.title+' · '+readableStamp(at)
-          for(const {account_id} of db.prepare(`SELECT p.account_id FROM event_participants p LEFT JOIN event_replies r ON r.event_id=p.event_id AND r.account_id=p.account_id
-            WHERE p.event_id=? AND COALESCE(r.status,'accepted')='accepted'`).all(id))db.prepare('INSERT INTO event_notices(account_id,event_id,message) VALUES (?,?,?)').run(account_id,id,message)
+          for(const {account_id} of store.events.attending(id))store.notices.aboutEvent(account_id,id,message)
           return
         }
-        const result=db.prepare(`UPDATE account_events SET cancelled_at=CURRENT_TIMESTAMP
-        WHERE id=? AND cancelled_at IS NULL AND (?='owner' OR team_id=?) RETURNING *`).get(id,context.role,context.team?.team_id??null)
+        const result=store.events.cancel(id,context.role,context.team?.team_id??null)
         if(!result)return 'הפעילות כבר אינה מוצגת או שאינה שייכת לצוות שלך.'
         announce(result,true)
       })
     },
     unread(id) {
-      return db.prepare('SELECT COUNT(*) AS count FROM all_workspace_notices WHERE account_id=? AND read_at IS NULL').get(id).count
+      return store.notices.unread(id).count
     },
     notifications(id) {
       const readable=new Map(this.requests(id,this.context(id)).map(r=>[r.id,r]))
-      return db.prepare(`SELECT v.message,v.created_at,v.read_at,v.event_date,(SELECT n.request_id FROM account_notifications n
-          WHERE n.id=v.id AND n.account_id=v.account_id AND n.message=v.message AND n.created_at=v.created_at) AS request_id
-        FROM all_workspace_notices v WHERE v.account_id=? ORDER BY v.created_at DESC,v.id DESC LIMIT 100`).all(id)
+      return store.notices.all(id)
         .map(({request_id,...notice})=>({...notice,request:readable.get(request_id)||null}))
     },
     readNotifications(id) {
-      db.prepare('UPDATE shift_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
-      db.prepare('UPDATE activity_alerts SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
-      db.prepare('UPDATE event_notices SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
-      db.prepare('UPDATE account_notifications SET read_at=CURRENT_TIMESTAMP WHERE account_id=? AND read_at IS NULL').run(id)
+      store.notices.readShifts(id)
+      store.notices.readAlerts(id)
+      store.notices.readEvents(id)
+      store.notices.readRequests(id)
     },
     history(id) {
-      return db.prepare(`SELECT h.action,h.at,COALESCE(x.asked_from,r.start_date||'T00:00') AS asked_from,COALESCE(x.asked_until,r.end_date||'T24:00') AS asked_until,a.first_name,a.last_name,o.account_id IS NOT NULL AS by_owner FROM account_request_history h
-        JOIN account_requests r ON r.id=h.request_id LEFT JOIN account_request_times x ON x.request_id=h.request_id
-        LEFT JOIN workspace_owner o ON o.account_id=h.actor_id JOIN accounts a ON a.id=h.actor_id WHERE h.request_id=? ORDER BY h.id`).all(id)
+      return store.requests.history(id)
     },
     // The people an open request waits for now. It is empty when the team has no manager.
     waitingFor(request) {
       if(request.cancelled||!['review','final'].includes(request.status))return null
-      const ids=request.status==='final'?ownerIds():[managerFor.get(request.team_id)?.account_id].filter(Boolean)
-      return ids.map(id=>db.prepare('SELECT first_name,last_name FROM accounts WHERE id=?').get(id))
+      const ids=request.status==='final'?ownerIds():[store.teams.managerOf(request.team_id)?.account_id].filter(Boolean)
+      return ids.map(id=>store.people.fullName(id))
     },
     // A shift that has already begun stays as it is, even when a leave starts in the middle of it.
     startedShiftDuring(request) {
@@ -1407,19 +1212,11 @@ export function accountWorkspace(db,clock=Date.now) {
       if(returns<=leaves)return 'החזרה צריכה להיות אחרי היציאה.'
       if(start<today()||returns<=moment())return 'אפשר לבקש יציאה מהיום והלאה. זמן שכבר עבר לא משתנה.'
       return atomic(()=>{
-        const added=db.prepare(`
-        INSERT INTO account_requests(account_id,team_id,start_date,end_date,reason,status)
-        SELECT m.account_id,m.team_id,?,?,?,'review' FROM account_memberships m
-        WHERE m.account_id=? AND m.role='employee'
-          AND EXISTS (SELECT 1 FROM account_memberships manager WHERE manager.team_id=m.team_id AND manager.role='manager')
-          AND NOT EXISTS (SELECT 1 FROM account_requests r LEFT JOIN account_request_times x ON x.request_id=r.id WHERE r.account_id=m.account_id AND r.status IN ('review','final','approved') AND ${leavesAt}<? AND ${returnsAt}>?
-            AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=r.id))
-        RETURNING id,team_id
-      `).get(start,returns.slice(0,10),reason,id,returns,leaves)
+        const added=store.requests.submit(start,returns.slice(0,10),reason,id,returns,leaves)
         if(!added)return 'חסר מנהל צוות או שכבר קיימת בקשה חופפת.'
-        db.prepare('INSERT INTO account_request_times VALUES (?,?,?,?,?)').run(added.id,leaves,returns,leaves,returns)
-        log.run(added.id,id,'submitted')
-        notify([managerFor.get(added.team_id)?.account_id],id,added.id,
+        store.requests.recordTimes(added.id,leaves,returns,leaves,returns)
+        store.requests.log(added.id,id,'submitted')
+        notify([store.teams.managerOf(added.team_id)?.account_id],id,added.id,
           `בקשת היעדרות חדשה של ${nameOf(id)} (${leaveOf(leaves,returns)}) ממתינה להחלטה שלך.`)
       })
     },
@@ -1445,30 +1242,22 @@ export function accountWorkspace(db,clock=Date.now) {
           const blocked=activityDuring({...pending,leaves_at:from})
           if(blocked)return blocked
         }
-        const updated=db.prepare(`
-        UPDATE account_requests SET status=?,start_date=COALESCE(?,start_date) WHERE id=? AND account_id<>?
-        AND NOT EXISTS (SELECT 1 FROM account_request_cancellations c WHERE c.request_id=account_requests.id) AND (
-          (status='review' AND EXISTS (SELECT 1 FROM account_memberships m WHERE m.account_id=? AND m.team_id=account_requests.team_id AND m.role='manager')) OR
-          (status='review' AND team_id=? AND EXISTS (SELECT 1 FROM account_memberships m
-            WHERE m.account_id=account_requests.account_id AND m.team_id=account_requests.team_id AND m.role='employee')) OR
-          (status='final' AND EXISTS (SELECT 1 FROM workspace_owner WHERE account_id=?))
-        ) RETURNING account_id,team_id
-      `).get(next,late?from.slice(0,10):null,request,id,['manager','owner'].includes(current.role)?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
+        const updated=store.requests.decide(next,late?from.slice(0,10):null,request,id,['manager','owner'].includes(current.role)?id:null,deputy?.team_id??null,context.role==='owner'?id:null)
         if(!updated)return 'הבקשה כבר השתנתה או שאין הרשאה להחליט עליה.'
         const span={account_id:updated.account_id,leaves_at:from,returns_at:pending.returns_at}
         if(late)saveTimes(request,pending,span)
-        log.run(request,id,next)
-        if(why)db.prepare('INSERT INTO account_request_rejections VALUES (?,?)').run(request,why)
+        store.requests.log(request,id,next)
+        if(why)store.requests.saveRejection(request,why)
         const later=why?` סיבה: ${why}`:late?` היא חלה מ־${readableStamp(from)}, כי הזמן שלפני כן כבר עבר.`:''
         const dates=leaveOf(from,pending.returns_at),step=requestSteps(this.history(request)).at(-1).text
         notify([updated.account_id],id,request,`בקשת ההיעדרות שלך (${dates}) ${step}.${later}`)
-        notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:managerFor.get(updated.team_id)?.account_id],id,request,
+        notify([deputy&&next==='approved'&&ownerLeads(updated.team_id)?null:store.teams.managerOf(updated.team_id)?.account_id],id,request,
           `בקשת ההיעדרות של ${nameOf(updated.account_id)} (${dates}) ${step}.${later}`)
         if(next==='approved')declineInvites(span)
         if(next==='final')notify(ownerIds(),id,request,`בקשת ההיעדרות של ${nameOf(updated.account_id)} (${pending.team_name}, ${dates}) הומלצה לאישור על ידי ${nameOf(id)} וממתינה לאישור הסופי שלך. סיבת הבקשה: ${pending.reason}.`)
         if(next!=='approved')return
         const compared=compareTeam({...pending,...span})
-        shifts.syncLeave(id,request,membership.get(updated.account_id)?.team_id??updated.team_id)
+        shifts.syncLeave(id,request,store.teams.membership(updated.account_id)?.team_id??updated.team_id)
         // The schedule may have changed since the page was opened, so what counts is the plan that is saved now.
         const effect=compared()
         if(effect.token&&data.get('confirmed')!==effect.token){
@@ -1497,24 +1286,24 @@ export function accountWorkspace(db,clock=Date.now) {
         if(started&&row.returns_at<=now)return 'ההיעדרות כבר הסתיימה ונשמרת כפי שהייתה.'
         if(!own&&!this.mayCancel(context,row))return refused
         const who=row.account_id,by=own?'':` על ידי ${nameOf(id)}`,because=!own&&why?` סיבה: ${why}`:''
-        const managers=[managerFor.get(membership.get(who)?.team_id??row.team_id)?.account_id,...(row.status!=='review'?ownerIds():[])].filter(other=>other!==who)
+        const managers=[store.teams.managerOf(store.teams.membership(who)?.team_id??row.team_id)?.account_id,...(row.status!=='review'?ownerIds():[])].filter(other=>other!==who)
         if(started){
           // The time already spent away stays on record. The person is available again from now.
           const returns_at=closing(now)
-          db.prepare('UPDATE account_requests SET end_date=? WHERE id=?').run(returns_at.slice(0,10),request)
+          store.requests.endOn(returns_at.slice(0,10),request)
           saveTimes(request,row,{leaves_at:row.leaves_at,returns_at})
-          log.run(request,id,'shortened')
+          store.requests.log(request,id,'shortened')
           if(!own)notify([who],id,request,`היציאה שלך הסתיימה${by}, ב־${readableStamp(now)}. מעכשיו אפשר לשבץ אותך.${because}`)
           notify(managers,id,request,own?`${nameOf(who)}: חזרה מוקדמת מהיעדרות, ב־${readableStamp(now)}.`:`${nameOf(who)}: היציאה הסתיימה${by}, ב־${readableStamp(now)}.${because}`)
         }else{
-          db.prepare('INSERT INTO account_request_cancellations(request_id) VALUES (?)').run(request)
-          log.run(request,id,'cancelled')
-          if(!own&&why)db.prepare('INSERT INTO account_request_rejections VALUES (?,?)').run(request,why)
+          store.requests.cancel(request)
+          store.requests.log(request,id,'cancelled')
+          if(!own&&why)store.requests.saveRejection(request,why)
           const dates=leaveOf(row.leaves_at,row.returns_at)
           if(!own)notify([who],id,request,`היציאה שלך (${dates}) בוטלה${by}.${because}`)
           notify(managers,id,request,`${nameOf(who)}: בקשת ההיעדרות (${dates}) בוטלה${by}.${because}`)
         }
-        const freed={team_id:membership.get(who)?.team_id??row.team_id,from:Math.max(Date.parse(now+'Z'),Date.parse(row.leaves_at+'Z')),until:Date.parse(row.returns_at+'Z')}
+        const freed={team_id:store.teams.membership(who)?.team_id??row.team_id,from:Math.max(Date.parse(now+'Z'),Date.parse(row.leaves_at+'Z')),until:Date.parse(row.returns_at+'Z')}
         const moved=row.status==='approved'?shifts.syncReturn(id,request,freed):0
         // For the page that answers.
         data.set('moved',moved)
