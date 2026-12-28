@@ -38,6 +38,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node --test tests/demo.test.mjs
+  container:
+    # The image that a hosting service would run: built, started, used, stopped and started again on the same data.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/container-check.mjs
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

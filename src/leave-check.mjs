@@ -1,5 +1,6 @@
 import { availableParallelism } from 'node:os'
 import { Worker } from 'node:worker_threads'
+import { log } from './log.mjs'
 
 // Planning can take seconds. Threads of their own do it, so that everyone's pages keep opening.
 const most=Math.max(1,Math.min(3,availableParallelism()-1))
@@ -26,7 +27,7 @@ function start() {
     thread.job?.reject(error)
     assign()
   }
-  worker.on('message',({answer,error})=>{
+  worker.on('message',({answer,error,stack})=>{
     // An answer that was already on its way when the thread was stopped. The thread must not get another job.
     if(thread.stopped)return
     const {resolve,reject}=thread.job
@@ -34,7 +35,7 @@ function start() {
     thread.job=null
     worker.unref()
     idle.push(thread)
-    if(error)reject(Error(error))
+    if(error)reject(Object.assign(Error(error),{stack}))
     else resolve(answer)
     assign()
   })
@@ -76,7 +77,7 @@ export function leaveChecks(db,workspace) {
       try{answer=await checkLeaves(db.location(),ids,Date.now(),{first,signal:stop.signal})}
       catch(error){
         if(stop.signal.aborted)return
-        console.error('Leave check failed',error.message)
+        log.failure('Leave check failed',error)
       }
       // The schedule may have changed on the way, and then the answer belongs to the new one. The second time it counts as failed.
       const again=(tries.get(key)||0)+1
@@ -99,7 +100,7 @@ export function leaveChecks(db,workspace) {
     for(const [key,{stop}] of running)if(!missing.some(job=>job.key===key))stop.abort()
     for(const job of missing){
       if(running.size>=most)break
-      if(!running.has(job.key))run(job).then(refresh).catch(error=>console.error('Leave check failed',error.message))
+      if(!running.has(job.key))run(job).then(refresh).catch(error=>log.failure('Leave check failed',error))
     }
   }
   // Resolves when the answer for this request alone is there, so that its approval has a plan to use.

@@ -32,6 +32,6 @@ parentPort.on('message',({path,ids,change,attempt,ask,now})=>{
     const workspace=accountWorkspace(db,()=>now)
     parentPort.postMessage({answer:change?plansFor(workspace,change):attempt?tryChange(workspace,attempt):ask?workspace[ask.name](...ask.args):workspace.checkLeaves(ids)})
   }catch(error){
-    parentPort.postMessage({error:error.message})
+    parentPort.postMessage({error:error.message||error.name,stack:error.stack})
   }finally{db?.close()}
 })

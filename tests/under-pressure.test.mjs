@@ -126,7 +126,7 @@ async function site(t,people) {
   })
   async function open() {
     const port=20000+Math.floor(Math.random()*20000),origin=`http://127.0.0.1:${port}`
-    server=spawn(process.execPath,['src/account-server.mjs'],{env:{...process.env,ACCOUNT_DB:path,ACCOUNT_PORT:String(port)},stdio:['ignore','ignore','pipe']})
+    server=spawn(process.execPath,['src/account-server.mjs'],{env:{...process.env,ACCOUNT_DB:path,ACCOUNT_PORT:String(port),ACCOUNT_LOG_LEVEL:'error'},stdio:['ignore','ignore','pipe']})
     server.stderr.on('data',text=>errors+=text)
     for(let tries=0;;tries++){
       try{await fetch(origin+'/healthz');break}

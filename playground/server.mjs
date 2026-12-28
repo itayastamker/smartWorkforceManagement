@@ -7,7 +7,7 @@ import { addDemoData } from '../src/demo-data.mjs'
 import { demoAccounts } from '../src/demo-accounts.mjs'
 
 await given
-Object.assign(process.env,{ACCOUNT_DEMO:'1',ACCOUNT_ASSISTANT:'0',ACCOUNT_DB:'/playground.sqlite',ACCOUNT_PORT:'3014'})
+Object.assign(process.env,{ACCOUNT_DEMO:'1',ACCOUNT_ASSISTANT:'0',ACCOUNT_LOG_LEVEL:'error',ACCOUNT_DB:'/playground.sqlite',ACCOUNT_PORT:'3014'})
 addDemoData(openAccountDatabase())
 await import('../src/account-server.mjs')
 

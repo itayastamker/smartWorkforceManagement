@@ -28,11 +28,16 @@ import { assistantPackage } from './assistant-package.mjs'
 import { answerMessage } from './assistant-protocol.mjs'
 import { assistantTools, instructions } from './assistant-tools.mjs'
 import { renderAssistant } from './assistant-views.mjs'
-import { accountConfig } from './account-config.mjs'
+import { accountConfig, unknownSettings } from './account-config.mjs'
+import { log } from './log.mjs'
+import { requestLog, summaryMs } from './request-log.mjs'
 import { demoAccounts } from './demo-accounts.mjs'
 
-const {demo, assistant:withAssistant, forwarded, origin, pilotDir, port, host}=accountConfig(process.env)
-const pilot = pilotDir ? openPilot(pilotDir, Number(process.env.ACCOUNT_PILOT_LIMIT || 50)) : null
+const {demo, assistant:withAssistant, forwarded, origin, pilotDir, pilotLimit, logging, port, host}=accountConfig(process.env)
+log.configure(logging)
+for(const name of unknownSettings(process.env))log.warn('Unknown setting is ignored',{name})
+const traffic=requestLog(log)
+const pilot = pilotDir ? openPilot(pilotDir, pilotLimit) : null
 const derive = promisify(scrypt)
 const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
 const themeScript=await readFile(new URL('./theme.mjs',import.meta.url))
@@ -1300,7 +1305,7 @@ async function attempt(operation,account,given,allowed,rounds) {
     }
     try{plans=await plansAhead(db.location(),called,Date.now())}
     catch(error){
-      console.error('Planning ahead failed',error.message)
+      log.failure('Planning ahead failed',error)
       if(failed)round=rounds
       failed=true
     }
@@ -1316,9 +1321,9 @@ function planJoined() {
       joinedSince=false
       const owner=db.prepare('SELECT account_id AS id FROM workspace_owner').get()
       const {error}=await perform({update:()=>planner.planJoined(owner.id)},owner,new URLSearchParams(),()=>!joinedSince)
-      if(error)console.error('Planning for new members failed',error)
+      if(error)log.error('Planning for new members was refused')
     }
-  })().catch(error=>console.error('Planning for new members failed',error.message)).finally(()=>{
+  })().catch(error=>log.failure('Planning for new members failed',error)).finally(()=>{
     joinPlan=null
     checks.refresh()
   })
@@ -1342,7 +1347,7 @@ function startReplan(account,data) {
     }
     return null
   }).then(result=>{job.result=result},error=>{
-    console.error('Replan failed',error.message)
+    log.failure('Replan failed',error,{team})
     job.failed=true
   }).finally(()=>{
     job.running=false
@@ -1693,7 +1698,19 @@ function handlerFor(db) {
   return handlers.get(db)
 }
 const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
+// Hosts ask this before they send visitors. It answers only when the database does.
+function healthy() {
+  try{
+    if(pilot)pilot.check()
+    else localDatabase.prepare('SELECT 1 FROM accounts LIMIT 1').get()
+    return true
+  }catch(error){
+    log.failure('Health check failed',error)
+    return false
+  }
+}
 export const server=http.createServer(async(req,res)=>{
+  const request=traffic.follow(req,res)
   try{
     res.setHeader('Cache-Control','no-store')
     res.setHeader('X-Content-Type-Options','nosniff')
@@ -1701,7 +1718,10 @@ export const server=http.createServer(async(req,res)=>{
     res.setHeader('Referrer-Policy','same-origin')
     res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     if(origin)res.setHeader('Strict-Transport-Security','max-age=31536000')
-    if(req.method==='GET'&&req.url==='/healthz')return res.writeHead(200,{'Content-Type':'text/plain'}).end('ok')
+    if(req.method==='GET'&&req.url==='/healthz'){
+      const well=healthy()
+      return res.writeHead(well?200:503,{'Content-Type':'text/plain'}).end(well?'ok':'unavailable')
+    }
     const listeningPort=server.address().port
     const hosts=origin?[origin.host]:[`${localAuthority}:${listeningPort}`]
     if(host==='127.0.0.1')hosts.push(`localhost:${listeningPort}`)
@@ -1724,14 +1744,31 @@ export const server=http.createServer(async(req,res)=>{
     const handler=session?handlerFor(session.db):defaultHandler
     await handler(req,res,url,hash,session)
   }catch(error){
-    console.error('Request failed',error.code||error.name)
+    request.failed(error)
     if(!res.headersSent)res.writeHead(500,{'Content-Type':'text/plain; charset=utf-8'})
-    res.end('אירעה תקלה. נסו שוב.')
+    res.end('אירעה תקלה. נסו שוב.\nמספר התקלה: '+request.id)
   }
 })
-server.on('close',()=>localDatabase?.close())
+server.on('close',()=>{
+  traffic.summarize()
+  localDatabase?.close()
+})
+setInterval(traffic.summarize,summaryMs).unref()
 // Browsers keep a connection for the next page. Closing it early can lose a form that is just being sent.
 server.keepAliveTimeout=65000
 server.listen(port,host,()=>{
-  if(!demo)console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
+  if(demo)return
+  console.log(`Workforce accounts: ${origin?.origin||'http://'+localAuthority+':'+server.address().port}/login`)
+  log.info('Server started',{port:server.address().port,node:process.versions.node,storage:pilot?'pilot':'local',level:logging.level})
+  // A host stops the server this way. Requests that are being answered get a few seconds to end.
+  for(const signal of ['SIGTERM','SIGINT'])process.once(signal,()=>{
+    log.info('Server stopping',{signal})
+    server.close(()=>{
+      pilot?.close()
+      process.exit(0)
+    })
+    server.closeIdleConnections()
+    setTimeout(()=>server.closeAllConnections(),5000).unref()
+  })
+  process.on('uncaughtExceptionMonitor',error=>log.failure('Server crashed',error))
 })
