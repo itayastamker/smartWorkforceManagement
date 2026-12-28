@@ -108,7 +108,7 @@ More than 100 tests cover the planner, permissions, leave and the HTTP pages. Br
 - A team without spare people has no slack. When two or more are away at once, some of the others can reach 20 hours in a row, standby with sleep included, and places can still stay open. The site warns about it before the leave is approved.
 - Not in use by a real organization. The public demo runs only in the visitor's browser. There is no shared hosted version.
 - Hebrew only, and all times are in the Israel time zone.
-- No password recovery and no email. Notices appear only inside the site.
+- Notices appear only inside the site. Email is used only to confirm an address and recover a password, and only after a [mail service](docs/DEVELOPMENT.md#email-delivery) is set up.
 - Two levels of approval, team manager and main manager. The [requirements](docs/requirements/SRS_EN.md) describe a deeper hierarchy, attachments and templates, which are not built.
 - One server process with one SQLite file. That suits one organization, not many servers.
 

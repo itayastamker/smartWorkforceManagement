@@ -222,7 +222,7 @@ test('a commander marks someone as unavailable for a short time, only with the r
 
 test('a hosted sample space has its own keys',{timeout:60000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workforce-assistant-pilot-')),site=await startServer(t,{ACCOUNT_DB:'',ACCOUNT_PILOT_DIR:directory},directory)
-  const lead=async username=>(await site.request('/register','',{username,teamName:username+'-team',password:'synthetic-pilot-pass',samples:'on'})).cookie
+  const lead=async username=>(await site.request('/register','',{firstName:username,lastName:'Sample',email:username+'@example.test',teamName:username+'-team',password:'synthetic-pilot-pass',samples:'on'})).cookie
   const [first,second]=[await lead('lead1'),await lead('lead2')],key=await site.connect(first),other=await site.connect(second)
   assert.match(key,/^wf_[0-9a-f]{32}_/)
   assert.equal((await site.call(key,'get_status')).teams[0].name,'lead1-team')

@@ -19,8 +19,9 @@ import { loadReasons } from './load-reasons.mjs'
 import { workspacePicker } from './workspace-inputs.mjs'
 import { parseDateInput, weeksInMonth } from './date-time-input.mjs'
 
-import { openPilot } from './pilot.mjs'
-import { pilotForm, pilotIntro, pilotTabs, pilotWelcome, pilotInvitations, pilotInviteLink } from './pilot-views.mjs'
+import { openPilot, validEmail } from './pilot.mjs'
+import { openMailer, messages } from './mailer.mjs'
+import { pilotForm, pilotIntro, pilotTabs, pilotTitles, pilotAccount, pilotWelcome, pilotInvitations, pilotInviteLink } from './pilot-views.mjs'
 
 import { assistantChanges, outOfDate } from './assistant-changes.mjs'
 import { assistantKeys, readKey } from './assistant-keys.mjs'
@@ -38,7 +39,28 @@ log.configure(logging)
 for(const name of unknownSettings(process.env))log.warn('Unknown setting is ignored',{name})
 const traffic=requestLog(log)
 const pilot = pilotDir ? openPilot(pilotDir, pilotLimit) : null
+const mailer = pilot ? openMailer(process.env) : null
+if(origin&&!mailer)log.warn('Email is not configured. Addresses cannot be verified and people cannot recover passwords by themselves')
 const derive = promisify(scrypt)
+const passwordError = password => password.length<12||password.length>128 ? 'הסיסמה צריכה לכלול 12 עד 128 תווים.' : ''
+async function hashPassword(password) {
+  const salt=randomBytes(16).toString('hex')
+  return {salt,verifier:(await derive(password,salt,64)).toString('hex')}
+}
+async function matches(password,candidate) {
+  const validLength=password.length>0&&password.length<=128
+  const actual=await derive(validLength?password:'',candidate?.salt||dummySalt,64)
+  const expected=candidate?Buffer.from(candidate.verifier,'hex'):Buffer.alloc(64)
+  return timingSafeEqual(actual,expected)&&Boolean(candidate)&&validLength
+}
+const linkUrl=(req,token)=>`${origin?.origin||'http://'+req.headers.host}/link?token=${token}`
+// Too many links to one address are skipped silently, so the reply does not reveal who has an account.
+async function mailLink(req,purpose,details) {
+  const token=pilot.createLink(purpose,details)
+  if(!token)return
+  try{await mailer(details.address,...messages[purpose],purpose==='exists'?null:linkUrl(req,token))}
+  catch(error){pilot.dropLink(token);throw error}
+}
 const workspaceCss = await readFile(new URL('./account.css', import.meta.url))
 const themeScript=await readFile(new URL('./theme.mjs',import.meta.url))
 const fonts=new Map(await Promise.all(['hebrew','latin'].flatMap(set=>[400,500,600,700].map(async weight=>{
@@ -97,10 +119,11 @@ const tryOnCopy=given=>{
 }
 const changes=workspace&&assistantChanges(db,workspace,tryOnCopy),assistantKey=workspace&&assistantKeys(db)
 const assistant=workspace&&assistantTools({db,workspace,changes,ask:(name,args)=>askCopy(db.location(),name,args,Date.now())})
-const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE email=? OR id=?')
-const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>?')
+const accountFor = !pilot && db.prepare('SELECT id,email,first_name,last_name,salt,verifier FROM accounts WHERE (email=? OR id=?) AND id NOT IN (SELECT account_id FROM account_removals WHERE restored_at IS NULL)')
+const sessionFor = !pilot && db.prepare('SELECT a.id,a.email,a.first_name,a.last_name FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>? AND a.id NOT IN (SELECT account_id FROM account_removals WHERE restored_at IS NULL)')
 const testAccounts = !pilot && db.prepare(`SELECT id,email,first_name,last_name FROM accounts
-  WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>? ORDER BY first_name,last_name,id`)
+  WHERE lower(substr(email,instr(email,'@')+1))='example.test' AND id<>?
+  AND id NOT IN (SELECT account_id FROM account_removals WHERE restored_at IS NULL) ORDER BY first_name,last_name,id`)
 
 // Notices from earlier versions wrote dates with slashes, which change places inside Hebrew text.
 function noticeText(message){
@@ -127,8 +150,8 @@ function render(view, error = '', account = null, params = null) {
   const signup = view === 'register'
   const context = account && workspace.context(account.id)
   const title = account ? ({overview:'תמונת מצב',people:'כוח אדם',profile:'פרופיל',requests:'בקשות ואישורים',calendar:'לוח זמנים',notifications:'התראות',tasks:'משימות צוות',events:'פעילויות חד־פעמיות',workload:'חלוקת עומסים',assistant:'עוזר AI',invite:'הזמנה לצוות'}[view] || 'החשבון שלי') :
-    view==='join'?'הצטרפות לצוות':signup?(pilot?'פתיחת סביבת ניסיון':'יצירת חשבון'):'התחברות'
-  const form = account ? renderWorkspace(view,account,context,params) : pilot ? pilotForm(view,params) :
+    pilot?pilotTitles[view]:signup?'יצירת חשבון':'התחברות'
+  const form = account ? renderWorkspace(view,account,context,params) : pilot ? pilotForm(view,params,Boolean(mailer)) :
     `<form method="post" action="/${view}">
       ${signup ? '<label>שם פרטי<input name="firstName" autocomplete="given-name" maxlength="60" required></label><label>שם משפחה<input name="lastName" autocomplete="family-name" maxlength="60" required></label><label>אימייל לדוגמה<input name="email" type="email" autocomplete="email" maxlength="254" required dir="ltr"></label>' : '<label>אימייל או מזהה אישי<input name="identifier" autocomplete="username" maxlength="254" required dir="ltr"></label>'}
       <label>סיסמה<input type="password" name="password" autocomplete="${signup?'new-password':'current-password'}" ${signup?'minlength="12" aria-describedby="password-help"':''} maxlength="128" required dir="ltr"></label>
@@ -140,8 +163,8 @@ function render(view, error = '', account = null, params = null) {
   const note=account&&view==='overview'?`<strong>${dayName.format(calendarPeriod().current)}</strong> <span>נכון לשעה <bdi>${workspace.moment().slice(11,16)}</bdi></span>`:''
   const body=account?renderWorkspaceLayout({view,title,note,content,account,context,accountAvatar:avatar({...account,has_photo:workspace.profileDetails(account.id)?.has_photo}),unread:view==='notifications'?0:workspace.unread(account.id),requestBadge:mayDecide(context)?workspace.requests(account.id,context).filter(r=>decides(context,r)).length:workspace.unreadRequests(account.id,context)}):
     `<main class="auth-main"><div class="auth-side">${brand}<p>תכנון משמרות, איזון עומסים וטיפול בבקשות של כל הצוותים במקום אחד.</p>${authBoard}</div>
-    <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון · נתונים בדויים בלבד':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
-    ${demo&&view==='login'?demoSignIn():''}${pilot?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
+    <section class="panel account-form${pilot?' pilot-auth':''}">${pilot?pilotTabs(view):''}<p class="muted">${pilot?'סביבת ניסיון':'סביבה מקומית · נתוני דוגמה בלבד'}</p><h1>${title}</h1>
+    ${demo&&view==='login'?demoSignIn():''}${pilot&&pilotIntro(view)?`<p>${pilotIntro(view)}</p>`:''}${content}</section></main>`
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · מערכת ניהול כוח אדם</title><link rel="preload" href="/fonts/plex-hebrew-400.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/account.css?v=workspace"><script src="/theme.mjs"></script>${account?'<script type="module" src="/workspace-pickers.mjs"></script>':''}</head><body>${body}</body></html>`
 }
 
@@ -210,12 +233,16 @@ const optionFor=(p,note='',selected=false)=>({id:p.id,name:`${p.first_name} ${p.
 function managerOptions(account,team,people,ownerLed){
   const members=people.filter(p=>p.team_id===team.id),direct=ownerLed.find(p=>p.led_team===team.id),leader=direct||members.find(p=>p.role==='manager')
   return [{id:'',name:leader?'הסרת המינוי':'בחירת מנהל'},
-    ...direct?[optionFor(direct,' · מנהל ראשי',true)]:ownerLed.length?[]:[optionFor(account,' · מנהל ראשי (אני)')],
+    ...direct?[optionFor(direct,' · מנהל ראשי',true)]:[],
+    ...ownerLed.some(p=>p.id===account.id)?[]:[optionFor(account,' · מנהל ראשי (אני)')],
     ...members.map(p=>optionFor(p,p.deputy?' · סגן':'',p===leader)),
     ...people.filter(p=>p.team_id==null).map(p=>optionFor(p,' · ללא שיוך'))]
 }
 
 const deputyOptions=(team,people)=>[{id:'',name:'ללא סגן'},...people.filter(p=>p.team_id===team.id&&p.role==='employee').map(p=>optionFor(p,'',Boolean(p.deputy)))]
+
+// Sample employees have no login, so they cannot run the organization.
+const ownerOptions=people=>people.filter(p=>!pilot||pilot.login(p.id)).map(p=>optionFor(p,p.team_name?' · '+p.team_name:''))
 
 // Matches for a field that searches a long list. Each kind follows the rights of the form it belongs to.
 function findPeople(account,context,params){
@@ -239,6 +266,7 @@ function findPeople(account,context,params){
         return {name,note:inside?'':p.team_name||'ללא שיוך',href:kind==='person'?'/profile?id='+encodeURIComponent(p.id):`/workload?${new URLSearchParams([...kept,['open',p.team_id],['member',name]])}#load-${p.team_id}`}
       })],text)
   }
+  if(kind==='owner')return context.role==='owner'?findOptions(ownerOptions(workspace.roster(context)),text):null
   const team=workspace.teams().find(item=>String(item.id)===params.get('team'))
   if(context.role!=='owner'||!team)return null
   const people=workspace.roster(context)
@@ -265,6 +293,7 @@ function renderDirectory(account,context,params){
     const open=retryPerson===p.id?' open':''
     return `<details class="org-person-actions ${style}"${open}><summary class="org-person">${content}<span class="org-profile-arrow" aria-hidden="true"></span></summary>
       <div class="org-person-options"><a class="org-action" href="${profileUrl(p.id)}">פרופיל</a>
+      <a class="org-action" href="${profileUrl(p.id)}&confirm=remove#remove">הסרה מהארגון</a>
       <details${open}><summary class="org-action">העברה למסגרת אחרת</summary>${destinations.length?`<form method="post" action="/people/transfer-inline">
         <input type="hidden" name="accountId" value="${esc(p.id)}">
         <input type="hidden" name="previousTeam" value="${p.team_id}">
@@ -358,24 +387,58 @@ function renderDirectory(account,context,params){
   const waiting=pageOf(people.filter(p=>p.team_id==null&&matches(p)),params?.get('waiting'))
   const pending=waiting.items.map(p=>`<article class="account-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a>${membershipForm(p,teams)}</article>`).join('')
   const archives=workspace.archivedTeams().map(team=>`<article class="account-row"><strong>${esc(team.name)}</strong><form method="post" action="/people/teams/restore"><input type="hidden" name="teamId" value="${team.id}"><button>שחזור צוות</button></form></article>`).join('')
-  return `<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${card({...account,role:'owner',has_photo:workspace.profileDetails(account.id)?.has_photo},'panel org-root')}</div>
-    ${ownerLed.length?'':`<details class="panel own-team"><summary>פתיחת צוות בניהולי</summary>
+  const owners=workspace.owners()
+  const removed=workspace.removedPeople().map(p=>`<article class="account-row person-row"><a href="${profileUrl(p.id)}">${displayName(p)}</a><span>תאריך ההסרה <bdi>${utcStamp(p.removed_at)}</bdi></span>${restoreForm(p)}</article>`).join('')
+  return `<div class="people-toolbar">${search}${permissions}</div><div class="people-tree">${owners.map(p=>card(p,'panel org-root')).join('')}</div>
+    ${ownerLed.some(p=>p.id===account.id)?'':`<details class="panel own-team"><summary>פתיחת צוות בניהולי</summary>
       <p>לאנשים שכפופים ישירות אליך, בלי מנהל צוות ביניכם. אפשר למנות בצוות סגן ולתת לו הרשאות, ליצור משימות ולוח, ולאשר בקשות ישירות. הגישה שלך לכל שאר הצוותים לא משתנה. המערכת לא תשבץ אותך למשמרות.</p>
       <form method="post" action="/people/teams"><input type="hidden" name="lead" value="1"><label>שם הצוות<input name="name" maxlength="80" required></label><button class="primary">פתיחת הצוות</button></form>
       <p class="muted">כדי לנהל ישירות צוות שכבר קיים, פותחים אותו ובוחרים בך תחת ״מינוי מנהל מסגרת״.</p></details>`}${tree}
+    ${ownerControls(owners,people)}
     <details class="panel"${query&&waiting.total||params?.has('waiting')?' open':''}><summary>ניהול צוותים ושיוכים</summary><form method="post" action="/people/teams"><label>שם צוות חדש<input name="name" maxlength="80" required></label><button>יצירת צוות</button></form>
-    <h2>חשבונות ללא שיוך</h2>${pending?`<div id="waiting" data-partial>${waiting.pages>1?renderCount(waiting):''}${pending}${renderPager(waiting,to=>`/people?${esc(String(new URLSearchParams({...query?{q:query}:{},waiting:to})))}`)}</div>`:'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}`
+    <h2>חשבונות ללא שיוך</h2>${pending?`<div id="waiting" data-partial>${waiting.pages>1?renderCount(waiting):''}${pending}${renderPager(waiting,to=>`/people?${esc(String(new URLSearchParams({...query?{q:query}:{},waiting:to})))}`)}</div>`:'<p>אין חשבונות ללא שיוך בתצוגה.</p>'}</details>${archives?`<details class="panel"><summary>ארכיון צוותים</summary>${archives}</details>`:''}${removed?`<details class="panel"><summary>אנשים שהוסרו מהארגון</summary>
+      <p class="muted">אין להם גישה למערכת. אחרי שחזור יש לשייך את האדם מחדש לצוות.</p>${removed}</details>`:''}`
 }
 
-function renderPersonProfile(p,viewer,context) {
+const restoreForm=p=>`<form method="post" action="/people/restore"><input type="hidden" name="accountId" value="${esc(p.id)}"><button>שחזור גישה</button></form>`
+
+function ownerControls(owners,people){
+  const candidates=ownerOptions(people)
+  const changes=workspace.ownerChanges()
+  return `<details class="panel" id="owners"><summary>מנהלים ראשיים</summary>
+    <p>למנהל ראשי יש גישה מלאה לכל הצוותים, כולל הסרת אנשים ושינוי המנהלים הראשיים.</p>
+    ${candidates.length?`<form method="post" action="/people/owners/appoint">${personField({label:'מינוי מנהל ראשי',name:'accountId',kind:'owner',required:true,options:[{id:'',name:'בחירת אדם'},...candidates]})}
+      <label class="check"><input type="checkbox" name="transfer" value="1"> להעביר את התפקיד ולבטל את המינוי שלי</label>
+      <small>האדם שימונה יצא מהצוות הנוכחי שלו ובקשות היציאה הפתוחות שלו ייסגרו. מי שמעביר את התפקיד ומנהל צוות בעצמו, נשאר מנהל הצוות הזה.</small><button class="primary">שמירת המינוי</button></form>`:
+      '<p>כדי למנות מנהל ראשי נוסף, הזמינו קודם את האדם לארגון.</p>'}
+    ${owners.length>1?owners.map(p=>`<div class="account-row person-row"><span>${displayName(p)}</span><form method="post" action="/people/owners/release"><input type="hidden" name="accountId" value="${esc(p.id)}"><button class="danger">ביטול המינוי</button></form></div>`).join(''):''}
+    ${changes.length?`<h3>שינויים אחרונים</h3><ul>${changes.map(c=>`<li>${c.action==='appointed'?'מינוי':'ביטול מינוי'} · ${esc(c.name)} · על ידי ${esc(c.actor)} · <bdi>${utcStamp(c.created_at)}</bdi></li>`).join('')}</ul>`:''}</details>`
+}
+
+// The owner sees a password link only for people who cannot receive one by email.
+function accessControls(p,viewer,params){
+  const login=pilot&&pilot.login(p.id)
+  const reset=login&&!login.verified_at?`<h3>איפוס סיסמה</h3>${viewer.issuedReset?`<div role="status"><label>קישור חד־פעמי, תקף ל־24 שעות<input dir="ltr" readonly value="${esc(viewer.issuedReset)}"></label>
+      <p>הקישור מוצג רק עכשיו. שלחו אותו ישירות לאדם עצמו. מי שמחזיק בקישור יכול להיכנס לחשבון.</p></div>`:
+    `<p>לאדם אין אימייל מאומת, ולכן אי אפשר לשחזר את הסיסמה באימייל.</p><form method="post" action="/people/reset-link"><input type="hidden" name="accountId" value="${esc(p.id)}"><button>יצירת קישור לאיפוס סיסמה</button></form>`}`:''
+  const remove=params?.get('confirm')==='remove'?`<div class="task-delete-confirm"><strong>להסיר את ${displayName(p)} מהארגון?</strong>
+      <p>הגישה למערכת תיחסם מיד. המשמרות העתידיות ישובצו מחדש, ובקשות פתוחות ייסגרו. ההיסטוריה נשמרת ואפשר לשחזר את הגישה.${p.role==='manager'?' הצוות יישאר ללא מנהל עד למינוי חדש.':''}</p>
+      <form method="post" action="/people/remove"><input type="hidden" name="accountId" value="${esc(p.id)}"><button class="danger">אישור הסרה</button><a class="btn" href="${profileUrl(p.id)}">ביטול</a></form></div>`:
+    `<p><a class="btn danger" href="${profileUrl(p.id)}&confirm=remove#remove">הסרה מהארגון</a></p>`
+  return `<section class="panel" id="remove"><h2>גישה למערכת</h2>${remove}${reset}</section>`
+}
+
+function renderPersonProfile(p,viewer,context,params) {
   const registration=!pilot&&workspace.registrationDetails(viewer.id,p.id)
   const value=input=>input?`<bdi>${esc(input)}</bdi>`:'<span class="muted">לא הוזן</span>'
   const privateDetails=registration?`<section class="panel profile-details"><h2>פרטי רישום</h2><dl><dt>אימייל</dt><dd>${value(registration.email)}</dd>
     <dt>תעודת זהות לדוגמה</dt><dd>${value(registration.identity_number)}</dd><dt>מספר אישי לדוגמה</dt><dd>${value(registration.personal_number)}</dd></dl></section>`:''
+  const pilotEmail=pilot&&(context.role==='owner'||p.id===viewer.id)&&pilot.login(p.id)?.email
   const history=context.role==='owner'&&p.role!=='owner'?workspace.membershipHistory(p.id):[]
-  const management=context.role==='owner'&&p.role!=='owner'?`<section class="panel"><h2>שיוך ותפקיד</h2>${membershipForm(p,workspace.teams())}${history.length?`<details><summary>היסטוריית שיוך</summary><ul>${history.map(change=>`<li>${esc(change.from_name||'ללא שיוך')} → ${esc(change.to_name)} · ${roles[change.to_role]} · ${esc(change.first_name)} ${esc(change.last_name)} · <bdi>${utcStamp(change.created_at)}</bdi></li>`).join('')}</ul></details>`:''}</section>`:''
+  const management=context.role==='owner'&&p.role!=='owner'?`<section class="panel"><h2>שיוך ותפקיד</h2>${p.removed_at?`<p>האדם הוסר מהארגון ב־<bdi>${utcStamp(p.removed_at)}</bdi> ואין לו גישה למערכת.</p>${restoreForm(p)}`:membershipForm(p,workspace.teams())}${history.length?`<details><summary>היסטוריית שיוך</summary><ul>${history.map(change=>`<li>${esc(change.from_name||'ללא שיוך')} → ${esc(change.to_name)} · ${roles[change.to_role]} · ${esc(change.first_name)} ${esc(change.last_name)} · <bdi>${utcStamp(change.created_at)}</bdi></li>`).join('')}</ul></details>`:''}</section>${p.removed_at?'':accessControls(p,viewer,params)}`:''
   return `<p class="back"><a href="/people">חזרה לעץ כוח האדם</a></p><section class="panel profile-details"><div class="profile-heading">${avatar(p,'profile-photo-large')}<h2>${displayName(p)}</h2></div><dl>
     <dt>תפקיד</dt><dd>${displayRole(p)}</dd><dt>צוות</dt><dd>${esc(p.team_name||'ללא שיוך לצוות')}</dd>
+    ${pilotEmail?`<dt>אימייל</dt><dd>${value(pilotEmail)}</dd>`:''}
     ${p.manager_id&&p.manager_id!==p.id?`<dt>מנהל ישיר</dt><dd><a href="${profileUrl(p.manager_id)}">${esc(p.manager_first_name)} ${esc(p.manager_last_name)}</a></dd>`:''}
     </dl>${p.id===viewer.id?'<p><a href="/account">החשבון שלי</a></p>':''}</section>${management}${privateDetails}`
 }
@@ -902,7 +965,7 @@ function renderEvents(context,params,proposal){
   const audience=`<input type="hidden" name="audience" value="selected">
     <label>כמות נדרשת<input name="needed" type="number" min="1" required value="${esc(params?.get('needed')||'1')}"></label>
     ${draft?`<input name="draft" type="hidden" value="${draft.id}">`:context.role==='owner'?'<button type="submit" hidden disabled></button><button type="submit" name="send" value="1">העברת השיבוץ למנהל הצוות</button>':''}
-    ${!draft&&context.role!=='owner'?`<label class="invite-chief"><input type="checkbox" name="inviteOwner" value="1"${params?.has('inviteOwner')?' checked':''}> זימון המנהל הראשי כחלק מהכמות הנדרשת</label>
+    ${!draft&&context.role!=='owner'?`${workspace.owners().map((p,_,all)=>`<label class="invite-chief"><input type="checkbox" name="inviteOwner" value="${esc(p.id)}"${params?.getAll('inviteOwner').includes(p.id)?' checked':''}> זימון ${all.length>1?displayName(p)+' (מנהל ראשי)':'המנהל הראשי'} כחלק מהכמות הנדרשת</label>`).join('')}
       <p>המוזמנים יוכלו לאשר או לדחות. רק מי שאישר ייספר במצבת המשתתפים.</p>`:''}
     <div class="controls"><button type="button" data-fill>השלמה לפי המלצות</button><button type="button" data-all>כל הצוות</button><button type="button" data-clear>ניקוי בחירה</button></div>
     <p class="muted">ציון גבוה מציין עומס נמוך יחסית לצוות בשבעת הימים שלפני הפעילות. השלמה אוטומטית שומרת על בחירות קיימות.${context.rights.includes('staff')?' אפשר לבחור גם עובד שמשובץ למשמרת. לפני השמירה יוצג מי יחליף אותו.':''}</p>
@@ -1081,7 +1144,7 @@ function renderRequests(account,context,params){
     const steps=workspace.history(r.id),advice=r.cancelled||over?null:requestAdvice(r.status,steps)
     const history=requestSteps(steps).map(step=>`<li>${esc(step.text)} · <bdi>${utcStamp(step.at)}</bdi></li>`).join('')
     const next=workspace.waitingFor(r)
-    const waiting=!next||mine(r)?'':`<p class="request-waiting">${next.first_name===undefined?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${displayName(next)}</strong>`}</p>`
+    const waiting=!next||mine(r)?'':`<p class="request-waiting">${!next.length?'לצוות אין כרגע מנהל שיטפל בבקשה.':`ממתינה עכשיו ל${r.status==='final'?'אישור הסופי':'החלטה'} של <strong>${next.map(displayName).join(' או ')}</strong>`}</p>`
     const shift=workspace.startedShiftDuring(r),stops=shift&&new Date(shift.stop).toISOString()
     const onDuty=shift?`<p class="request-waiting">בזמן היציאה יש משמרת שכבר התחילה ולא תשתנה: <strong>${esc(shift.task.title)}</strong>, עד <bdi>${shiftClock(shift.stop,stops.slice(0,10))}</bdi>.</p>`:''
     const status=r.cancelled?'cancelled':r.status
@@ -1150,7 +1213,7 @@ function renderWorkspace(view,account,context,params) {
   if(view==='invite')return pilotInvitations(workspace.teams(),pilot.codes(account.space),account.issued)
   if(view==='profile'){
     const profile=workspace.visibleProfile(account.id,params?.get('id')||'',context)
-    return profile?renderPersonProfile(profile,account,context):'<p>הפרופיל אינו זמין.</p>'
+    return profile?renderPersonProfile(profile,account,context,params):'<p>הפרופיל אינו זמין.</p>'
   }
   if(view==='tasks'){
     const editable=context.rights.includes(params?.has('edit')?'editTask':'createTask')
@@ -1225,12 +1288,9 @@ function renderWorkspace(view,account,context,params) {
     <div class="photo-form-row"><label>תמונת פרופיל<input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>
     <button class="primary">שמירת תמונה</button>${details?.has_photo?'<button name="removePhoto" value="1">הסרת תמונה</button>':''}</div>
     <p class="muted">התמונה מוצגת למנהל הראשי ולחברי הצוות.</p></form>`
-  if(pilot)return `<section class="panel profile-details"><div class="profile-heading">${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<h2>${displayName(account)}</h2></div>${photoForm}<dl>
-    <dt>שם משתמש</dt><dd><bdi>${esc(account.first_name)}</bdi></dd>
-    <dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd>
-    <dt>תפקיד</dt><dd>${displayRole(context)}</dd>
-    ${context.team?`<dt>צוות</dt><dd>${esc(context.team.team_name)}</dd>`:''}</dl>
-    <form method="post" action="/logout"><button>התנתקות</button></form></section>`
+  if(pilot)return pilotAccount(account,pilot.login(account.id),`<dt>תפקיד</dt><dd>${displayRole(context)}</dd>
+    ${context.team?`<dt>צוות</dt><dd>${esc(context.team.team_name)}</dd>`:''}`,Boolean(mailer),params?.get('saved'),context.role==='owner',
+    `<div class="profile-heading">${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<h2>${displayName(account)}</h2></div>${photoForm}`)
   return `<section class="panel profile-details"><div class="profile-heading">${avatar({...account,has_photo:details?.has_photo},'profile-photo-large')}<h2>${esc(account.first_name)} ${esc(account.last_name)}</h2></div>${photoForm}<dl><dt>תפקיד</dt><dd>${displayRole(context)}</dd>
     <dt>צוות</dt><dd>${context.team?esc(context.team.team_name):'ללא שיוך לצוות'}</dd><dt>מזהה התחברות</dt><dd><bdi>${esc(account.id)}</bdi></dd><dt>אימייל</dt><dd><bdi>${esc(account.email)}</bdi></dd></dl>
     <form method="post" action="/logout"><button>התנתקות</button></form></section>
@@ -1252,7 +1312,7 @@ function respond(res, status, view, error, account, params) {
 function redirect(res, location) {
   res.writeHead(303, {Location:location}).end()
 }
-function createSession(res, id) {
+function createSession(res, id, location='/overview') {
   const token = randomBytes(32).toString('base64url')
   if(pilot){
     pilot.startSession(tokenHash(token),id,now()+lifetime)
@@ -1262,14 +1322,27 @@ function createSession(res, id) {
     db.prepare('INSERT INTO account_sessions VALUES (?,?,?)').run(tokenHash(token),id,now()+lifetime)
     res.setHeader('Set-Cookie',[cookie(token,lifetime),previewCookie('',0)])
   }
-  redirect(res,'/overview')
+  redirect(res,location)
 }
 
-// Which workspace method an action called, so that a worker can make the same call on a copy.
+// Signs in a new member. A short plan is ready at once. A longer one goes on while the new member looks around.
+async function welcome(res,{id,joined}) {
+  if(joined)await Promise.race([handlerFor(joined).planJoined(),new Promise(resolve=>setTimeout(resolve,700))])
+  await turnToSave()
+  return createSession(res,id)
+}
+async function currentPasswordError(account,data) {
+  if(rateLimited(account.id))return 'בוצעו יותר מדי ניסיונות. נסו שוב בעוד דקה.'
+  if(!await matches(data.get('current')||'',pilot.lookup(account.id)))return 'הסיסמה הנוכחית שגויה.'
+}
+const returnHome=(account,error)=>error||{location:workspace.context(account.id).role==='owner'?'/people':'/overview'}
+
+// Which workspace method an action called, so that a worker can make the same call on a copy. A step for the sign-in
+// directory stays here, because the plan does not depend on it.
 let called=null
 const planner=workspace&&new Proxy(workspace,{get(target,name){
   const value=target[name]
-  return typeof value==='function'?(...args)=>{called={name,args};return value.apply(target,args)}:value
+  return typeof value==='function'?(...args)=>{called={name,args:args.filter(arg=>typeof arg!=='function')};return value.apply(target,args)}:value
 }})
 const copyOf=data=>data instanceof URLSearchParams?new URLSearchParams(data):data
 // Changes that need a plan for the same team wait for each other. Otherwise each one saved would spoil the plans of the rest.
@@ -1392,7 +1465,31 @@ const workspacePosts={
       if(!code)return 'יש לבחור צוות פעיל.'
       account.issued={team,code,shared}
     }},
-    '/people/revoke':{view:'invite',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))}
+    '/people/revoke':{view:'invite',ownerOnly:true,update:(account,context,data)=>pilot.revoke(account.space,account.id,Number(data.get('team')))},
+    '/people/reset-link':{view:'profile',ownerOnly:true,update:(account,context,data,req)=>{
+      const id=data.get('accountId')||'',login=pilot.login(id)
+      if(login?.space!==account.space||login.verified_at||workspace.context(id).role==='owner')return 'אי אפשר ליצור קישור לחשבון הזה.'
+      account.issuedReset=linkUrl(req,pilot.createLink('issued',{account:id}))
+      return {show:new URLSearchParams({id})}
+    }},
+    '/account/name':{view:'account',update:(account,context,data)=>planner.rename(account.id,data)||{location:'/account?saved=name'}},
+    '/account/email':{view:'account',update:async(account,context,data,req)=>{
+      const email=(data.get('email')||'').trim().toLowerCase()
+      if(!validEmail(email))return 'יש להזין כתובת אימייל תקינה.'
+      const wrong=await currentPasswordError(account,data)
+      if(wrong)return wrong
+      if(!mailer)return pilot.setEmail(account.id,email,false)||{location:'/account?saved=email'}
+      const taken=pilot.lookup(email)
+      await mailLink(req,taken&&taken.id!==account.id?'exists':'email',{account:account.id,address:email,payload:{email}})
+      return {location:'/account?saved=sent'}
+    }},
+    '/account/password':{view:'account',update:async(account,context,data)=>{
+      const password=data.get('password')||'',invalid=passwordError(password)||await currentPasswordError(account,data)
+      if(invalid)return invalid
+      const {salt,verifier}=await hashPassword(password)
+      pilot.setPassword(account.id,salt,verifier)
+      return {session:'/account?saved=password'}
+    }}
   }:{}),
   '/calendar/staffing':{view:'calendar',update:(account,context,data)=>planner.setShiftStaffing(account.id,context,data)},
   '/workload/replan':{view:'workload'},
@@ -1410,6 +1507,13 @@ const workspacePosts={
   '/people/teams/rename':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.renameTeam(data)},
   '/people/teams/archive':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.archiveTeam(account.id,data)},
   '/people/teams/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.restoreTeam(account.id,data)},
+  '/people/remove':{view:'profile',ownerOnly:true,update:(account,context,data)=>
+    planner.removePerson(account.id,data,pilot?pilot.removeLogin(account.space):undefined)||{location:'/people'}},
+  '/people/restore':{view:'people',ownerOnly:true,update:(account,context,data)=>
+    planner.restorePerson(account.id,data,pilot?pilot.restoreLogin(account.space):undefined)},
+  '/people/owners/appoint':{view:'people',ownerOnly:true,update:(account,context,data)=>
+    pilot&&!pilot.login(data.get('accountId')||'')?'יש לבחור אדם שיש לו חשבון במערכת.':returnHome(account,planner.appointOwner(account.id,data))},
+  '/people/owners/release':{view:'people',ownerOnly:true,update:(account,context,data)=>returnHome(account,planner.releaseOwner(account.id,data))},
   '/people/assign':{view:'people',ownerOnly:true,update:(account,context,data)=>planner.changeMembership(account.id,data)},
   '/people/transfer':{view:'profile',ownerOnly:true,update:(account,context,data)=>planner.changeMembership(account.id,data,true)},
   '/people/transfer-inline':{view:'people',ownerOnly:true,update:(account,context,data)=>{
@@ -1511,11 +1615,15 @@ async function handle(req,res,url,sessionHash,session) {
       if(path==='/notifications')workspace.readNotifications(account.id)
       return
     }
-    if(path==='/login'||path==='/register'||pilot&&path==='/join')return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
+    if(pilot&&path==='/link'){
+      const token=url.searchParams.get('token')||'',link=pilot.findLink(token)
+      return respond(res,link?200:400,'link','',null,link&&{...link,token})
+    }
+    if(path==='/login'||path==='/register'||pilot&&['/join','/forgot'].includes(path))return account?redirect(res,'/overview'):respond(res,200,path.slice(1))
   }
   const operation=Object.hasOwn(workspacePosts,path)?workspacePosts[path]:null
   const previewAction=path==='/people/preview'
-  if(req.method!=='POST'||(!operation&&!previewAction&&!(pilot&&path==='/join')&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
+  if(req.method!=='POST'||(!operation&&!previewAction&&!(pilot&&['/join','/forgot','/link'].includes(path))&&!['/login','/register','/logout'].includes(path)))return res.writeHead(404).end()
   if(req.headers.origin!==(origin?.origin||`http://${req.headers.host}`)&&!fromForwarded(req))return res.writeHead(403).end()
   if(pilot&&(previewAction||path==='/account/profile'))return res.writeHead(403).end()
   if(path==='/logout'){
@@ -1531,7 +1639,7 @@ async function handle(req,res,url,sessionHash,session) {
     if(!account)return redirect(res,'/login')
     if(path.startsWith('/events')&&!hasEvents(context))return res.writeHead(403).end()
     if(operation.ownerOnly&&context.role!=='owner')return respond(res,403,'account','אין לך הרשאה לבצע את הפעולה.',account)
-  }else{
+  }else if(path!=='/link'){
     if(account)return redirect(res,'/overview')
   }
   const contentType=req.headers['content-type']||''
@@ -1586,7 +1694,7 @@ async function handle(req,res,url,sessionHash,session) {
         query.set('replan',job.id)
         return redirect(res,'/workload?'+query)
       }
-      const outcome=await perform(operation,account,data,context=>(!operation.ownerOnly||context.role==='owner')&&!(pilot&&pilot.session(sessionHash)?.user.id!==account.id))
+      const outcome=await perform({update:(...given)=>operation.update(...given,req)},account,data,context=>(!operation.ownerOnly||context.role==='owner')&&!(pilot&&pilot.session(sessionHash)?.user.id!==account.id))
       if(outcome.refused)return res.writeHead(403).end()
       const {error}=outcome
       data=outcome.data
@@ -1594,6 +1702,9 @@ async function handle(req,res,url,sessionHash,session) {
         account.replacements=error.preview
         return respond(res,200,view,'',account,data)
       }
+      if(error?.location)return redirect(res,error.location)
+      if(error?.session)return createSession(res,account.id,error.session)
+      if(error?.show)return respond(res,200,view,'',account,error.show)
       if(['/workload/solve','/workload/approve','/workload/fill'].includes(path)){
         const query=new URLSearchParams([...data].filter(([key])=>['mode','date','week','month','scope','from','to','open'].includes(key)))
         if(error)return respond(res,400,view,error,account,query)
@@ -1630,7 +1741,7 @@ async function handle(req,res,url,sessionHash,session) {
         data.set('edit',data.get('taskId')||'')
         query=data
       }
-      if(path==='/people/transfer')query=new URLSearchParams({id:data.get('accountId')||''})
+      if(['/people/transfer','/people/remove','/people/reset-link'].includes(path))query=new URLSearchParams({id:data.get('accountId')||''})
       if(path==='/people/transfer-inline'){
         if(error)query=new URLSearchParams({transferPerson:data.get('accountId')||''})
         else return redirect(res,`/people?openTeam=${encodeURIComponent(data.get('team'))}#team-${encodeURIComponent(data.get('team'))}`)
@@ -1641,46 +1752,78 @@ async function handle(req,res,url,sessionHash,session) {
         redirect(res,'/'+view+(query?'?'+query:''))
     }
     const password=data.get('password')||''
-    const key=(data.get(path==='/login'?'identifier':pilot?'username':'email')||'').trim().toLowerCase()
+    if(pilot&&path==='/link'){
+      const token=data.get('token')||'',link=pilot.findLink(token)
+      if(!link)return respond(res,400,view,'',null,null)
+      if(link.purpose==='signup'){
+        if(!pilot.useLink(token))return respond(res,400,view,'',null,null)
+        const {code,...details}=link.payload
+        await turnToSave()
+        const result=pilot.register({...details,code,verified:true,today:calendarPeriod().current.toISOString().slice(0,10)})
+        return result.error?respond(res,400,code===null?'register':'join',result.error):welcome(res,result)
+      }
+      if(link.purpose==='email'){
+        const error=pilot.useLink(token)?pilot.setEmail(link.account_id,link.payload.email,true):'הקישור אינו תקף.'
+        return error?respond(res,400,'login',error):redirect(res,'/account?saved=email')
+      }
+      const error=passwordError(password)
+      if(error)return respond(res,400,view,error,null,{...link,token})
+      const {salt,verifier}=await hashPassword(password)
+      if(!pilot.useLink(token)||!pilot.setPassword(link.account_id,salt,verifier))return respond(res,400,view,'',null,null)
+      return createSession(res,link.account_id)
+    }
+    const key=(data.get(path==='/login'?'identifier':'email')||'').trim().toLowerCase()
     // Preserve only non-secret fields, never the password or invitation code.
-    const retry=pilot && path!=='/login' ? {
-      username:/^[a-z][a-z0-9_.-]{2,31}$/.test(key)?key:'',
-      teamName:(data.get('teamName')||'').slice(0,80), samples:data.has('samples')
+    const retry=pilot && ['/register','/join'].includes(path) ? {
+      firstName:(data.get('firstName')||'').slice(0,60), lastName:(data.get('lastName')||'').slice(0,60),
+      email:key.slice(0,254), teamName:(data.get('teamName')||'').slice(0,80), samples:data.has('samples')
     } : null
     if(rateLimited(key)){
       res.setHeader('Retry-After','60')
       return respond(res,429,view,'בוצעו יותר מדי ניסיונות. נסו שוב בעוד דקה.',null,retry)
     }
+    if(path==='/forgot'){
+      if(!mailer)return respond(res,400,view)
+      const id=validEmail(key)&&pilot.recoverable(key)
+      // Not awaited, so the response time does not reveal whether the account exists.
+      if(id)mailLink(req,'reset',{account:id,address:key}).catch(error=>log.failure('Mail failed',error))
+      return respond(res,200,'sent')
+    }
     if(pilot&&(path==='/register'||path==='/join')){
-      if(password.length<12||password.length>128)return respond(res,400,view,'הסיסמה צריכה לכלול 12 עד 128 תווים.',null,retry)
-      const salt=randomBytes(16).toString('hex'),verifier=(await derive(password,salt,64)).toString('hex')
+      const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim()
+      const invalid=!first||!last||first.length>60||last.length>60||!validEmail(key)?'יש למלא שם פרטי, שם משפחה וכתובת אימייל תקינה.':passwordError(password)
+      if(invalid)return respond(res,400,view,invalid,null,retry)
+      const details={first,last,email:key,...await hashPassword(password),teamName:data.get('teamName')?.trim(),
+        code:path==='/join'?data.get('code')||'':null,samples:data.has('samples')}
+      if(mailer){
+        const checked=pilot.check(details)
+        if(checked.error&&!checked.taken)return respond(res,400,view,checked.error,null,retry)
+        try{await mailLink(req,checked.taken?'exists':'signup',{address:key,payload:checked.taken?null:details})}
+        catch(error){
+          log.failure('Mail failed',error)
+          return respond(res,502,view,'לא הצלחנו לשלוח את האימייל. נסו שוב בעוד כמה דקות.',null,retry)
+        }
+        return respond(res,200,'sent')
+      }
       await turnToSave()
-      const result=pilot.register({username:key,salt,verifier,teamName:data.get('teamName')?.trim(),
-        code:path==='/join'?data.get('code')||'':null,samples:data.has('samples'),
-        today:calendarPeriod().current.toISOString().slice(0,10)})
+      const result=pilot.register({...details,today:calendarPeriod().current.toISOString().slice(0,10)})
       if(result.error)return respond(res,400,view,result.error,null,retry)
       if(path==='/join')forgetAttempt(key)
-      // A short plan is ready at once. A longer one goes on while the new member looks around.
-      if(result.joined)await Promise.race([handlerFor(result.joined).planJoined(),new Promise(resolve=>setTimeout(resolve,700))])
-      await turnToSave()
-      return createSession(res,result.id)
+      return welcome(res,result)
     }
     if(path==='/register'){
       const first=data.get('firstName')?.trim(),last=data.get('lastName')?.trim(),email=data.get('email')?.trim().toLowerCase()
       if(!first||!last||first.length>60||last.length>60||!email||email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<12||password.length>128)
         return respond(res,400,view,'יש למלא שם, אימייל תקין וסיסמה של 12 תווים לפחות.')
       const id='W-'+randomBytes(8).toString('hex').toUpperCase()
-      const salt=randomBytes(16).toString('hex'),verifier=(await derive(password,salt,64)).toString('hex')
+      const {salt,verifier}=await hashPassword(password)
       const inserted=db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?) ON CONFLICT(email) DO NOTHING').run(id,email,first,last,salt,verifier)
       if(!inserted.changes)return respond(res,409,view,'לא ניתן ליצור חשבון עם האימייל הזה.')
       return createSession(res,id)
     }
     const identifier=data.get('identifier')?.trim()||''
     const candidate=identifier.length<=254&&(pilot?pilot.lookup(identifier):accountFor.get(identifier.toLowerCase(),identifier.toUpperCase()))
-    const validLength=password.length>0&&password.length<=128
-    const actual=await derive(validLength?password:'',candidate?.salt||dummySalt,64)
-    const expected=candidate?Buffer.from(candidate.verifier,'hex'):Buffer.alloc(64)
-    if(!timingSafeEqual(actual,expected)||!candidate||!validLength)return respond(res,401,view,'פרטי ההתחברות שגויים.')
+    if(!await matches(password,candidate))return respond(res,401,view,'פרטי ההתחברות שגויים.')
     forgetAttempt(key)
     return createSession(res,candidate.id)
   }catch(error){

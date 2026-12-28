@@ -16,6 +16,8 @@ A test compares this page with the code, so a setting cannot be added without a 
 | `ACCOUNT_PILOT_LIMIT` | `50` | How many workspaces may be created there, from 1 to 100. |
 | `ACCOUNT_PILOT_REVIEW` | none | `1` listens on `[::1]` only, so a review can run beside a regular site on the same port. |
 | `ACCOUNT_PUBLIC_ORIGIN` | none | The exact public address, such as `https://workforce.example.test`. Turns on hosting: HTTPS only, secure cookies, and listening on every network interface. |
+| `ACCOUNT_MAIL_KEY`, `ACCOUNT_MAIL_FROM` | none | The key of the mail service and the verified sender, for confirming addresses and recovering passwords. Both or neither. See [email delivery](DEVELOPMENT.md#email-delivery). |
+| `ACCOUNT_MAIL_ENDPOINT` | Brevo | Another address for the same interface, used by the tests. |
 | `ACCOUNT_ASSISTANT` | on | `0` hides the AI assistant and closes `/mcp`. |
 | `ACCOUNT_LOG_LEVEL` | `info`, in the demo `warn` | The least important level to write: `debug`, `info`, `warn`, `error` or `silent`. |
 | `ACCOUNT_LOG_FORMAT` | `text`, when hosted `json` | How a line of the log looks. |

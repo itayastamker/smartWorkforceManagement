@@ -2,7 +2,7 @@ import { formats, levels } from './log.mjs'
 
 // Every setting of the server. docs/CONFIGURATION.md explains each one, and a test compares the two.
 export const settings=['ACCOUNT_DB','ACCOUNT_PORT','ACCOUNT_PILOT_DIR','ACCOUNT_PILOT_LIMIT','ACCOUNT_PILOT_REVIEW','ACCOUNT_PUBLIC_ORIGIN',
-  'ACCOUNT_ASSISTANT','ACCOUNT_DEMO','ACCOUNT_LOG_LEVEL','ACCOUNT_LOG_FORMAT']
+  'ACCOUNT_MAIL_KEY','ACCOUNT_MAIL_FROM','ACCOUNT_MAIL_ENDPOINT','ACCOUNT_ASSISTANT','ACCOUNT_DEMO','ACCOUNT_LOG_LEVEL','ACCOUNT_LOG_FORMAT']
 // A misspelled name would otherwise be ignored in silence.
 export const unknownSettings=env=>Object.keys(env).filter(name=>name.startsWith('ACCOUNT_')&&!settings.includes(name))
 
