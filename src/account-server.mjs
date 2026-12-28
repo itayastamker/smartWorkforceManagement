@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { accountConfig, unknownSettings } from './account-config.mjs'
 import { openAccountDatabase } from './account-db.mjs'
+import { openStore } from './data/store.mjs'
 import { readKey } from './assistant-keys.mjs'
 import { attemptLimit } from './http/attempts.mjs'
 import { mailLinks } from './http/mail-links.mjs'
@@ -42,7 +43,7 @@ const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
 function healthy() {
   try{
     if(pilot)pilot.assertReadable()
-    else localDatabase.prepare('SELECT 1 FROM accounts LIMIT 1').get()
+    else openStore(localDatabase).people.any()
     return true
   }catch(error){
     log.failure('Health check failed',error)

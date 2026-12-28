@@ -7,31 +7,27 @@ export const groups=[
 export const keys=groups.flatMap(([,items])=>Object.keys(items))
 // Final approval belongs to the main manager until they hand it to a team manager.
 const managerDefaults=keys.filter(key=>key!=='approve')
-export function permissions(db){
-  const lookup=db.prepare('SELECT rights FROM team_permissions WHERE account_id=? AND team_id=?')
-  const manager=db.prepare("SELECT account_id FROM account_memberships WHERE team_id=? AND role='manager'")
-  const deputy=db.prepare('SELECT account_id FROM team_deputies WHERE team_id=?')
-  const save=db.prepare('INSERT INTO team_permissions VALUES (?,?,?) ON CONFLICT(account_id) DO UPDATE SET team_id=excluded.team_id,rights=excluded.rights')
-  const stored=(id,team,defaults)=>JSON.parse(lookup.get(id,team)?.rights??JSON.stringify(defaults))
+export function permissions(store){
+  const stored=(id,team,defaults)=>JSON.parse(store.rights.chosen(id,team)?.rights??JSON.stringify(defaults))
   function read(id){
-    if(db.prepare('SELECT 1 FROM workspace_owner WHERE account_id=?').get(id))return keys
-    const team=db.prepare('SELECT team_id FROM account_memberships WHERE account_id=?').get(id)?.team_id
+    if(store.rights.isOwner(id))return keys
+    const team=store.rights.teamOf(id)?.team_id
     if(!team)return []
-    const lead=manager.get(team)?.account_id
+    const lead=store.rights.managerOf(team)?.account_id
     if(lead===id)return stored(id,team,managerDefaults)
-    if(!lead||deputy.get(team)?.account_id!==id)return []
+    if(!lead||store.rights.deputyOf(team)?.account_id!==id)return []
     const allowed=read(lead)
     return stored(id,team,[]).filter(k=>k!=='delegate'&&allowed.includes(k))
   }
   function update(actor,data,one=null){
     const team=Number(data.get('team')),id=data.get('accountId'),role=data.get('target')
-    const owner=db.prepare('SELECT 1 FROM workspace_owner WHERE account_id=?').get(actor)
-    const lead=manager.get(team)?.account_id,second=deputy.get(team)?.account_id
+    const owner=store.rights.isOwner(actor)
+    const lead=store.rights.managerOf(team)?.account_id,second=store.rights.deputyOf(team)?.account_id
     if(!id||!lead||!['manager','deputy'].includes(role)||id!==(role==='manager'?lead:second)||
       (!owner&&(role!=='deputy'||actor!==lead||!read(lead).includes('delegate'))))
       return 'אין הרשאה או שהמינוי השתנה. יש לפתוח מחדש את חלון ההרשאות.'
     // The main manager holds every right, also as the manager of a team.
-    if(role==='manager'&&db.prepare('SELECT 1 FROM workspace_owner WHERE account_id=?').get(id))return 'למנהל הראשי יש תמיד את כל ההרשאות.'
+    if(role==='manager'&&store.rights.isOwner(id))return 'למנהל הראשי יש תמיד את כל ההרשאות.'
     const allowed=role==='manager'?keys:read(lead).filter(k=>k!=='delegate')
     const selected=new Set(one?read(id):data.getAll('right'))
     if(one){
@@ -40,8 +36,8 @@ export function permissions(db){
       else selected.delete(one)
     }
     if([...selected].some(k=>!allowed.includes(k)))return 'ניתן להעניק רק סמכויות פעילות במסגרת שלך.'
-    save.run(id,team,JSON.stringify([...selected]))
-    if(role==='manager'&&second)save.run(second,team,JSON.stringify(read(second)))
+    store.rights.save(id,team,JSON.stringify([...selected]))
+    if(role==='manager'&&second)store.rights.save(second,team,JSON.stringify(read(second)))
   }
   return {read,update}
 }

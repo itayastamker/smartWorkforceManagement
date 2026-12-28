@@ -2,7 +2,7 @@
 // so a shift moves only when that makes the load clearly more even.
 import { stretchesOf } from './duty-stretch.mjs'
 import { checkPlan } from './plan-check.mjs'
-import { absenceSpan, allowsSleep, nightMs, stretchLimits } from './workspace-calendar.mjs'
+import { absenceSpan, allowsSleep, nightMs, stretchLimits } from './schedule.mjs'
 
 const hour=3600000,day=24*hour
 // How much each kind of hour counts: all hours on duty, active hours and active night hours.

@@ -1,4 +1,4 @@
-import { Diary, absenceSpan, addLoad, allowsSleep, defaultCeilingMinutes, longestStretchMinutes, nightMs, planCivilianShifts, rotationLinks, staffingPool, stretchLimits } from './workspace-calendar.mjs'
+import { Diary, absenceSpan, addLoad, allowsSleep, defaultCeilingMinutes, longestStretchMinutes, nightMs, planCivilianShifts, rotationLinks, staffingPool, stretchLimits } from './schedule.mjs'
 import { stretchesOf } from './duty-stretch.mjs'
 import { balance, smallestGain } from './schedule-balance.mjs'
 

@@ -4,6 +4,12 @@ import { statements } from './statements.mjs'
 export function eventsStore(db) {
   const {all,one,run}=statements(db)
   return {
+    // Activities of a team, or with anyone in them. Those who declined are free.
+    busy:all(`SELECT e.start_at,e.end_at,p.account_id FROM account_events e
+      LEFT JOIN event_participants p ON p.event_id=e.id WHERE (e.team_id=? OR p.account_id IS NOT NULL) AND e.cancelled_at IS NULL
+      AND e.team_id NOT IN (SELECT team_id FROM account_team_archives)
+      AND NOT EXISTS (SELECT 1 FROM event_replies r WHERE r.event_id=e.id AND r.account_id=p.account_id AND r.status='declined')
+      AND e.end_at>=? AND e.start_at<=?`),
     acceptFor:run("UPDATE event_replies SET status='accepted' WHERE event_id=? AND account_id=?"),
     declineFor:run("UPDATE event_replies SET status='declined',answered_at=CURRENT_TIMESTAMP WHERE event_id=? AND account_id=?"),
     upcomingOf:all(`SELECT e.* FROM event_participants p JOIN account_events e ON e.id=p.event_id

@@ -4,9 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace, effectSummary, effectWarnings, requestAdvice, requestSteps, roughGaps } from '../src/account-workspace.mjs'
+import { accountWorkspace } from '../src/account-workspace.mjs'
+import { effectSummary, effectWarnings, requestAdvice, requestSteps, roughGaps } from '../src/rules/wording.mjs'
 import { checkLeaves, leaveChecks } from '../src/leave-check.mjs'
-import { workloadTotals } from '../src/workspace-calendar.mjs'
+import { workloadTotals } from '../src/workload.mjs'
 
 const data=values=>new URLSearchParams(values)
 const people=['anna','ben','carl','dana','eli','fay']

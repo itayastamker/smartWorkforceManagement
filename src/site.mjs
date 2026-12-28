@@ -5,6 +5,7 @@ import { assistantTools } from './assistant-tools.mjs'
 import { accountWorkspace } from './account-workspace.mjs'
 import { changeRunner } from './change-runner.mjs'
 import { accountStore } from './data/accounts.mjs'
+import { openStore } from './data/store.mjs'
 import { assistantEndpoint } from './http/assistant-endpoint.mjs'
 import { workspaceForms } from './http/forms.mjs'
 import { readingRoutes } from './http/reading.mjs'
@@ -29,7 +30,7 @@ function copyRunner(db) {
 // "shared" is the same for every workspace of this server: its settings, limits and mail. Anonymous pilot pages have no database.
 export function workspaceSite(db,shared) {
   const {demo,origin,pilot,mailer,attempts}=shared
-  const workspace=db&&accountWorkspace(db),accounts=db&&!pilot?accountStore(db):null
+  const workspace=db&&accountWorkspace(db),store=db&&openStore(db),accounts=db&&!pilot?accountStore(db):null
   workspace?.importShifts()
   // Whoever opens a request finds the answer ready: it is worked out after every change, and once a minute for what time changes.
   const checks=workspace&&leaveChecks(db,workspace)
@@ -37,25 +38,20 @@ export function workspaceSite(db,shared) {
     checks.refresh()
     setInterval(checks.refresh,60000).unref()
   }
-  const changes=workspace&&assistantChanges(db,workspace,copyRunner(db)),assistantKey=workspace&&assistantKeys(db)
-  const assistant=workspace&&assistantTools({db,workspace,changes,ask:(name,args)=>askCopy(db.location(),name,args,Date.now())})
-  const runner=changeRunner({db,workspace,checks,changes})
-  const {render,actionAlerts,findPeople}=pages({db,workspace,pilot,mailer,demo,changes,assistantKey,replans:runner.replans})
+  const changes=workspace&&assistantChanges(store,workspace,copyRunner(db)),assistantKey=workspace&&assistantKeys(store)
+  const assistant=workspace&&assistantTools({workspace,changes,ask:(name,args)=>askCopy(db.location(),name,args,Date.now())})
+  const runner=changeRunner({location:()=>db.location(),store,workspace,checks,changes})
+  const {render,actionAlerts,findPeople}=pages({workspace,pilot,mailer,demo,changes,assistantKey,replans:runner.replans})
   const session=sessions({origin,pilot,accounts}),startSession=session.start
 
   function respond(res,status,view,error,account,params) {
     // Read the whole page from a single SQLite snapshot, after any writes have committed.
-    let html
-    if(account){
-      db.exec('BEGIN')
-      try{html=render(view,error,account,params)}
-      finally{db.exec('ROLLBACK')}
-    }else html=render(view,error,account,params)
+    const read=()=>render(view,error,account,params),html=account?store.snapshot(read):read()
     res.writeHead(status,{'Content-Type':'text/html; charset=utf-8'}).end(html)
   }
   const handle=workspaceRoutes({...shared,workspace,accounts,session,checks,respond,
     forms:workspaceForms({...shared,workspace,planner:runner.planner,rateLimited:attempts.rateLimited}).workspacePosts,
-    open:readingRoutes({db,pilot,workspace,replans:runner.replans,respond,actionAlerts,findPeople}),
+    open:readingRoutes({pilot,workspace,replans:runner.replans,respond,actionAlerts,findPeople}),
     save:savingRoutes({...runner,pilot,workspace,checks,changes,assistantKey,respond,startSession}),
     signIn:signInRoutes({...shared,accounts,respond,startSession})})
   // The site may have stopped before the last people who joined got shifts.

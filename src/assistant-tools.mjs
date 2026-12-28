@@ -1,11 +1,13 @@
 // What an AI assistant can ask and prepare for one commander. Reading follows what the commander sees on the site.
 // Tools that start with "prepare" change nothing: they store a change that the commander approves on the site.
 // Reasons of leave requests, contact details and identity numbers are never sent to the assistant.
-import { effectSummary, effectWarnings, requestAdvice, requestLabels, urgentDays } from './account-workspace.mjs'
+import { urgentDays } from './rules/basics.mjs'
+import { effectSummary, effectWarnings, requestAdvice, requestLabels } from './rules/wording.mjs'
 import { isCommander } from './permissions.mjs'
 import { rankStaff } from './event-ranking.mjs'
 import { limitBreaks, loadOutliers } from './workload-exceptions.mjs'
-import { defaultCeilingMinutes, workloadTotals } from './workspace-calendar.mjs'
+import { defaultCeilingMinutes } from './schedule.mjs'
+import { workloadTotals } from './workload.mjs'
 import { parseDateInput, parseTimeInput } from './date-time-input.mjs'
 
 const hour=3600000,day=24*hour
@@ -40,7 +42,7 @@ const readable=ms=>{const [date,time]=at(ms).split('T');return `${date.split('-'
 const span=(from,to)=>`${readable(from)} עד ${readable(to)}`
 
 // "ask" runs a slow read on a copy of the database, and "changes" stores what is prepared.
-export function assistantTools({db,workspace,changes,ask}) {
+export function assistantTools({workspace,changes,ask}) {
   const setup=(accountId,site)=>{
     const context=workspace.context(accountId)
     if(!isCommander(context))refuse('החשבון הזה כבר לא של מפקד, ולכן אין גישה לעוזר.')
@@ -140,7 +142,7 @@ export function assistantTools({db,workspace,changes,ask}) {
 
   const reading=[
     ['get_status','Who the commander is, their role, teams and permissions, the current local time, and who is away now.',object(),(desk)=>({
-      now:at(desk.now),commander:nameOf(db.prepare('SELECT first_name,last_name FROM accounts WHERE id=?').get(desk.accountId)),role:desk.context.role==='owner'?'main manager':desk.context.role==='manager'?'team manager':'deputy',
+      now:at(desk.now),commander:nameOf(workspace.fullName(desk.accountId)),role:desk.context.role==='owner'?'main manager':desk.context.role==='manager'?'team manager':'deputy',
       teams:desk.teams.map(item=>({...item,people:desk.people.filter(row=>row.team_id===item.id&&row.role==='employee').length})),permissions:desk.context.rights,
       away_now:workspace.approvedAbsences(desk.accountId,desk.wide,at(desk.now).slice(0,10),at(desk.now).slice(0,10)).filter(row=>row.starts<=desk.now&&row.stops>desk.now).map(row=>({person:nameOf(row),team:row.team_name,until:row.returns_at})),
       changes_waiting_for_approval:changes.pending(desk.accountId).length})],
@@ -289,7 +291,7 @@ export function assistantTools({db,workspace,changes,ask}) {
     }],
     ['prepare_activity','Prepares a one-time activity with chosen people, such as a drill or an unplanned ride. Without people, those with the least work who are free are chosen.',
       object({title:text('Name of the activity.',{maxLength:100}),team,from:stamp('Start'),to:stamp('End'),people_needed:{type:'integer',minimum:1,maximum:50},people:{type:'array',items:person,maxItems:50}},['title','from','to','people_needed']),(desk,args)=>{
-        const only=teamOf(desk,args.team,true),when=whenFields(args),ranked=rankStaff(db,workspace,desk.accountId,new URLSearchParams({team:only.id,...when}))
+        const only=teamOf(desk,args.team,true),when=whenFields(args),ranked=rankStaff(workspace,desk.accountId,new URLSearchParams({team:only.id,...when}))
         if(!ranked)refuse('אין לך הרשאה לפעילויות, או שהשעות אינן תקינות.')
         const chosen=args.people?.length?args.people.map(value=>personOf(desk,value)):ranked.filter(row=>!row.reason).slice(0,args.people_needed).map(row=>desk.people.find(item=>item.id===row.id))
         if(chosen.length!==args.people_needed)refuse(args.people?.length?'מספר האנשים שנבחרו שונה מהמספר שצריך.':`רק ${chosen.length} אנשים פנויים בשעות האלה, וצריך ${args.people_needed}. אפשר לבחור בשם גם מי שבמשמרת.`)

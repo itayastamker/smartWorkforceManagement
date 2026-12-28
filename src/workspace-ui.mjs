@@ -1,4 +1,5 @@
 // Presentation helpers shared by the server-rendered pages.
+import { clockStamp } from './words.mjs'
 const paths={
   overview:'<path d="M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z"/>',
   calendar:'<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/>',
@@ -49,12 +50,6 @@ export function timeSpan(startAt,endAt) {
   const [day,from]=startAt.split('T'),[lastDay,to]=endAt.split('T')
   return day===lastDay?`${weekdayDate.format(noon(day))} · <bdi dir="ltr">${from}–${to}</bdi>`:
     `${dayMonth.format(noon(day))} <bdi>${from}</bdi> – ${dayMonth.format(noon(lastDay))} <bdi>${to}</bdi>`
-}
-
-// A return at midnight is stored as T24:00 and read as 00:00 of the next day.
-export function clockStamp(stamp) {
-  if(!stamp.endsWith('T24:00'))return stamp
-  return new Date(Date.parse(stamp+'Z')).toISOString().slice(0,16)
 }
 
 export function absenceSpan(request) {

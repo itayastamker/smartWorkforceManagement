@@ -1,6 +1,5 @@
 // Who may decide on a leave request, and in which step.
 
-
 // In the team that the main manager manages, requests come straight to them.
 export function ownTeamReview(context,r){
   return context.role==='owner'&&r.status==='review'&&r.team_id===context.team?.team_id

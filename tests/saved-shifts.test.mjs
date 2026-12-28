@@ -9,7 +9,8 @@ import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
 import { planShifts } from '../src/shift-optimizer.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
-import { renderWorkspaceCalendar, workloadTotals } from '../src/workspace-calendar.mjs'
+import { renderWorkspaceCalendar } from '../src/workspace-calendar.mjs'
+import { workloadTotals } from '../src/workload.mjs'
 
 const data=values=>new URLSearchParams(values)
 const summary=shifts=>shifts.map(shift=>[shift.date,shift.people.map(person=>person.id).join()])

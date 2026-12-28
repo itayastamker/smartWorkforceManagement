@@ -58,6 +58,7 @@ export function peopleStore(db) {
       identity_number=COALESCE(?,account_profile_details.identity_number),personal_number=COALESCE(?,account_profile_details.personal_number)`),
     replacePhoto:run('UPDATE account_profile_details SET photo_type=?,photo=? WHERE account_id=?'),
     exists:one('SELECT 1 FROM accounts WHERE id=?'),
+    any:one('SELECT 1 FROM accounts LIMIT 1'),
     fullName:one('SELECT first_name,last_name FROM accounts WHERE id=?')
   }
 }

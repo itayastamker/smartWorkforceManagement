@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { scryptSync } from 'node:crypto'
 import { openAccountDatabase } from '../src/account-db.mjs'
 import { accountWorkspace } from '../src/account-workspace.mjs'
+import { openStore } from '../src/data/store.mjs'
 import { assistantChanges } from '../src/assistant-changes.mjs'
 import { checkLeaves } from '../src/leave-check.mjs'
 import { localNow } from '../src/saved-shifts.mjs'
@@ -209,7 +210,7 @@ test('team 2 comes before team 10, also in the list of people',t=>{
 })
 
 test('changes that an assistant prepares at the same moment do not pass the limit of what may wait',async t=>{
-  const {db,w}=team(t,{people:1}),changes=assistantChanges(db,w,async()=>{
+  const {db,w}=team(t,{people:1}),changes=assistantChanges(openStore(db),w,async()=>{
     await new Promise(resolve=>setImmediate(resolve))
     return {fields:[],effect:{},digest:'x'}
   })

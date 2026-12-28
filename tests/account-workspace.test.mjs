@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openAccountDatabase } from '../src/account-db.mjs'
-import { accountWorkspace, requestSteps } from '../src/account-workspace.mjs'
-import { teamLoad, workloadTotals, calendarPeriod, planCivilianShifts, renderWorkspaceCalendar, taskMinutesInPeriod, taskWindowOnDay } from '../src/workspace-calendar.mjs'
+import { accountWorkspace } from '../src/account-workspace.mjs'
+import { requestSteps } from '../src/rules/wording.mjs'
+import { teamLoad, workloadTotals } from '../src/workload.mjs'
+import { calendarPeriod, renderWorkspaceCalendar } from '../src/workspace-calendar.mjs'
+import { planCivilianShifts, taskMinutesInPeriod, taskWindowOnDay } from '../src/schedule.mjs'
 import { addTypedSeparator, fitsTypedInput, parseDateInput, parseTimeInput } from '../src/date-time-input.mjs'
 
 function fixture(t) {
@@ -568,9 +571,9 @@ test('manager receives staffing request once, validates required people and avoi
   const manager=w.context('manager'),owner=w.context('owner')
   const base={title:'Workshop',team:1,start:'2090-04-05',end:'2090-04-05',fromTime:'12:00',toTime:'14:00',needed:1,audience:'selected',participant:'employee'}
   assert.equal(w.createEvent('manager',manager,data({...base,start:'2090-04-04',end:'2090-04-04'})),undefined)
-  assert.equal(rankStaff(db,w,'other',data(base)),null)
-  assert.equal(rankStaff(db,w,'employee',data(base)),null)
-  const ranked=rankStaff(db,w,'manager',data(base))
+  assert.equal(rankStaff(w,'other',data(base)),null)
+  assert.equal(rankStaff(w,'employee',data(base)),null)
+  const ranked=rankStaff(w,'manager',data(base))
   assert.equal(ranked[0].id,'extra')
   assert.equal(ranked[1].hours,2)
   assert.ok(ranked[0].score>ranked[1].score)
