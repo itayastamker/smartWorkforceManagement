@@ -34,7 +34,7 @@ When hosted, or with `ACCOUNT_LOG_FORMAT=json`, the same line is JSON that can b
 3. The line names the kind of error, a reason when it is safe to show, and up to five places in the code:
 
 ```
-2026-01-02T03:04:05.000Z ERROR Request failed request=1f0c22aa method=POST path=/login status=500 ms=4 error=ERR_SQLITE_ERROR reason="no such table: accounts" at="handle src/account-server.mjs:1690 < src/account-server.mjs:1745"
+2026-01-02T03:04:05.000Z ERROR Request failed request=1f0c22aa method=POST path=/login status=500 ms=4 error=ERR_SQLITE_ERROR reason="no such table: accounts" at="Object.find src/data/accounts.mjs:12 < src/http/sign-in.mjs:92"
 ```
 
 ## What is never written

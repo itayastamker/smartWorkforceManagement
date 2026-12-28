@@ -4,7 +4,7 @@ What this project holds itself to, where to see it, and what is not there yet.
 
 | Principle | State | Where to see it |
 | --- | --- | --- |
-| Layers with one responsibility each | In progress | [Architecture](ARCHITECTURE.md). The planner, its checker, permissions, settings and logs stand alone. Requests and pages, and rules and queries, are still partly mixed |
+| Layers with one responsibility each | Done | [Requests, pages, rules, planner and queries](ARCHITECTURE.md), and [a test](../tests/layers.test.mjs) that fails when a file mixes them |
 | A README that gets someone started | Done | [README](../README.md), [examples with curl](API.md) |
 | Tests | Done | [Below](#tests) |
 | Logs | Done | [Levels, failure numbers, and nothing personal](LOGGING.md) |
@@ -24,7 +24,8 @@ What this project holds itself to, where to see it, and what is not there yet.
 
 | Kind | Where | What it answers |
 | --- | --- | --- |
-| Unit | `load-reasons`, `log`, parts of `saved-shifts` and `workload-exceptions` | Does one rule give the right answer? |
+| Unit | `parts`, `load-reasons`, `log`, parts of `saved-shifts` and `workload-exceptions` | Does one rule give the right answer? |
+| Structure | `layers` | Did a page get SQL, or a rule HTML? |
 | Integration | `account-workspace`, `leave-and-activities`, `saved-shifts` | Do the rules, the planner and a real database agree? |
 | HTTP | `account-http`, `pilot-http`, `assistant` | Does a running server accept and refuse the right requests? |
 | End to end | `tests/browser` | Can a person do it in a browser, on a computer and a phone? |

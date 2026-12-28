@@ -3,35 +3,50 @@
 One Node.js process, one SQLite file for each workspace, HTML made on the server, and no runtime packages.
 
 ```mermaid
-flowchart LR
-  person[Browser] -->|pages and forms| server
-  program[AI assistant] -->|JSON at /mcp| server
+flowchart TD
+  person[Browser] -->|pages and forms| http
+  program[AI assistant] -->|JSON at /mcp| http
   subgraph process[One Node.js process]
-    server[Requests<br/>account-server] --> rules[Rules<br/>account-workspace<br/>permissions]
-    server --> views[Pages<br/>workspace-calendar<br/>workspace-layout]
-    rules --> planner[Planner<br/>shift-optimizer<br/>schedule-balance]
-    rules --> saved[Saved shifts<br/>saved-shifts]
+    http[Requests<br/>src/http] --> rules[Rules<br/>account-workspace<br/>src/rules]
+    http --> pages[Pages<br/>src/pages<br/>workspace-*]
+    pages -->|read| rules
+    rules --> planner[Planner<br/>saved-shifts, shift-optimizer<br/>schedule-balance]
     planner --> check[Second opinion<br/>plan-check]
-    server -.->|long work| threads[Worker threads<br/>leave-check]
+    rules --> data[Queries<br/>src/data]
+    http -.->|long work| threads[Worker threads<br/>leave-check]
     threads -.->|on a copy of the data| rules
   end
-  rules --> db[(SQLite)]
-  saved --> db
+  data --> db[(SQLite)]
 ```
+
+Each arrow points at what a part knows. Nothing points back: the rules know no pages and no requests, the queries know no rules, and the planner knows only tasks and people. [`layers.test.mjs`](../tests/layers.test.mjs) checks this in every file, so a change that mixes them fails.
 
 ## Who does what
 
 | Part | Files | Responsibility |
 | --- | --- | --- |
+| Start | [`account-server`](../src/account-server.mjs), [`site`](../src/site.mjs) | Opens the server and gives each part what it uses |
 | Settings | [`account-config`](../src/account-config.mjs) | Reads and checks every setting once. See [configuration](CONFIGURATION.md) |
-| Requests | [`account-server`](../src/account-server.mjs) | Sessions, addresses, limits on attempts, form handling and answers |
-| Rules | [`account-workspace`](../src/account-workspace.mjs), [`permissions`](../src/permissions.mjs) | Teams, tasks, leave, activities, and who may do what |
-| Planner | [`shift-optimizer`](../src/shift-optimizer.mjs), [`schedule-balance`](../src/schedule-balance.mjs) | Turns tasks and people into shifts. Knows nothing of requests or the database |
+| Requests | [`src/http`](../src/http) | Addresses, sessions, forms, limits on attempts and answers |
+| Pages | [`src/pages`](../src/pages), [`workspace-calendar`](../src/workspace-calendar.mjs), [`workspace-layout`](../src/workspace-layout.mjs) | HTML |
+| Rules | [`src/rules`](../src/rules), joined in [`account-workspace`](../src/account-workspace.mjs) | One file for each subject: people, teams, tasks, shifts, exceptions, absences, requests, activities and notices. [`permissions`](../src/permissions.mjs) says who may do what |
+| Queries | [`src/data`](../src/data) | All the SQL of a workspace, by subject, with a name for each query |
+| Planner | [`shift-optimizer`](../src/shift-optimizer.mjs), [`schedule-balance`](../src/schedule-balance.mjs), [`schedule`](../src/schedule.mjs) | Turns tasks and people into shifts |
+| Saved plans | [`saved-shifts`](../src/saved-shifts.mjs) | Plans again when something changes, locks what has passed and records the difference |
 | Second opinion | [`plan-check`](../src/plan-check.mjs) | Checks each plan before it is saved. Shares no code with the planner |
-| Storage | [`account-db`](../src/account-db.mjs), [`saved-shifts`](../src/saved-shifts.mjs), [`pilot`](../src/pilot.mjs) | The tables, the saved plans, and separate workspaces |
-| Pages | [`workspace-calendar`](../src/workspace-calendar.mjs), [`workspace-layout`](../src/workspace-layout.mjs), `*-views` | HTML |
+| Files on disk | [`account-db`](../src/account-db.mjs), [`pilot`](../src/pilot.mjs) | The tables, and a directory of separate workspaces with their sign-ins |
+| Long work | [`change-runner`](../src/change-runner.mjs), [`leave-check`](../src/leave-check.mjs) | Plans in other threads, and changes that wait for a plan |
 | Assistant | `assistant-*` | The JSON interface, keys, and changes that wait for approval |
 | Log | [`log`](../src/log.mjs), [`request-log`](../src/request-log.mjs) | One line for each event. See [logs](LOGGING.md) |
+
+## Where a new thing goes
+
+| To add | Change |
+| --- | --- |
+| Something people can do | A method in the `src/rules` file of its subject, which checks the permission and saves in one transaction |
+| A query | A named query in `src/data` |
+| A page or a form | `src/pages` for the HTML, and `src/http/forms.mjs` for what the form sends |
+| Something the assistant can do | [`assistant-tools`](../src/assistant-tools.mjs), on top of the same method |
 
 ## Approving a leave, step by step
 
@@ -71,10 +86,7 @@ The plan is made on a copy so that everyone else's pages keep opening. If the sc
 
 No Kubernetes, Redis or message queue: each solves a problem of many servers, and this is one.
 
-## Where the layers are still mixed
+## What is not separated
 
-- `account-server` still makes some of the pages itself.
-- `account-workspace` holds both rules and SQL.
-- `workspace-calendar` holds both calculations that the planner uses and the HTML of the calendar.
-
-They are being separated in small steps that do not change behaviour: addresses and forms, then rules, then a file of queries for each subject. [Engineering principles](ENGINEERING.md) tracks it.
+- [`pilot`](../src/pilot.mjs) holds both the queries and the few rules of its directory. It is storage for the server and not part of a workspace.
+- Commands that fill a database ([`demo-data`](../src/demo-data.mjs), [`seed-roster`](../src/seed-roster.mjs), [`bootstrap-owner`](../src/bootstrap-owner.mjs)) write some rows themselves.

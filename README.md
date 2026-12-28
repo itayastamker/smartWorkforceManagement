@@ -78,8 +78,11 @@ Node.js with its built-in HTTP server and SQLite, HTML rendered on the server, a
 
 | File | What it does |
 | --- | --- |
-| [`account-server.mjs`](src/account-server.mjs) | Sign-in, sessions, pages and form handling |
-| [`account-workspace.mjs`](src/account-workspace.mjs) | Teams, tasks, leave, activities and notices |
+| [`account-server.mjs`](src/account-server.mjs), [`site.mjs`](src/site.mjs) | Starts the server and puts its parts together |
+| [`src/http`](src/http) | Sign-in, sessions, addresses and forms |
+| [`src/pages`](src/pages) | The HTML of each page |
+| [`src/rules`](src/rules) | Teams, tasks, leave, activities and notices, one file for each |
+| [`src/data`](src/data) | The SQL, and nothing else |
 | [`permissions.mjs`](src/permissions.mjs) | What each role may do, and delegation |
 | [`shift-optimizer.mjs`](src/shift-optimizer.mjs), [`schedule-balance.mjs`](src/schedule-balance.mjs) | The planner |
 | [`saved-shifts.mjs`](src/saved-shifts.mjs) | Saves plans, locks past shifts and records changes |
