@@ -1844,7 +1844,7 @@ const localAuthority=host==='::1'?'[::1]':'127.0.0.1'
 // Hosts ask this before they send visitors. It answers only when the database does.
 function healthy() {
   try{
-    if(pilot)pilot.check()
+    if(pilot)pilot.assertReadable()
     else localDatabase.prepare('SELECT 1 FROM accounts LIMIT 1').get()
     return true
   }catch(error){
