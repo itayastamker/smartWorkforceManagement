@@ -28,6 +28,7 @@ What this project holds itself to, where to see it, and what is not there yet.
 | Structure | `layers` | Did a page get SQL, or a rule HTML? |
 | Integration | `account-workspace`, `leave-and-activities`, `saved-shifts` | Do the rules, the planner and a real database agree? |
 | HTTP | `account-http`, `pilot-http`, `assistant` | Does a running server accept and refuse the right requests? |
+| Every form | `every-action` | What if saving fails in the middle, the wrong person sends it, or it is sent twice at once? A new form without a line there fails |
 | End to end | `tests/browser` | Can a person do it in a browser, on a computer and a phone? |
 | Load and pressure | `under-pressure`, `planning-ahead`, `large-team`, [`pilot-load`](../scripts/pilot-load.mjs) | What happens with many people at once? |
 | Security | In the HTTP tests | Other people's data, forms from other sites, codes that expired, too many attempts |
