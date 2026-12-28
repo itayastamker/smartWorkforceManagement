@@ -71,7 +71,8 @@ jobs:
         with:
           path: playground/dist
   publish-playground:
-    needs: [test, demo, codespaces, browser, playground]
+    # Not "demo": GitHub often has no Mac for it, and "test" runs the same check on Linux and Windows.
+    needs: [test, codespaces, browser, playground]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
