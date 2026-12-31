@@ -84,7 +84,7 @@ Node.js with its built-in HTTP server and SQLite, HTML rendered on the server, a
 | [`src/rules`](src/rules) | Teams, tasks, leave, activities and notices, one file for each |
 | [`src/data`](src/data) | The SQL, and nothing else |
 | [`permissions.mjs`](src/permissions.mjs) | What each role may do, and delegation |
-| [`shift-optimizer.mjs`](src/shift-optimizer.mjs), [`schedule-balance.mjs`](src/schedule-balance.mjs) | The planner |
+| [`shift-optimizer.mjs`](src/shift-optimizer.mjs), [`even-plan.mjs`](src/even-plan.mjs), [`schedule-balance.mjs`](src/schedule-balance.mjs) | The planner |
 | [`saved-shifts.mjs`](src/saved-shifts.mjs) | Saves plans, locks past shifts and records changes |
 | [`assistant-tools.mjs`](src/assistant-tools.mjs), [`assistant-changes.mjs`](src/assistant-changes.mjs) | What the AI assistant can ask, and the changes it prepares for approval |
 | [`account-config.mjs`](src/account-config.mjs), [`log.mjs`](src/log.mjs) | Settings, checked at the start, and the log |

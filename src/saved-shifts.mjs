@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { better, evenness } from './after-leave.mjs'
 import { stretchesOf } from './duty-stretch.mjs'
 import { checkPlan, PlanMissing, PlanRefused } from './plan-check.mjs'
-import { openCost, planShifts, ratePlan, worthMoving } from './shift-optimizer.mjs'
+import { clearGain, openCost, planShifts, ratePlan, worthMoving } from './shift-optimizer.mjs'
 import { absenceSpan, allowsSleep, defaultCeilingMinutes, nightMs, rotationLinks, staffingPool, stretchLimits } from './schedule.mjs'
 
 // Schedule times are local wall-clock values stored as if they were UTC.
@@ -82,7 +82,7 @@ export function savedShifts(store,workspace,clock) {
     const [tasks,people,...rest]=inputs,changed=tasks.filter(task=>!same.has(task.team_id))
     // A team whose tasks changed may get a new plan. For any other change people keep what they know as far as possible.
     const retasked=new Set([...digests].filter(([team,digest])=>saved.has(team)&&saved.get(team).split(':')[0]!==digest.split(':')[0]).map(([team])=>team))
-    const settings={...rest.pop(),retasked}
+    const settings={...rest.pop(),retasked,thorough:again}
     return [...changed.length?planOnce(changed,people,[...rest,settings]):[],...keptShifts(tasks.filter(task=>same.has(task.team_id)),people)]
       .sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
   }
@@ -105,11 +105,11 @@ export function savedShifts(store,workspace,clock) {
       return ratePlan(own,passed(own),{tasks,people:of(inputs[1]),absences:inputs[2],locked})
     }
     let best=plan(),rating=rate(best)
-    for(const make of [()=>plan(undefined,null,null,team),()=>plan(undefined,null,team)]){
+    for(const [make,gain] of [[()=>plan(undefined,null,null,team),clearGain],[()=>plan(undefined,null,team),2*clearGain]]){
       // Nothing could be better enough.
-      if(!worthMoving({open:0,passed:0,uneven:0},rating))break
+      if(!worthMoving({open:0,passed:0,uneven:0},rating,gain))break
       const other=make(),found=rate(other)
-      if(worthMoving(found,rating)){best=other;rating=found}
+      if(worthMoving(found,rating,gain)){best=other;rating=found}
     }
     return best
   }
@@ -131,7 +131,7 @@ export function savedShifts(store,workspace,clock) {
     finally{ready=null}
   }
   function planOnce(tasks,people,rest) {
-    const [absences,end,overrides,events,locked,previous,{settled,retasked,fixed}]=rest
+    const [absences,end,overrides,events,locked,previous,{settled,retasked,fixed,thorough}]=rest
     // The moment someone joined is rounded, because the same change on a copy of the database is made some seconds earlier.
     const digests=digestsOf([tasks,people.map(person=>({...person,joined:person.joined&&Math.floor(person.joined/600000)})),absences,end,overrides,events])
     const teams=new Set(tasks.map(task=>task.team_id)),members=new Set(people.filter(person=>teams.has(person.team_id)).map(person=>person.id))
@@ -140,7 +140,7 @@ export function savedShifts(store,workspace,clock) {
     // Only what concerns these teams, so that a change in another team leaves the plan good.
     const own=new Set(tasks.map(task=>String(task.id))),hours=[...fixed].filter(([key])=>own.has(key.split(':')[0]))
     const last=tasks.reduce((latest,task)=>task.end_date>latest?task.end_date:latest,''),until=last<end?last:end
-    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),until,settled,mine(locked),mine(previous),hours])).digest('hex')
+    const key=createHash('sha256').update(JSON.stringify([[...teams].map(team=>[team,digests.get(team),retasked.has(team)]),until,settled,mine(locked),mine(previous),hours,teams.has(thorough)])).digest('hex')
     const known=[...ready||[],...made||[],...recent,...prepared.values()].find(plan=>plan.key===key)
     if(known){
       latest=known
@@ -345,8 +345,8 @@ export function savedShifts(store,workspace,clock) {
     return problemsIn(planned).some(problem=>problem.team===note.team_id)?null:planned
   }
   // The coming schedule after a leave was taken back. It may start from the shifts that people know now, from a plan around
-  // them, or from the shifts before the approval if nothing else changed since. Each is also evened out, and the best one
-  // for its number of changes is taken.
+  // them, with a wider search for exchanges or without, or from the shifts before the approval if nothing else changed
+  // since. Each is also evened out, and the best one for its number of changes is taken.
   function planReturn(team,{from,until},request) {
     const moment=now(),inputs=planInputs(workspace.shiftOverrides(everything))
     if(!inputs)return []
@@ -367,7 +367,7 @@ export function savedShifts(store,workspace,clock) {
     // What people know now is not enough when the whole team is needed, or when a manual choice holds again.
     const around=ownOf(plan()),pins=plan=>JSON.stringify(plan.filter(shift=>shift.pinned).map(shift=>[shift.task.id,shift.start,...shift.pinned].join()).sort())
     const stays=!current.some(shift=>shift.task.all_present)&&pins(current)===pins(around)
-    const plans=[...stays?[current]:[],around,...earlier?[ownOf(earlier)]:[]]
+    const plans=[...stays?[current]:[],around,ownOf(plan(undefined,null,null,team)),...earlier?[ownOf(earlier)]:[]]
     const {rate,evenOut}=evenness({team,moment,from,until,plans,current,
       started:store.plans.ofTeamUntil(moment,team).map(parse),tasks,people,
       absences:[...workspace.approvedAbsences(null,everything,'0001-01-01','9999-12-31'),...workspace.refusals()],

@@ -21,7 +21,7 @@ function reach(name,seen=new Set()) {
   return seen
 }
 
-const planner=['shift-optimizer.mjs','schedule-balance.mjs','schedule.mjs','after-leave.mjs','duty-stretch.mjs','plan-check.mjs']
+const planner=['shift-optimizer.mjs','even-plan.mjs','schedule-balance.mjs','schedule.mjs','after-leave.mjs','duty-stretch.mjs','plan-check.mjs']
 const rules=['account-workspace.mjs','saved-shifts.mjs','permissions.mjs','workload.mjs','workload-exceptions.mjs','exception-solutions.mjs','event-ranking.mjs',...inside('rules')]
 const views=['workspace-calendar.mjs','workspace-inputs.mjs','workspace-layout.mjs','workspace-ui.mjs','people-lists.mjs','assistant-views.mjs','pilot-views.mjs','load-reasons.mjs',...inside('pages')]
 // Storage that is not part of one workspace, and commands that fill or copy a database.

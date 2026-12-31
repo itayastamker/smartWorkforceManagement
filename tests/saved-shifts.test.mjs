@@ -375,10 +375,15 @@ test('a crew moves straight through its standby tasks and rests after the last o
   const shifts=w.savedShifts(owner)
   assert.equal(shifts.reduce((sum,shift)=>sum+shift.missing,0),0)
   checkRotation(shifts)
-  for(const shift of shifts.filter(row=>row.task.id>1)){
-    const previous=shifts.find(row=>row.task.id===shift.task.id-1&&row.stop===shift.start)
-    if(previous)assert.deepEqual(idsOf(previous).filter(id=>!idsOf(shift).includes(id)),[])
-  }
+  // Whoever ends a patrol goes on to the first standby. Three shifts of six hours and six hours off are exactly one day, so
+  // someone who always did all three would patrol at the same time every day. That is why the second step may be left out.
+  const left=task=>shifts.filter(row=>row.task.id===task).flatMap(shift=>{
+    const next=shifts.find(row=>row.task.id===task+1&&row.start===shift.stop)
+    return next?idsOf(shift).map(id=>!idsOf(next).includes(id)):[]
+  })
+  assert.equal(left(1).filter(Boolean).length,0)
+  assert.ok(left(2).filter(Boolean).length<=left(2).length/3,left(2).filter(Boolean).length+' of '+left(2).length)
+  assert.ok(spread(w,owner,1,night)<=18,'night '+spread(w,owner,1,night))
   // Everyone takes turns at each of the three tasks.
   for(const task of [1,2,3]){
     const turns=w.roster(owner).filter(person=>person.role==='employee')

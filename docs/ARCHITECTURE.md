@@ -10,7 +10,7 @@ flowchart TD
     http[Requests<br/>src/http] --> rules[Rules<br/>account-workspace<br/>src/rules]
     http --> pages[Pages<br/>src/pages<br/>workspace-*]
     pages -->|read| rules
-    rules --> planner[Planner<br/>saved-shifts, shift-optimizer<br/>schedule-balance]
+    rules --> planner[Planner<br/>saved-shifts, shift-optimizer<br/>even-plan, schedule-balance]
     planner --> check[Second opinion<br/>plan-check]
     rules --> data[Queries<br/>src/data]
     http -.->|long work| threads[Worker threads<br/>leave-check]
@@ -31,7 +31,7 @@ Each arrow points at what a part knows. Nothing points back: the rules know no p
 | Pages | [`src/pages`](../src/pages), [`workspace-calendar`](../src/workspace-calendar.mjs), [`workspace-layout`](../src/workspace-layout.mjs) | HTML |
 | Rules | [`src/rules`](../src/rules), joined in [`account-workspace`](../src/account-workspace.mjs) | One file for each subject: people, teams, tasks, shifts, exceptions, absences, requests, activities and notices. [`permissions`](../src/permissions.mjs) says who may do what |
 | Queries | [`src/data`](../src/data) | All the SQL of a workspace, by subject, with a name for each query |
-| Planner | [`shift-optimizer`](../src/shift-optimizer.mjs), [`schedule-balance`](../src/schedule-balance.mjs), [`schedule`](../src/schedule.mjs) | Turns tasks and people into shifts |
+| Planner | [`shift-optimizer`](../src/shift-optimizer.mjs), [`even-plan`](../src/even-plan.mjs), [`schedule-balance`](../src/schedule-balance.mjs), [`schedule`](../src/schedule.mjs) | Turns tasks and people into shifts |
 | Saved plans | [`saved-shifts`](../src/saved-shifts.mjs) | Plans again when something changes, locks what has passed and records the difference |
 | Second opinion | [`plan-check`](../src/plan-check.mjs) | Checks each plan before it is saved. Shares no code with the planner |
 | Files on disk | [`account-db`](../src/account-db.mjs), [`pilot`](../src/pilot.mjs) | The tables, and a directory of separate workspaces with their sign-ins |
