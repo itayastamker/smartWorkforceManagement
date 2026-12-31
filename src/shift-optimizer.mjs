@@ -1,6 +1,7 @@
 import { Diary, absenceSpan, addLoad, allowsSleep, defaultCeilingMinutes, longestStretchMinutes, nightMs, planCivilianShifts, rotationLinks, staffingPool, stretchLimits } from './schedule.mjs'
 import { stretchesOf } from './duty-stretch.mjs'
 import { balance, smallestGain } from './schedule-balance.mjs'
+import { evenOut, roughly } from './even-plan.mjs'
 
 const hour=3600000
 // How much fairer a trade must make a known plan for every shift it changes, in squared hours.
@@ -9,6 +10,10 @@ const calmGain=600
 const soonGain=3000
 // The same for shifts of later weeks, where an even plan matters more than an unchanged one.
 const laterGain=20
+const weekOf=value=>{
+  const midnight=Math.floor(value/(24*hour))*24*hour
+  return midnight-new Date(midnight).getUTCDay()*24*hour
+}
 const keyOf=(task,start,stop)=>`${task}:${start}:${stop}`
 export const missingHours=shifts=>shifts.reduce((sum,shift)=>sum+shift.missing*(shift.stop-shift.start),0)/hour
 // An open place in an active task is always worse than any number of open places on standby.
@@ -396,14 +401,24 @@ const evenNights=6
 const evenActive=8
 // And all their hours, standby included, by about four.
 const evenHours=16
+// Planning again on request aims for less than that.
+const goodActive=4,goodNights=3,goodHours=14
 // How many hours closer a plan with more changes must bring them.
-const clearGain=3
+export const clearGain=3
 // How many changed assignments one stretch over the limit is worth.
 const longerStretch=8
 // How much work one plan may take before the best one so far is used. It is about five seconds on an ordinary computer.
 const mostWork=5000000
 // How far and how often an open place is passed on between people.
 const passOnDays=1.5,chainEffort=60000,oneEffort=12000,lastEffort=70000,aroundDays=[1.5,2.5],fewPlaces=6,chainTurns=20,chainMisses=7,chainSteps=2500,chainLengths=[12,60,300,1500],undoRounds=1200,undoLength=15,shortenEffort=20000
+
+// The search for an even new plan: how many weeks ahead it goes, how many exchanges it tries for every choice of shift hours
+// and then for the best ones, and what a day with other hours than the rest of the week must be worth.
+const evenWeeks=8,shortWeek=36*hour,weeksWithHours=2,searches=[[25000,5,300],[80000,2,600],[200000,1,1500]],firstTries=2,moreTries=7,oddHour=60,mended=.03,fragileDay=200
+// In a week that people know: how many exchanges are tried, and what one changed place must be worth. It counts more for shifts
+// that start within a day and less for weeks that are still far.
+const settleSteps=200000,moreSettling=5,settleHeat=20,changePrice=200,soonTimes=4,laterTimes=.4
+const sameIds=(a,b)=>a.length===b?.length&&a.every(id=>b.includes(id))
 
 // The difference in active hours, in active night hours and in all hours between the people who are here all the time.
 // With "everyone", people with leave count too when they are more than half of the team.
@@ -426,17 +441,17 @@ function spreadOf(shifts,{tasks,people,absences,locked},everyone=false) {
   return {active:between(0),night:between(1),all:between(2)}
 }
 // Whether another plan for a team is worth moving people: it leaves fewer places open, then passes the usual limit less
-// often, then divides the work clearly better. Smaller differences than people would accept do not count.
-export function worthMoving(plan,than) {
+// often, then divides the work clearly better.
+export function worthMoving(plan,than,gain=clearGain) {
   if(Math.abs(plan.open-than.open)>1e-6)return plan.open<than.open
-  return plan.passed!==than.passed?plan.passed<than.passed:than.uneven-plan.uneven>=clearGain
+  return plan.passed!==than.passed?plan.passed<than.passed:than.uneven-plan.uneven>=gain
 }
 export function ratePlan(shifts,passed,inputs) {
   const {active,night,all}=spreadOf(shifts,inputs,true)
-  return {open:openCost(shifts),passed,uneven:Math.max(0,active-evenActive)+Math.max(0,night-evenNights)+Math.max(0,all-evenHours)}
+  return {open:openCost(shifts),passed,uneven:Math.max(0,active-goodActive)+Math.max(0,night-goodNights)+Math.max(0,all-goodHours)}
 }
 
-function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{quick,settled,soon,retasked,fixed}) {
+function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{quick,settled,soon,retasked,fixed,thorough}) {
   // Chains of people are searched up to this many steps in one plan, and then the best plan so far is used.
   const effort={left:chainEffort,work:0}
   // Stops trying other plans after enough work. It counts steps and not time, so a busy computer makes the same plan,
@@ -447,10 +462,11 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
     const now=rowsOf(shifts)
     return previous.reduce((sum,row)=>sum+row.people.filter(id=>!now.get(keyOf(row.task_id,row.starts,row.stops))?.includes(id)).length,0)
   }
-  const run=({lengths=new Map(),previous=null,hold,budget=steps,activeFirst=false,relax=false,off=0,cheap=false,deep=false,familiar=known,plain=false,mix=1})=>{
+  const run=({lengths=new Map(),previous=null,hold,budget=steps,activeFirst=false,relax=false,off=0,cheap=false,deep=false,familiar=known,plain=false,mix=1,arrange=null,settledShifts=[]})=>{
     const items=tasks.map(task=>({...task,aim_minutes:off,max_shift_minutes:lengths.get(task.id)??task.max_shift_minutes,day_minutes:lengths.get('days')?.get(task.id)}))
-    const shifts=planCivilianShifts(items,people,absences,end,overrides,events,locked,
-      {previous,hold,activeFirst,relax,fixed,improve:plain?null:context=>improve(context,{effort,mix,steps:budget,known:familiar,settled:cheap?-Infinity:settled,soon:cheap?-Infinity:soon,relax,deep})})
+    const before=settledShifts.map(shift=>({task_id:shift.task.id,team_id:shift.task.team_id,starts:shift.start,stops:shift.stop,people:shift.people.map(person=>person.id)}))
+    const shifts=[...settledShifts,...planCivilianShifts(items,people,absences,end,overrides,events,[...locked,...before],
+      {previous,hold,activeFirst,relax,fixed,improve:plain?null:arrange||(context=>improve(context,{effort,mix,steps:budget,known:familiar,settled:cheap?-Infinity:settled,soon:cheap?-Infinity:soon,relax,deep}))})]
     // Building a plan compares everyone for every shift.
     effort.work+=shifts.length*people.length
     return {shifts,lengths,off,activeFirst,familiar,missing:shifts.reduce((sum,shift)=>sum+openIn(shift)*costOf(shift),0)}
@@ -462,8 +478,151 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
   const attemptsFor=plan=>Math.min(40,Math.floor(20000/Math.max(1,plan.shifts.length)))
   const limits=stretchLimits(tasks)
   const lastResort=longestStretchMinutes*60000
+  // How many people the largest rotation keeps on duty. One that begins when another ends does not add to it.
+  const headOf=id=>links.has(id)?headOf(links.get(id)):id
+  const rotationNeeds=Math.max(0,...Map.groupBy(tasks.filter(task=>links.has(task.id)||[...links.values()].includes(task.id)),task=>headOf(task.id)).values().map(own=>own.reduce((sum,task)=>sum+task.headcount,0)))
   const best=known.size?adjust():begin()
-  return (best.missing&&limits&&!best.complete?complete(best):best).shifts
+  const finished=best.missing&&limits&&!best.complete?complete(best):best
+  return (quick?finished:byWeeks(finished)).shifts
+
+  // Makes a plan as even as it gets, week after week, so that the work is even at the end of each. A week that nobody has
+  // seen may change freely. In a week that people know, only what makes a clear difference moves, and only when something
+  // changed there anyway.
+  function byWeeks(plan) {
+    let done=plan,searched=0,moved=false
+    const seen=new Set(plan.renewed?[]:previous.map(row=>weekOf(row.starts)))
+    const weeks=[...new Set(plan.shifts.map(shift=>weekOf(shift.start)))].sort((a,b)=>a-b)
+    // Work that ends in the first hours of a week belongs to the week before, or its last shifts would undo the balance.
+    const last=plan.shifts.reduce((latest,shift)=>Math.max(latest,shift.start),0),tail=weeks.length>1&&last-weeks.at(-1)<shortWeek&&weeks.at(-1)
+    if(tail)weeks.pop()
+    for(const from of weeks.slice(0,evenWeeks)){
+      const until=from+(tail&&from===weeks.at(-1)?14:7)*24*hour
+      if(seen.has(from)){
+        if(!moved&&!thorough&&!changedIn(done,from,until))continue
+        const options={from,until,alone:weeks.at(-1)===from||!seen.has(until),known,price:priceOf}
+        const same=evened(done,{...options,steps:0}),calmer=evened(done,{...options,steps:settleSteps,heat:settleHeat})
+        done=order(calmer,same)<0?calmer:same
+        // An empty place is worth a few more searches, each on another way.
+        for(let again=2;again<=moreSettling&&done.missing&&limits;again++){
+          const other=evened(done,{...options,steps:settleSteps,heat:settleHeat,seed:again})
+          if(order(other,done)<0)done=other
+        }
+        moved=true
+        continue
+      }
+      done=newWeek(done,from,until,searched++<weeksWithHours)
+      moved=true
+    }
+    // Weeks planned one after the other can end where the next one cannot be filled. Then all of them are arranged at once.
+    const places=shifts=>shifts.reduce((sum,shift)=>sum+openIn(shift)*costOf(shift),0)
+    if(places(done.shifts)<=places(plan.shifts)+1e-6)return done
+    const from=weeks.find(week=>!seen.has(week))??weeks[0]
+    const whole=evened(plan,{from,steps:searches[1][0],brokenActive:searches[1][2],known,price:priceOf})
+    return places(whole.shifts)<=places(plan.shifts)+1e-6?whole:plan
+  }
+  function priceOf(shift) {
+    return changePrice*(shift.start<soon?soonTimes:shift.start<settled?1:laterTimes)
+  }
+  function changedIn(plan,from,until) {
+    const now=rowsOf(plan.shifts),within=start=>start>=from&&start<until
+    return plan.shifts.some(shift=>within(shift.start)&&!known.has(keyOf(shift.task.id,shift.start,shift.stop)))||
+      previous.some(row=>within(row.starts)&&!sameIds(row.people,now.get(keyOf(row.task_id,row.starts,row.stops))))
+  }
+  function newWeek(done,from,until,withHours) {
+    const size=Math.min(3,Math.max(1,staffingPool(people).length/20)),even=(plan,stage)=>evened(plan,{steps:Math.round(searches[stage][0]*size),brokenActive:searches[stage][2],from,until,alone:true,seed:stage+1})
+    // The first plan may be right already. Later weeks are built again on the weeks before them.
+    const past=done.shifts.filter(shift=>shift.start<from),built=lengths=>run({lengths,off:done.off,settledShifts:past,familiar:new Map()})
+    const groups=withHours?hoursToTry(done,from,until):[]
+    const search=lengths=>even(built(lengths),0)
+    let tried=[even(done,0),...past.length?[search(done.lengths)]:[]]
+    // A few weeks of each usual length first, and then the most promising ones. A length that leaves places open again and
+    // again is not worth more time.
+    const queue=[...groups.flatMap(weeks=>weeks.slice(0,firstTries)),...groups.flatMap(weeks=>weeks.slice(firstTries)).sort((a,b)=>a.price-b.price)]
+    const failed=new Map()
+    let left=Math.ceil((firstTries*groups.length+moreTries)/size)
+    for(const {lengths,usual} of queue){
+      if(!left)break
+      if((failed.get(usual)||0)>=firstTries)continue
+      const plan=search(lengths)
+      if(plan.missing)failed.set(usual,(failed.get(usual)||0)+1)
+      tried.push(plan)
+      left--
+    }
+    if(tried.length<firstTries)tried.push(search(done.lengths))
+    tried=tried.sort(promise).slice(0,withHours?searches[0][1]:1)
+    for(let stage=1;stage<searches.length;stage++)tried=tried.map(plan=>even(plan,stage)).sort(order).slice(0,searches[stage][1])
+    return tried[0]
+  }
+  // Shifts of one length cannot always be shared evenly: with 126 of four hours, some of 15 people get one more. A day or two
+  // with other hours closes the gap. Every such week is weighed roughly, and the best are returned to be tried.
+  function hoursToTry(plan,from,until) {
+    const present=new Set(plan.shifts.filter(shift=>shift.start>=from&&shift.start<until).map(shift=>shift.task.id))
+    const heads=limits?automatic.filter(task=>present.has(task.id)&&[...links.values()].includes(task.id)):[]
+    if(heads.length!==1)return []
+    const [head]=heads,allowed=rotationLengths.filter(minutes=>minutes<=Math.max(240,head.ceiling_minutes||0))
+    const dates=[...new Set(plan.shifts.filter(shift=>shift.task.id===head.id&&shift.start>=from&&shift.start<until).map(shift=>shift.date))].sort()
+    if(allowed.length<2||!dates.length)return []
+    const pool=staffingPool(people),position=new Map(pool.map((person,i)=>[person.id,i])),past=pool.map(()=>[0,0]),opens=locked.filter(row=>row.task_id===head.id).reduce((last,row)=>Math.max(last,row.stops),0)
+    const active=new Map(tasks.filter(task=>!allowsSleep(task)).map(task=>[task.id,task]))
+    const worked=(id,ids,start,stop)=>{if(active.has(id))for(const one of ids){const own=past[position.get(one)];if(own){own[0]+=(stop-start)/hour;own[1]+=nightMs(start,stop)/hour}}}
+    for(const row of locked)worked(row.task_id,row.people,row.starts,row.stops)
+    for(const shift of plan.shifts)if(shift.start<from)worked(shift.task.id,shift.people.map(person=>person.id),shift.start,shift.stop)
+    const share=shareUntil(plan.shifts,until),shares=pool.map(person=>share(person.id))
+    const places=tasks.filter(task=>active.has(task.id)&&present.has(task.id)&&(task.id===head.id||links.has(task.id))).reduce((sum,task)=>sum+task.headcount,0)
+    const dayWork=new Map(dates.flatMap(date=>allowed.map(minutes=>{
+      const begin=Date.parse(date+'T00:00Z'),work=[]
+      for(let start=begin;start<begin+24*hour;start+=minutes*60000){
+        const from=Math.max(start,opens),stop=Math.min(start+minutes*60000,begin+24*hour)
+        if(from<stop)for(let i=0;i<places;i++)work.push([(stop-from)/hour,nightMs(from,stop)/hour])
+      }
+      return [date+minutes,work]
+    })))
+    const weeks=allowed.flatMap(usual=>{
+      const plain=dates.map(()=>usual),one=dates.flatMap((_,i)=>allowed.filter(minutes=>minutes!==usual).map(minutes=>plain.with(i,minutes)))
+      return [plain,...one,...one.flatMap(week=>dates.flatMap((_,i)=>i>week.findIndex(minutes=>minutes!==usual)?allowed.filter(minutes=>minutes!==usual).map(minutes=>week.with(i,minutes)):[]))].map(week=>({week,usual,odd:week.reduce((sum,minutes)=>sum+Math.abs(minutes-usual)/60,0)}))
+    })
+    const rated=weeks.map(({week,usual,odd})=>({week,usual,price:roughly(week.flatMap((minutes,i)=>dayWork.get(dates[i]+minutes)),past,shares)+oddHour*odd+week.reduce((sum,minutes)=>sum+fragile(minutes),0)})).sort((a,b)=>a.price-b.price)
+    return allowed.map(usual=>rated.filter(week=>week.usual===usual).slice(0,firstTries+moreTries)
+      .map(({week,price})=>({usual,price,lengths:week.reduce((lengths,minutes,i)=>withDays(lengths,head,[dates[i]],minutes),plan.lengths)})))
+  }
+  function order(a,b) {
+    return a.missing-b.missing||a.passed-b.passed||a.cost+a.fragile-b.cost-b.fragile
+  }
+  // After a short search. A longer one still mends most of what is only unwanted, but not much of an uneven division.
+  function promise(a,b) {
+    const price=plan=>plan.uneven+(plan.cost-plan.uneven)*mended+plan.fragile
+    return a.missing-b.missing||a.passed-b.passed||price(a)-price(b)
+  }
+  // With shifts of four hours a rotation can go on for 16 hours and then rest for four, and with five or six the rest comes
+  // sooner or lasts longer. Where one more person away would need the first, the longer ones have a price: a leave would
+  // change the hours of the whole day, for everyone.
+  function fragile(minutes) {
+    if(!limits)return 0
+    const size=minutes*60000,on=Math.floor(limits.longest/size)*size,off=Math.ceil(limits.least/size)*size
+    const needed=rotationNeeds
+    return fragileDay*Math.max(0,needed-(staffingPool(people).length-1)*on/(on+off))
+  }
+  function fragileDays(shifts,from=-Infinity) {
+    const days=new Map(shifts.filter(shift=>shift.start>=from&&[...links.values()].includes(shift.task.id)&&!links.has(shift.task.id)).toReversed().map(shift=>[shift.date,(shift.stop-shift.start)/60000]))
+    return [...days.values()].reduce((sum,minutes)=>sum+fragile(minutes),0)
+  }
+  function evened(plan,options) {
+    let result=null
+    const other=run({lengths:plan.lengths,off:plan.off,previous:rowsOf(plan.shifts),hold:()=>true,relax:lastResort,arrange:context=>{result=evenOut(context,{share:shareUntil(plan.shifts,options.until),lastResort,...options})}})
+    const mine=other.shifts.filter(shift=>shift.start<options.until)
+    return Object.assign(other,{cost:result?.cost??0,uneven:result?.uneven??0,fragile:fragileDays(mine,options.from),passed:limits?passedLimit(mine):0,missing:mine.reduce((sum,shift)=>sum+openIn(shift)*costOf(shift),0)})
+  }
+  // The part of the team's work that does not fall in a person's leave.
+  function shareUntil(shifts,until) {
+    const work=[...locked.filter(row=>tasks.some(task=>task.id===row.task_id)).map(row=>({start:row.starts,stop:row.stops,hours:(row.stops-row.starts)*row.people.length})),
+      ...shifts.filter(shift=>shift.start<until).map(shift=>({start:shift.start,stop:shift.stop,hours:(shift.stop-shift.start)*shift.required}))]
+    const all=work.reduce((sum,item)=>sum+item.hours,0)||1,shares=new Map()
+    for(const id of new Set(absences.filter(row=>!row.refused).map(row=>row.account_id))){
+      const spans=absences.filter(row=>row.account_id===id&&!row.refused).map(absenceSpan)
+      shares.set(id,1-work.filter(item=>spans.some(({starts,stops})=>item.start<stops&&item.stop>starts)).reduce((sum,item)=>sum+item.hours,0)/all)
+    }
+    return id=>shares.get(id)??1
+  }
 
   // Completes a plan with chains of people, with stretches on duty up to the given length.
   function filled(plan,longest,mix=1) {
@@ -570,32 +729,53 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
       if(matching(kept)>matching(steady))steady=kept
     }
     const {lengths}=steady
+    // When the work of a rotation changed only in weeks that people were not told about yet, those weeks are planned anew,
+    // with everything before them as it was.
+    const rotating=new Set([...links.keys(),...links.values()]),now=rowsOf(steady.shifts)
+    const altered=retasked&&limits&&!quick?[...steady.shifts.filter(shift=>rotating.has(shift.task.id)&&!known.has(keyOf(shift.task.id,shift.start,shift.stop))).map(shift=>shift.start),
+      ...previous.filter(row=>!now.has(keyOf(row.task_id,row.starts,row.stops))).map(row=>row.starts)]:[]
+    const first=weekOf(altered.reduce((least,start)=>Math.min(least,start),Infinity))
+    if(first>=settled&&previous.some(row=>row.starts>=first)){
+      previous=previous.filter(row=>row.starts<first)
+      for(const row of [...known.keys()])known.delete(row)
+      for(const row of previous)known.set(keyOf(row.task_id,row.starts,row.stops),row.people)
+      return known.size?adjust():begin()
+    }
+    // Work that only begins after the known shifts is no reason to change them.
+    const last=previous.reduce((latest,row)=>Math.max(latest,row.stops),0)
+    retasked&&=!(steady.shifts.some(shift=>shift.start>=last)&&matching(steady)===known.size&&steady.shifts.every(shift=>shift.start>=last||known.has(keyOf(shift.task.id,shift.start,shift.stop))))
     // Before the first shifts of a rotation begin, a plan that fills more places or shares the nights better replaces an uneven one.
     // From Saturday on, open places in the coming week are filled around the shifts that people already know.
     const begun=locked.some(row=>tasks.some(task=>task.id===row.task_id)),published=previous.some(row=>row.starts<settled)
     const planned=new Set(previous.map(row=>row.task_id)),joined=[...links.keys()].some(id=>!planned.has(id))
     const unusual=joined||automatic.some(task=>[...links.values()].includes(task.id)&&used.has(task.id)&&!rotationLengths.includes(used.get(task.id)))
-    if(limits&&!quick&&!begun&&(unusual||steady.missing&&!published||nightSpread(steady.shifts)>evenNights)&&(retasked||!published)){
+    if(limits&&!quick&&!begun&&(unusual&&(retasked||!published)||retasked&&(steady.missing&&!published||nightSpread(steady.shifts)>evenNights))){
       const fresh=chooseRotation()
       fresh.uneven=nightSpread(fresh.shifts)
       steady.uneven=nightSpread(steady.shifts)
-      if(better(fresh,steady)||unusual&&!fewer(steady,fresh))return fresh
+      if(better(fresh,steady)||unusual&&!fewer(steady,fresh))return Object.assign(fresh,{renewed:true})
     }
     if(!steady.missing){
       // A clear difference between people is worth more changes than usual.
       const before=unfair(steady.shifts)
       // The same holds when a task got other hours before its work began, because most of its shifts are new anyway.
       const reshaped=retasked&&matching(steady)<0.9*known.size&&!begun
-      if((before&&(retasked||!published)||reshaped)&&!quick){
+      if((before&&retasked||reshaped)&&!quick){
         const fairer=run({lengths,off,previous:known,hold:all,cheap:true})
-        if(!fairer.missing&&(reshaped||before-unfair(fairer.shifts)>=clearGain))steady=fairer
+        if(!fairer.missing&&(reshaped||before-unfair(fairer.shifts)>=clearGain))steady=Object.assign(fairer,{renewed:reshaped})
       }
       // A new or changed order can leave old assignments in the way of going straight on to the next task.
       if(published&&!retasked||brokenRounds(steady.shifts)<=0.05)return steady
       const fresh=run({lengths,off})
       return fewer(steady,fresh)||brokenRounds(fresh.shifts)>=brokenRounds(steady.shifts)?steady:fresh
     }
-    if(limits)return coverRotation(steady,lengths,published)
+    if(limits){
+      const covered=coverRotation(steady,lengths,published)
+      // In a week that nobody was told about, a new plan is better than an empty place.
+      if(!covered.missing||published||begun||quick)return covered
+      const fresh=begin()
+      return fewer(fresh,covered)?Object.assign(fresh,{renewed:true}):covered
+    }
     // Release only the shifts around the open places first, then everything.
     let best=steady
     for(const days of [1,2]){
@@ -635,7 +815,9 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
     let shorter=false
     // Days with too few people for that are left out, because a longer stretch cannot be avoided for long there.
     if(open.length<=7&&open.length)for(const task of automatic){
-      const usual=lengths.get(task.id),others=rotationLengths.filter(minutes=>minutes!==usual&&minutes<=(task.ceiling_minutes||defaultCeilingMinutes))
+      // A day can have hours of its own, so what counts as shorter is judged by the days with open places.
+      const now=open.map(date=>lengths.get('days')?.get(task.id)?.get(date)??lengths.get(task.id)),usual=Math.max(...now)
+      const others=rotationLengths.filter(minutes=>now.some(own=>own!==minutes)&&minutes<=(task.ceiling_minutes||defaultCeilingMinutes))
       for(const minutes of others.toSorted((a,b)=>(a>usual)-(b>usual)||b-a))for(const around of minutes<usual?[0,1,2]:[0]){
         if(!best().missing||late())break
         shorter||=minutes<usual
@@ -770,11 +952,11 @@ function planTeam(tasks,people,absences,end,overrides,events,locked,previous,{qu
 // and keeps the assignments in "previous" unless changing them fills a place or corrects a real difference in load.
 // Shifts that start before "settled" change least, because their week is already under way.
 // A quick plan starts from nothing and does not try other shift lengths. It is enough to compare staffing options.
-export function planShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],previous=[],{quick=false,settled=Infinity,soon=-Infinity,retasked=new Set(),fixed=new Map()}={}) {
+export function planShifts(tasks,people,absences,end,overrides=[],events=[],locked=[],previous=[],{quick=false,settled=Infinity,soon=-Infinity,retasked=new Set(),fixed=new Map(),thorough=null}={}) {
   const teams=[...new Set(tasks.map(task=>task.team_id))]
   return teams.flatMap(team=>{
     const own=tasks.filter(task=>task.team_id===team),ids=new Set(own.map(task=>task.id))
     return planTeam(own,people.filter(person=>person.team_id===team),absences,end,overrides,events,locked,
-      previous.filter(row=>ids.has(row.task_id)),{quick,settled,soon,retasked:retasked.has(team),fixed})
+      previous.filter(row=>ids.has(row.task_id)),{quick,settled,soon,retasked:retasked.has(team),fixed,thorough:thorough===team})
   }).sort((a,b)=>a.start-b.start||a.task.id-b.task.id)
 }
